@@ -78,13 +78,13 @@ The goal of the model is then to predict what the 1D profiles of temperature and
 
 Four model architectures are investigated:
 
-1: Shape-init (K-Means or PCA): From only the training data, determine the dominant profile shapes. Then use a small neural network to determine how they are added together to produce the predicted profile. Since the shapes are normalized, they are scaled back to physical quantities using the inputs (line-averaged density and an estimate of temperature from prescribed betan).
+1: SciML-Shape-init (K-Means or PCA): From only the training data, determine the dominant profile shapes. Then use a small neural network to determine how they are added together to produce the predicted profile. Since the shapes are normalized, they are scaled back to physical quantities using the inputs (line-averaged density and an estimate of temperature from prescribed betan).
 
 2: MLP: Go directly from inputs to output profiles with an unstructured neural network.
 
 3: Reservoir: Go directly from inputs to output profiles with a reservoir architecture. This has been used for a similar problem setup in the past for DIII-D. The reservoir itself is untrained, only the weights in the readout layer are updated.
 
-4: TORAX: Utilize a fast, differentiable transport code to predict profiles. The inputs to TORAX are geometry, boundary conditions, particle/energy sources and sinks, and the transport coefficients. These are computed from the input features where possible, and predicted with small neural networks otherwise. The kinetic profiles start as an initial parabolic guess, and then the transport solver iterates them for a few timesteps until they relax into the final shape which is taken as the prediction.
+4: SciML-TORAX: Utilize a fast, differentiable transport code to predict profiles. The inputs to TORAX are geometry, boundary conditions, particle/energy sources and sinks, and the transport coefficients. These are computed from the input features where possible, and predicted with small neural networks otherwise. The kinetic profiles start as an initial parabolic guess, and then the transport solver iterates them for a few timesteps until they relax into the final shape which is taken as the prediction.
 
 ## Study 3: Time-dependent profile prediction
 
@@ -92,7 +92,7 @@ TODO(ZanderKeith)
 
 # Repo Organization:
 
-For robots, see `CLAUDE.md`. For humans, read on.
+Robots, see `CLAUDE.md`. Fellow humans, read on.
 
 ## `transport_study/datasets`
 
@@ -100,7 +100,7 @@ Creation of the study datasets for C-Mod, MAST, DIII-D, and TCV.
 Every device is built by [transport-validation-datasets](https://github.com/MIT-PSFC/transport-validation-datasets), and `StoreWorkflow` here only selects the signals the studies read from its store, so running it needs the device's transport-validation-datasets store.
 
 MAST is publicly hosted so anyone can create the dataset for that device.
-In the near future `TODO(ZanderKeith)` I will be releasing the full C-Mod and MAST datasets used in the studies presented at ICDDPS 2026.
+At some point `TODO(ZanderKeith)` I would like to release the full C-Mod and MAST datasets used in the studies presented at ICDDPS 2026 and APS-DPP 2026.
 
 It is unlikely I will be able to release the DIII-D and TCV datasets.
 
@@ -122,7 +122,7 @@ Everything unique to each study type, primarily module setup and plotting.
 
 ## Trajectory Optimization
 
-This was briefly attempted on DIII-D in March 2026, though results were inconclusive due to difficulties in reproducing the target scenario. Again, out of date, but keeping around as an example
+This was briefly attempted on DIII-D in March 2026, though results were inconclusive due to difficulties in reproducing the target scenario. Woefully out of date, but keeping around as an example.
 
 # Misc. Notes from the Author
 
@@ -132,7 +132,7 @@ Every dataset is built by [transport-validation-datasets](https://github.com/MIT
 
 I run the training orchestration on an interactive node on a compute cluster (either Engaging or OMEGA). This is convenient for testing because whenever something breaks I can just run the study serially to step through the logic with a debugger.
 
-For installation, run `git submodule update --init` (popsim, torax and transport-validation-datasets install from their submodules), then a simple `uv sync` should work, and `uv sync --group gpu` adds the CUDA 13 JAX plugin for GPU nodes. With that plugin installed, anything that imports JAX hangs on a node without a GPU unless `JAX_PLATFORMS=cpu` is set (the test suite's conftest sets it automatically).
+For installation, run `git submodule update --init` (popsim and transport-validation-datasets install from their submodules), then a simple `uv sync` should work, and `uv sync --group gpu` adds the CUDA 13 JAX plugin for GPU nodes. With that plugin installed, anything that imports JAX hangs on a node without a GPU unless `JAX_PLATFORMS=cpu` is set (the test suite's conftest sets it automatically).
 
 # Generative AI Disclosure
 
