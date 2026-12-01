@@ -1092,7 +1092,7 @@ s3 = [
 
 [[package]]
 name = "fusion-surrogates"
-version = "0.4.7"
+version = "0.4.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
@@ -1102,9 +1102,9 @@ dependencies = [
     { name = "numpy" },
     { name = "setuptools" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fe/36/ad0846d60d6e2d7b7b7677c3605588f0dc9bec40c461647fe3d7d9af6e59/fusion_surrogates-0.4.7.tar.gz", hash = "sha256:30fa0b003b8cab229e48fbea717e288f6d073bf82a32e7250d8e51086360c0e1", size = 613394, upload-time = "2026-07-30T13:50:09.777Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1e/8e/f3b6661a11bd1f4f696c54486519f75f7d4591f76917123f1110620ce872/fusion_surrogates-0.4.8.tar.gz", hash = "sha256:59a3055eef380403271b3aab4c8fd88651e6f39b462d106fce7a772675d1ea7f", size = 615097, upload-time = "2026-11-02T17:18:24.356Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/17/5432c945d87a0711ff88d36bfe74fbeb5ac26eeea907064570d16e7c21ee/fusion_surrogates-0.4.7-py3-none-any.whl", hash = "sha256:e8eeb6fd3ae1b7a09a865ef3e4e615b446c4be211954588a63c8cafb0bffc486", size = 622532, upload-time = "2026-07-30T13:50:07.996Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/ce/9224f4c0dcf45d1cb3945120ea3076dcafda1f02eab45550627bc957f4f6/fusion_surrogates-0.4.8-py3-none-any.whl", hash = "sha256:aa7f9d545c9da4eecf22d6a325bdf095207349afeee6d39f22dc75aecc05c2e9", size = 624420, upload-time = "2026-11-02T17:18:22.729Z" },
 ]
 
 [package.optional-dependencies]
@@ -3194,7 +3194,7 @@ requires-dist = [
     { name = "holoviews", specifier = ">=1.19" },
     { name = "hvplot", specifier = ">=0.12.2,<0.13" },
     { name = "interpax", specifier = ">=0.3.14,<0.4" },
-    { name = "jax", specifier = ">=0.10.0,<0.12" },
+    { name = "jax", specifier = ">=0.10.0,<0.13" },
     { name = "jaxtyping", specifier = ">=0.3.11" },
     { name = "loguru", specifier = ">=0.7.3,<0.8" },
     { name = "matplotlib", specifier = ">=3.10" },
@@ -3206,7 +3206,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13,<3" },
     { name = "scipy", specifier = ">=1.18.0,<2" },
     { name = "tabulate", specifier = ">=0.10.0,<0.11" },
-    { name = "torax", marker = "extra == 'torax'", specifier = "==1.4.3" },
+    { name = "torax", marker = "extra == 'torax'", specifier = ">=2.0.0,<3" },
     { name = "xarray", specifier = ">=2026.2.0" },
     { name = "xbatcher", specifier = ">=0.4.0,<0.5" },
     { name = "xeofs", specifier = ">=3.0.4,<4" },
@@ -3241,7 +3241,7 @@ dev = [
     { name = "ruff", specifier = ">=0.12" },
     { name = "wandb", specifier = ">=0.25.1" },
 ]
-gpu = [{ name = "jax", extras = ["cuda13"], specifier = ">=0.10.0,<0.12" }]
+gpu = [{ name = "jax", extras = ["cuda13"], specifier = ">=0.10.0,<0.13" }]
 
 [[package]]
 name = "popsim-transport-predictor"
@@ -3285,7 +3285,7 @@ requires-dist = [
     { name = "pre-commit", specifier = ">=4.3.0" },
     { name = "pydantic-settings", specifier = ">=2.12.0" },
     { name = "toml", specifier = ">=0.10.2" },
-    { name = "torax", editable = "submodules/torax" },
+    { name = "torax", specifier = "==2.0.0" },
     { name = "transport-validation-datasets", editable = "submodules/transport-validation-datasets" },
     { name = "wandb", specifier = ">=0.25.0" },
     { name = "xarray" },
@@ -4256,14 +4256,14 @@ wheels = [
 
 [[package]]
 name = "tglfnn-ukaea"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/38/7b/f16a59defdc66d0abf998996aa333cae9dc1ae2a02a44fe4c53020c6439f/tglfnn_ukaea-0.2.0.tar.gz", hash = "sha256:7a27eba077ba96b2810ddd021c58e4acc91cc69edc085f1aae728d3786d59418", size = 118874946, upload-time = "2026-07-01T08:28:37.892Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fb/7b/6aeceba1f2f2b187c7c53db2f22c7a49d59b08701dcce7654b4d1726514b/tglfnn_ukaea-0.3.0.tar.gz", hash = "sha256:a2b579ed2debc1d89694e392dfc39dc7f002c329a1a14eb2d9c64c0a616ac6dc", size = 118880647, upload-time = "2026-10-20T14:06:10.572Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/af/19989fad0e1418bf789d32e1ae84d0557a3d724a8303449c03213b755a6f/tglfnn_ukaea-0.2.0-py3-none-any.whl", hash = "sha256:b0765ec8aabdfbf60f96dd895388f7088a591167d9737f3599853d29f39b09fd", size = 118872259, upload-time = "2026-07-01T08:27:42.848Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/ef/b994cadf1cd1bd5ed018848cae0cb994564641608a6d11439cccfcf835d5/tglfnn_ukaea-0.3.0-py3-none-any.whl", hash = "sha256:41a22aa11cebd52b5a2be2fc13474043a38db88c79ed0969e2e0b67801e5de9e", size = 118878516, upload-time = "2026-10-20T14:06:03.7Z" },
 ]
 
 [[package]]
@@ -4313,7 +4313,8 @@ wheels = [
 
 [[package]]
 name = "torax"
-source = { editable = "submodules/torax" }
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "absl-py" },
     { name = "chex" },
@@ -4330,7 +4331,6 @@ dependencies = [
     { name = "jaxlib" },
     { name = "jaxopt" },
     { name = "jaxtyping" },
-    { name = "matplotlib" },
     { name = "netcdf4" },
     { name = "numpy" },
     { name = "plotly" },
@@ -4343,52 +4343,10 @@ dependencies = [
     { name = "typeguard" },
     { name = "xarray" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "absl-py", specifier = ">=2.0.0" },
-    { name = "chex", specifier = ">=0.1.90" },
-    { name = "contourpy", specifier = ">=1.2.1" },
-    { name = "eqdsk", specifier = ">=0.9.0" },
-    { name = "equinox", specifier = ">=0.11.3" },
-    { name = "flax", specifier = ">=0.10.0" },
-    { name = "fusion-surrogates", extras = ["tglfnnukaea"], specifier = "==0.4.7" },
-    { name = "h5netcdf", specifier = ">=1.3.0" },
-    { name = "h5py", specifier = ">=3.1.0,<3.15.0" },
-    { name = "imas-python", specifier = "==2.1.0" },
-    { name = "immutabledict", specifier = ">=1.0.0" },
-    { name = "isort", marker = "extra == 'dev'" },
-    { name = "jax", specifier = ">=0.11.1" },
-    { name = "jaxlib", specifier = ">=0.11.1" },
-    { name = "jaxopt", specifier = ">=0.8.2" },
-    { name = "jaxtyping", specifier = ">=0.3.2" },
-    { name = "matplotlib", specifier = ">=3.3.0" },
-    { name = "netcdf4", specifier = ">=1.7.2" },
-    { name = "notebook", marker = "extra == 'tutorial'" },
-    { name = "numpy", specifier = ">2" },
-    { name = "plotly", specifier = ">=6.0.0" },
-    { name = "pydantic", specifier = ">=2.10.5" },
-    { name = "pyink", marker = "extra == 'dev'" },
-    { name = "pylint", marker = "extra == 'dev'", specifier = ">=2.6.0" },
-    { name = "pytest", marker = "extra == 'dev'" },
-    { name = "pytest-shard", marker = "extra == 'dev'" },
-    { name = "pytest-xdist", marker = "extra == 'dev'" },
-    { name = "pyyaml", specifier = ">=6.0.1" },
-    { name = "scipy", specifier = ">=1.13.0" },
-    { name = "seaborn", marker = "extra == 'tutorial'" },
-    { name = "setuptools", marker = "python_full_version >= '3.12'" },
-    { name = "sphinx-autodoc-typehints", marker = "extra == 'dev'" },
-    { name = "sphinx-copybutton", marker = "extra == 'dev'" },
-    { name = "sphinx-design", marker = "extra == 'dev'" },
-    { name = "sphinx-remove-toctrees", marker = "extra == 'dev'" },
-    { name = "sphinx-rtd-theme", marker = "extra == 'dev'" },
-    { name = "sphinxcontrib-apidoc", marker = "extra == 'dev'" },
-    { name = "tqdm", specifier = ">=4.67.0" },
-    { name = "treelib", specifier = ">=1.3.2" },
-    { name = "typeguard", specifier = "==2.13.3" },
-    { name = "xarray", specifier = ">=2024.11.0" },
+sdist = { url = "https://files.pythonhosted.org/packages/8e/3f/d1f8265c8bb2a816481bce4a3c5cb5f3a44a6e9440a52ebd13159fba4e74/torax-2.0.0.tar.gz", hash = "sha256:e5b6d90c6f043be4dad96b90ff3eba95934c36422fa117485cb1e02d256efbf8", size = 20588600, upload-time = "2026-11-04T16:45:37.327Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2d/1f/e8f20e593f3079680f44b58333baaa42be2bf832970f4a98b5966a9c5839/torax-2.0.0-py3-none-any.whl", hash = "sha256:60842bfbdef22729dd38d414d52fec05fcd6fe9154153a32971fcd8335161e13", size = 20864975, upload-time = "2026-11-04T16:45:33.994Z" },
 ]
-provides-extras = ["dev", "tutorial"]
 
 [[package]]
 name = "tornado"

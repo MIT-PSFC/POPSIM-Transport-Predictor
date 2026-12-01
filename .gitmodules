@@ -1,6 +1,3 @@
-[submodule "submodules/torax"]
-	path = submodules/torax
-	url = git@github.com:google-deepmind/torax.git
 [submodule "submodules/popsim-public"]
 	path = submodules/popsim-public
 	url = git@github.com:MIT-PSFC/POPSIM-Public.git
