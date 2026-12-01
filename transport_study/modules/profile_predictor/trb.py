@@ -66,9 +66,9 @@ from transport_study.orchestration.organize_data import merge_parts
 RELAXATION_DT_S = 0.025
 
 
-def relaxation_numerics(n_solver_steps: int) -> dict:
-    """TORAX numerics window of an n_solver_steps relaxation at the fixed RELAXATION_DT_S step."""
-    return {"t_final": n_solver_steps * RELAXATION_DT_S, "fixed_dt": RELAXATION_DT_S}
+def relaxation_time_step_calculator(n_solver_steps: int) -> dict:
+    """TORAX time_step_calculator entries of an n_solver_steps relaxation at the fixed RELAXATION_DT_S step"""
+    return {"t_final": n_solver_steps * RELAXATION_DT_S, "dt": RELAXATION_DT_S}
 
 
 def _per_shot_sigma_floor(
@@ -274,7 +274,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
         elif model_init_config["model_type"].startswith("torax-"):
             # model_type is "torax-<transport_model>", e.g. "torax-gyrobohm"
             torax_config = copy.deepcopy(model_init_config["torax_config"])
-            torax_config["numerics"].update(relaxation_numerics(model_init_config["n_solver_steps"]))
+            torax_config["time_step_calculator"].update(relaxation_time_step_calculator(model_init_config["n_solver_steps"]))
             module = ProfilePredictorTorax(
                 nn_width=model_init_config["nn_width"],
                 nn_depth=model_init_config["nn_depth"],

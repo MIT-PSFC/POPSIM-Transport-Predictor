@@ -9,18 +9,18 @@ from transport_study.modules.profile_predictor.train_configs import (
     TORAX_TRANSPORT_BLOCKS,
 )
 
-# Solver per transport model, replacing the profile relaxation's solver.
-# Without a corrector the transient n_e is taken at the old state,
+# Solver per transport model, replacing the solver of the profile relaxation.
+# Without a fixed-point iteration the transient n_e is taken at the old state,
 # so the step solves n dT/dt instead of d(nT)/dt and loses -T dn/dt at any dt.
-# One corrector iteration puts the 1 ms step within 2 percent of a converged reference on all four devices.
+# One iteration puts the 1 ms step within 2 percent of a converged reference on all four devices.
 # Pereverzev at the TORAX defaults damps shape changes by ~dt chi / a^2,
 # up to 40 percent in ne over 100 ms on C-Mod and TCV, so the smooth models run without it.
-# QLKNN is stiff enough that its corrector iterations need Pereverzev to stay bounded.
-# Each corrector iteration costs about one more full step, and a second one barely helps QLKNN.
+# QLKNN is stiff enough that its iterations need Pereverzev to stay bounded.
+# Each iteration costs about one more full step, and a second one barely helps QLKNN.
 TRANSPORT_SOLVER_BLOCKS = {
-    "constant": {"use_pereverzev": False, "use_predictor_corrector": True, "n_corrector_steps": 1},
-    "gyrobohm": {"use_pereverzev": False, "use_predictor_corrector": True, "n_corrector_steps": 1},
-    "qlknn": {"use_pereverzev": True, "use_predictor_corrector": True, "n_corrector_steps": 1},
+    "constant": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 1},
+    "gyrobohm": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 1},
+    "qlknn": {"use_pereverzev": True, "use_fixed_point": True, "n_fixed_point_iterations": 1},
 }
 
 # How the TORAX-backed transport predictors carry state between steps:
@@ -29,44 +29,31 @@ TRANSPORT_SOLVER_BLOCKS = {
 VALID_TORAX_STATES = ("rebuild", "carry")
 
 
-def make_transport_torax_config(transport_model: str, torax_state: str = "rebuild") -> dict:
+def make_transport_torax_config(transport_model: str) -> dict:
     """One-step TORAX config for the transport predictor.
 
-    Reuses the profile predictor's TORAX skeleton and transport blocks, with
-    the numerics window collapsed to a single solver step of the dataset
-    timebase: TransportPredictorToraxBase advances exactly one step per
-    __call__ and enforces t_final - t_initial == fixed_dt == sim_dt.
-    The solver comes from TRANSPORT_SOLVER_BLOCKS, never from the shared base.
+    Reuses the TORAX skeleton and transport blocks of the profile predictor,
+    with the time step calculator set to one solver step of the dataset timebase per module call.
     Angioni-Sauter neoclassical transport runs on top of the core transport model, unlike the profile relaxation.
-    torax_state picks the module the config is for, one of VALID_TORAX_STATES.
+    The current evolves (evolve_current of the shared base) with the Sauter bootstrap current,
+    the carried psi persists between steps.
     """
     if transport_model not in TORAX_TRANSPORT_BLOCKS:
         raise ValueError(f"Unknown transport model '{transport_model}', valid: {sorted(TORAX_TRANSPORT_BLOCKS)}")
-    if torax_state not in VALID_TORAX_STATES:
-        raise ValueError(f"Unknown torax state '{torax_state}', valid: {VALID_TORAX_STATES}")
     torax_config = copy.deepcopy(TORAX_CONFIG_BASE)
     torax_config["transport"] = copy.deepcopy(TORAX_TRANSPORT_BLOCKS[transport_model])
     torax_config["solver"].update(TRANSPORT_SOLVER_BLOCKS[transport_model])
-    # Neoclassical chi, D and V including the Ware pinch, at 1.05 - 1.10x the cost of a rollout step.
-    # On top of BGB it cut the DIII-D zero-shot seed spread 2.5x, and the network moved heat transport from gyroBohm to it
+    # Neoclassical chi, D and V including the Ware pinch
     torax_config["neoclassical"]["transport"] = {"model_name": "angioni_sauter"}
-    torax_config["numerics"].update(
+    # psi evolves over the whole rollout, so the current profile needs the bootstrap current,
+    # which can be a large share of the total in H-mode
+    torax_config["neoclassical"]["bootstrap_current"] = {"model_name": "sauter"}
+    torax_config["time_step_calculator"].update(
         {
             "t_initial": 0.0,
             "t_final": UNIFORM_TIMEBASE_DT,
-            "fixed_dt": UNIFORM_TIMEBASE_DT,
+            "dt": UNIFORM_TIMEBASE_DT,
             "min_dt": UNIFORM_TIMEBASE_DT / 10,
-            "adaptive_dt": False,
-            # The rebuild re-derives psi from Ip every step, so evolving it within the step changes nothing
-            # (measured identical within 0.01) and costs 15-40 percent
-            "evolve_current": False,
         }
     )
-    if torax_state == "carry":
-        # The carried psi persists between steps, so the current evolves over the rollout.
-        # Every step re-enters it through profile_conditions.psi, a placeholder here overridden per step,
-        # the segment start takes it from the current-profile formula instead (TransportPredictorToraxCarry.seed_step_fn)
-        torax_config["numerics"]["evolve_current"] = True
-        torax_config["profile_conditions"]["initial_psi_mode"] = "profile_conditions"
-        torax_config["profile_conditions"]["psi"] = {0: {0: 0.0, 1: 1.0}}
     return torax_config

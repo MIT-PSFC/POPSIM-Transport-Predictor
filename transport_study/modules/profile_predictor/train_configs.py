@@ -7,7 +7,7 @@ from transport_study.modules.profile_predictor.module import (
 )
 from transport_study.modules.profile_predictor.trb import (
     ProfilePredictorTRB,
-    relaxation_numerics,
+    relaxation_time_step_calculator,
 )
 from transport_study.modules.trb_utils import ADAMW_DEFAULTS
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
@@ -56,7 +56,7 @@ PROFILE_PREDICTOR_SHAPE_INIT_CONFIG = {
 # Top-level TORAX transport clipping shared by the gyrobohm and qlknn blocks.
 # Flat-gradient BGB and subcritical QLKNN drop chi to chi_min.
 # The TORAX default of 0.05 m^2/s is near-zero transport,
-# so ohmic heating in low-density plasmas runs away within a 20 ms step and NaNs the solver.
+# so ohmic heating in low-density plasmas runs away within a 25 ms step and NaNs the solver.
 # A floor of 0.3 keeps some background transport, the cap bounds the stiff side.
 _STABILITY_CLIPPING = {
     "chi_min": 0.3,
@@ -93,7 +93,7 @@ TORAX_TRANSPORT_BLOCKS = {
                 # the NN predicts one multiplier per term (applied to both species)
                 # plus the particle transport weighting constants.
                 # The coeff prefactors stay at TORAX defaults.
-                "model_name": "bohm-gyrobohm",
+                "model_name": "bohm_gyrobohm",
                 "chi_e_bohm_multiplier": 1.0,  # Predicted by NN
                 "chi_i_bohm_multiplier": 1.0,  # Predicted by NN
                 "chi_e_gyrobohm_multiplier": 1.0,  # Predicted by NN
@@ -127,42 +127,31 @@ TORAX_TRANSPORT_BLOCKS = {
     },
 }
 
-# TORAX config skeleton shared by the torax-backed profile predictor and, with
-# a one-step numerics override, the torax-backed transport predictor, whose
-# builder lives in the transport_predictor train_configs module.
+# TORAX config skeleton shared by the torax-backed profile predictor and
+# the torax-backed transport predictor (with a one-step time step calculator),
+# whose builder lives in the transport_predictor train_configs module.
 # The "transport" block is filled per transport model from TORAX_TRANSPORT_BLOCKS.
 TORAX_CONFIG_BASE: dict[str, Any] = {
     "profile_conditions": {
-        "Ip": 9999,  # Overridden by dataloader input
+        "I_p": 9999,  # [A] Overridden by dataloader input
         # Edge BCs predicted by NN as fractions of te_approx and n_e_line_average_1e20.
         "T_i_right_bc": 0.2,  # [keV] Predicted by NN
         "T_e_right_bc": 0.2,  # [keV] Predicted by NN
         "n_e_right_bc": 0.5e20,  # [m^-3] Predicted by NN
         # Placeholder initial profiles.
         # Each sample overrides them with parabolic inits scaled to te_approx / n_e_line_average_1e20,
-        # continuous with the NN edge BCs (see build_provider_and_geo).
+        # continuous with the NN edge BCs (see build_provider).
         "T_i": {0: {0: 0.3, 1: 0.2}},
         "T_e": {0: {0: 0.3, 1: 0.2}},
         "n_e": {0: {0: 1e20, 1: 0.5e20}},
-        "normalize_n_e_to_nbar": False,
-        # Initialize psi from Ip and geometry via the current_profile_nu formula.
-        # Same as the legacy fallback for circular geometry, but explicit to
-        # silence the TORAX deprecation warning.
-        "initial_psi_mode": "j",
-        # No non-inductive current source and bootstrap off, so the formula current is the total current.
-        # This skips TORAX's psi and source iteration, which the transport rebuild runs every step
+        "normalize_n_e": False,
+        # Initial psi from Ip and the geometry through the current_profile_nu formula
+        "psi_source": "j",
+        # The formula current is the total current,
+        # which skips TORAX's psi and source iteration when an initial state is built
         "initial_j_is_total_current": True,
     },
     "numerics": {
-        "t_initial": 0.0,
-        # With the Pereverzev linear step below, every step makes the same progress at any dt,
-        # so the relaxation is a fixed number of damped steps from the initial profiles, not a steady state.
-        # The TRB sets the window from n_solver_steps at the fixed RELAXATION_DT_S (trb.relaxation_numerics)
-        **relaxation_numerics(DEFAULT_N_SOLVER_STEPS),
-        "min_dt": 1e-3,
-        # dt never changes with the fixed time-step calculator, so the
-        # adaptive retry loop is pure overhead (1.4x, bit-identical results)
-        "adaptive_dt": False,
         "evolve_ion_heat": True,
         "evolve_electron_heat": True,
         "evolve_current": True,
@@ -175,16 +164,20 @@ TORAX_CONFIG_BASE: dict[str, Any] = {
         "Z_eff": 1.5,
     },
     "geometry": {
-        "geometry_type": "circular",
+        "model_name": "circular",
         "R_major": 9999,  # Overridden by dataloader input
         "a_minor": 3000,  # Overridden by dataloader input (must be less than R_major)
         "B_0": 9999,  # Overridden by dataloader input
         "elongation_LCFS": 9999,  # Overridden by dataloader input
-        # Internal solver mesh, up from the TORAX default of 25 to
-        # halve the piecewise-linear gradient staircase in the output
-        # interpolation. The 51-point output rhogrid shared by all
-        # model families is unaffected.
+        # Internal solver mesh, up from the TORAX default of 25 to halve
+        # the piecewise-linear gradient staircase in the output interpolation.
+        # The 51-point output rhogrid shared by all model families is unaffected.
         "n_rho": 50,
+        # No time derivative of the boundary toroidal flux, so no flux compression terms.
+        # The relaxation holds one geometry per sample.
+        # The transport rollout rebuilds the geometry from measured signals every step,
+        # so this term (a secant of the flux over one step) is probably mostly measurement noise
+        "calc_Phi_b_dot": False,
     },
     # "transport" block filled per transport model from TORAX_TRANSPORT_BLOCKS
     # No cyclotron radiation, it is negligible at these fields and temperatures (measured no output change).
@@ -193,7 +186,8 @@ TORAX_CONFIG_BASE: dict[str, Any] = {
         "ei_exchange": {},
         "bremsstrahlung": {},
         "ohmic": {},
-        "gas_puff": {"S_total": 9999},  # Predicted by NN
+        # S_total is predicted by NN, puff_decay_length [rho_norm]
+        "gas_puff": {"S_total": 9999, "puff_decay_length": 0.05},
         # NN-inferred auxiliary heating. All entries except
         # absorption_fraction are per-sample overridden by the profile
         # module's sources network (absorption is fixed there, degenerate
@@ -215,12 +209,22 @@ TORAX_CONFIG_BASE: dict[str, Any] = {
         # so the relaxation output is n_solver_steps damped steps from the parabolic initial profiles
         "use_pereverzev": True,
         # One linearized solve per step: transport coefficients, sources and the transient n_e are taken at the old state
-        "use_predictor_corrector": False,
+        "use_fixed_point": False,
         # Backward (implicit) Euler.
         # Forward Euler (0.0) violates the diffusion CFL bound dt <= dx^2 / (2 chi) by orders of magnitude here.
         "theta_implicit": 1.0,
     },
-    "time_step_calculator": {"calculator_type": "fixed"},
+    "time_step_calculator": {
+        "calculator_type": "fixed",
+        "t_initial": 0.0,
+        # With the Pereverzev linear step above, every step makes the same progress at any dt,
+        # so the relaxation is a fixed number of damped steps from the initial profiles rather than a steady state.
+        # The TRB sets the window from n_solver_steps at the fixed RELAXATION_DT_S (trb.relaxation_time_step_calculator)
+        **relaxation_time_step_calculator(DEFAULT_N_SOLVER_STEPS),
+        "min_dt": 1e-3,
+        # The linear solver never reports a failed step, so backtracking would only add its retry loop
+        "allow_backtracking": False,
+    },
     # Kim poloidal velocity only feeds the ExB shear of rotation-enabled QuaLiKiz-family models, and rotation is off
     "neoclassical": {"poloidal_velocity": {"model_name": "zeros"}},
     "pedestal": {},
