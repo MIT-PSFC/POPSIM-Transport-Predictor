@@ -216,6 +216,7 @@ AGENTS.md
 
 # Scratch and other scripts
 scratch
+scratch2
 ref
 popsim_transport_predictor/checkpoints
 popsim_transport_predictor/datasets/d3d/debug*
@@ -228,6 +229,5 @@ fetch_*
 _debug_runner.py
 working_dir_base
 wandb
-.ua/intermediate
-.ua/diff-overlay.json
-.ua/.trash*
+presentations
+studies
