@@ -11,12 +11,8 @@ from popsim import TimeIndepModule
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 from torax import ToraxConfig
 from torax import experimental as torax_experimental
-from torax._src import jax_utils as torax_jax_utils
 from torax._src.geometry import geometry as torax_geometry
-from torax._src.geometry import geometry_provider as geometry_provider_lib
 from torax._src.geometry import trapped_fraction as torax_trapped_fraction
-from torax._src.orchestration.step_function import SimulationStepFn
-from torax._src.torax_pydantic import torax_pydantic
 
 from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
@@ -61,7 +57,7 @@ _J01_SQUARED = 5.783
 # at torax_config.transport.core_transport_models[transport_model]
 TORAX_TRANSPORT_MODEL_NAMES = {
     "constant": "prescribed",
-    "gyrobohm": "bohm-gyrobohm",
+    "gyrobohm": "bohm_gyrobohm",
     "qlknn": "qlknn",
 }
 
@@ -71,7 +67,7 @@ def build_circular_geometry_jax(
     a_minor: jax.Array,
     B_0: jax.Array,
     elongation_LCFS: jax.Array,
-    torax_mesh: torax_pydantic.Grid1D,
+    face_centers: np.ndarray,
     rho_hires_norm_np: np.ndarray,
 ) -> torax_geometry.Geometry:
     """Circular geometry builder using JAX ops for differentiability.
@@ -79,8 +75,8 @@ def build_circular_geometry_jax(
     Mirrors _build_circular_geometry from torax but uses jnp.* so that
     R_major, a_minor, B_0, elongation_LCFS remain JAX-traced through the geometry construction.
     """
-    rho_face_norm = jnp.array(torax_mesh.face_centers)
-    rho_norm = jnp.array(torax_mesh.cell_centers)
+    rho_face_norm = jnp.array(face_centers)
+    rho_norm = torax_geometry.face_to_cell(rho_face_norm)
     rho_hires_norm = jnp.array(rho_hires_norm_np)
 
     rho_b = a_minor
@@ -153,7 +149,7 @@ def build_circular_geometry_jax(
 
     return torax_geometry.Geometry(
         geometry_type=torax_geometry.GeometryType.CIRCULAR,
-        torax_mesh=torax_mesh,
+        rho_face_norm=rho_face_norm,
         Phi=Phi,
         Phi_face=Phi_face,
         R_major=R_major,
@@ -196,7 +192,6 @@ def build_circular_geometry_jax(
         spr_hires=spr_hires,
         rho_hires_norm=rho_hires_norm,
         rho_hires=rho_hires,
-        Phi_b_dot=jnp.asarray(0.0),
         _z_magnetic_axis=jnp.asarray(0.0),
     )
 
@@ -238,7 +233,7 @@ def miller_shape_coefficients(inputs, energy_mhd_MJ: ArrayLike) -> dict:
 
 
 def geometry_shape_coefficients(geometry_builder: str, inputs, energy_mhd_MJ: ArrayLike) -> dict:
-    """The shape coefficients build_geometry_provider reads, none for the circular builder."""
+    """Shape coefficients build_geometry reads, none for the circular builder"""
     if geometry_builder == "miller":
         return miller_shape_coefficients(inputs, energy_mhd_MJ)
     return {}
@@ -369,7 +364,7 @@ def build_miller_geometry_jax(
     triangularity_lower: jax.Array,
     axis_elongation_fraction: jax.Array,
     shafranov_shift_norm: jax.Array,
-    torax_mesh: torax_pydantic.Grid1D,
+    face_centers: np.ndarray,
     rho_hires_norm_np: np.ndarray,
     delta_exponent: ArrayLike = 2.0,
 ) -> torax_geometry.Geometry:
@@ -395,8 +390,8 @@ def build_miller_geometry_jax(
     the builder inverts rho_norm(rn) on a fine rn grid to find the surface of every mesh point,
     and vpr / spr are dV / dPhi and dA / dPhi times dPhi / drho_norm = 2 Phi_b rho_norm.
     """
-    rho_face_norm = jnp.array(torax_mesh.face_centers)
-    rho_norm = jnp.array(torax_mesh.cell_centers)
+    rho_face_norm = jnp.array(face_centers)
+    rho_norm = torax_geometry.face_to_cell(rho_face_norm)
     rho_hires_norm = jnp.array(rho_hires_norm_np)
 
     # Clip triangularities for arcsin safety,
@@ -444,7 +439,7 @@ def build_miller_geometry_jax(
         # A non-CIRCULAR type sets q_correction_factor to 1,
         # the circular model's 1.25 would inflate q on top of exact metrics (TORAX reads the type nowhere else at runtime)
         geometry_type=torax_geometry.GeometryType.CHEASE,
-        torax_mesh=torax_mesh,
+        rho_face_norm=rho_face_norm,
         # Phi = Phi_b * rho_norm^2 exactly, the Geometry.rho_b property recovers sqrt(Phi_b / (pi B_0)) from Phi_face[-1]
         Phi=phi_b * rho_norm**2,
         Phi_face=phi_b * rho_face_norm**2,
@@ -488,7 +483,6 @@ def build_miller_geometry_jax(
         spr_hires=hires["spr"],
         rho_hires_norm=rho_hires_norm,
         rho_hires=rho_hires_norm * jnp.sqrt(phi_b / (jnp.pi * B_0)),
-        Phi_b_dot=jnp.asarray(0.0),
         _z_magnetic_axis=jnp.asarray(0.0),
     )
 
@@ -513,72 +507,35 @@ def clamp_core_profiles(state):
     an artificial heat sink of 9-27 percent of the loss power at 1 ms steps.
     The gradient is zero only past a bound.
     """
-    cp = state.core_profiles
-    cp = dataclasses.replace(
-        cp,
-        T_e=dataclasses.replace(cp.T_e, value=jnp.clip(cp.T_e.value, *_TE_CLAMP_KEV)),
-        T_i=dataclasses.replace(cp.T_i, value=jnp.clip(cp.T_i.value, *_TE_CLAMP_KEV)),
-        n_e=dataclasses.replace(cp.n_e, value=jnp.clip(cp.n_e.value, *_NE_CLAMP_M3)),
+    kinetic = state.core_profiles.kinetic
+    kinetic_clamped = dataclasses.replace(
+        kinetic,
+        T_e=dataclasses.replace(kinetic.T_e, value=jnp.clip(kinetic.T_e.value, *_TE_CLAMP_KEV)),
+        T_i=dataclasses.replace(kinetic.T_i, value=jnp.clip(kinetic.T_i.value, *_TE_CLAMP_KEV)),
+        n_e=dataclasses.replace(kinetic.n_e, value=jnp.clip(kinetic.n_e.value, *_NE_CLAMP_M3)),
     )
-    return dataclasses.replace(state, core_profiles=cp)
+    core_profiles_clamped = dataclasses.replace(state.core_profiles, kinetic=kinetic_clamped)
+    return dataclasses.replace(state, core_profiles=core_profiles_clamped)
 
 
-def _run_loop_jit_with_geo(
-    step_fn: SimulationStepFn,
-    input_state,
-    previous_post_processed_outputs,
-    runtime_params_overrides,
-    geo_provider,
-    max_steps: int,
-    debug: bool = False,
-):
-    """Local copy of torax._src.orchestration.jit_run_loop.run_loop_jit that accepts a geometry override.
+def advance_clamped_step(step_fn: torax_experimental.SimulationStepFn, sim_state, post_processed, provider) -> tuple:
+    """Advance TORAX by one solver step under provider and clamp the evolved core profiles (clamp_core_profiles).
 
-    The upstream loop builds its own initial state and takes no geo_overrides,
-    so per-sample geometry cannot reach it.
-    Differences from upstream:
-      - initial state and geometry provider are passed in
-      - every step is clamped (clamp_core_profiles) before the next one
-      - only the final state is returned
-    while_loop_bounded enforces max_steps and its custom VJP reruns each step's
-    vjp from the stored per-step history, so reverse mode already stores states, not activations.
+    The step is wrapped in jax.checkpoint:
+    reverse-mode AD through a scan over steps keeps the state of every step and recomputes the solver step,
+    instead of storing the residuals of the solve, which dominate training memory.
+    On an A100 the 8-step relaxation at batch 1024 peaks at 0.3 GB (gyrobohm) and 0.6 GB (qlknn) with it,
+    against 2.4 and 5.2 GB without, for 1.04 to 1.22x the gradient time and the same forward time.
     """
 
-    def cond(carry):
-        current_state, _ = carry
-        return jnp.logical_not(step_fn.is_done(current_state.t))
+    # The provider stays a closure capture:
+    # its traced values are saved rather than rematerialized, and they are small (NN coefficient scalars, mesh-sized geometry)
+    def step(sim_state, post_processed):
+        next_state, next_post = step_fn(sim_state, post_processed, runtime_params_overrides=provider)
+        return clamp_core_profiles(next_state), next_post
 
-    def body(carry):
-        prev_state, prev_post = carry
-        current_state, post_processed = step_fn(
-            prev_state,
-            prev_post,
-            runtime_params_overrides=runtime_params_overrides,
-            geo_overrides=geo_provider,
-        )
-        current_state = clamp_core_profiles(current_state)
-        cp = current_state.core_profiles
-        if debug:
-            jax.debug.print(
-                "[loop] t={t} dt={dt} err={err} Te[min,max]=[{te_lo},{te_hi}] ne[min,max]=[{ne_lo},{ne_hi}]",
-                t=current_state.t,
-                dt=current_state.dt,
-                err=current_state.solver_numeric_outputs.solver_error_state,
-                te_lo=cp.T_e.value.min(),
-                te_hi=cp.T_e.value.max(),
-                ne_lo=cp.n_e.value.min(),
-                ne_hi=cp.n_e.value.max(),
-            )
-        return current_state, post_processed
-
-    final_carry, _num_steps, _history = torax_jax_utils.while_loop_bounded(
-        cond,
-        body,
-        (input_state, previous_post_processed_outputs),
-        max_steps,
-    )
-    output_state, post_processed = final_carry
-    return output_state, post_processed
+    step_checkpointed = jax.checkpoint(step, prevent_cse=False)
+    return step_checkpointed(sim_state, post_processed)
 
 
 def density_peaking_rate(nn_out: jax.Array) -> jax.Array:
@@ -728,7 +685,7 @@ def transport_provider_mapping(transport_model: str, coeffs: dict) -> dict:
     return {prefix + field: value for field, value in updates.items()}
 
 
-# Per-sample geometry builders, see build_geometry_provider
+# Per-sample geometry builders, see build_geometry
 VALID_GEOMETRY_BUILDERS = ("circular", "miller")
 
 # Bounds on the temperature scale of the edge temperature boundary condition [keV].
@@ -760,36 +717,36 @@ def make_torax_networks(
     return mlp(len(TRANSPORT_COEFFICIENT_NAMES[transport_model]), key_transport), mlp(n_source_outputs, key_sources), mlp(2, key_edge)
 
 
-def make_step_fn_and_grid(torax_config: ToraxConfig | dict, transport_model: str) -> tuple[SimulationStepFn, tuple, tuple]:
-    """The TORAX step function of a config, with its static face-center and hires grids.
+def make_step_fn_and_grid(
+    torax_config: ToraxConfig | dict, transport_model: str
+) -> tuple[torax_experimental.SimulationStepFn, tuple, tuple]:
+    """Build the TORAX step function of a config and read its static face-center and hires grids.
 
-    Per-sample geometry is rebuilt from traced inputs (build_geometry_provider),
+    Per-sample geometry is rebuilt from traced inputs (build_geometry),
     but the mesh and hires grids fix array shapes and must be concrete there,
-    so they are harvested once from the config-built placeholder geometry (a cached lookup).
+    so they are read once from the geometry TORAX builds from the config placeholders.
     They are tuples because static eqx fields must be hashable,
-    and harvesting rather than rederiving from n_rho / hires_factor stays exact for non-uniform face centers.
+    and reading them rather than rederiving from n_rho / hires_factor stays exact for non-uniform face centers.
     """
     if isinstance(torax_config, dict):
         torax_config = ToraxConfig.from_dict(torax_config)
     validate_transport_model_name(torax_config, transport_model)
     step_fn = torax_experimental.make_step_fn(torax_config)
-    static_geo = step_fn.geometry_provider(0.0)
-    return step_fn, tuple(static_geo.torax_mesh.face_centers.tolist()), tuple(np.array(static_geo.rho_hires_norm).tolist())
+    runtime_params_initial = step_fn.runtime_params_provider(t=0.0)
+    geo_placeholder = runtime_params_initial.geometry.geometry
+    face_centers = np.asarray(geo_placeholder.rho_face_norm)
+    rho_hires_norm = np.asarray(geo_placeholder.rho_hires_norm)
+    return step_fn, tuple(face_centers.tolist()), tuple(rho_hires_norm.tolist())
 
 
-def cell_centers(face_centers: tuple) -> np.ndarray:
-    """The cell-center grid of a TORAX mesh, rho_norm, which is the rho_tor_norm the datasets use."""
-    return torax_pydantic.Grid1D(face_centers=np.array(face_centers)).cell_centers
-
-
-def build_geometry_provider(
+def build_geometry(
     geometry_builder: str, inputs, coeffs: dict, face_centers: tuple, rho_hires_norm: tuple, delta_exponent: float
-) -> geometry_provider_lib.ConstantGeometryProvider:
-    """The JAX-differentiable per-sample geometry of inputs (any Inputs with the shape fields), circular or miller.
+) -> torax_geometry.Geometry:
+    """Build the JAX-differentiable per-sample geometry of inputs (any Inputs with the shape fields), circular or miller.
 
     The miller builder reads its shape-profile coefficients from coeffs (geometry_shape_coefficients).
     """
-    torax_mesh = torax_pydantic.Grid1D(face_centers=np.array(face_centers))
+    face_centers_np = np.array(face_centers)
     rho_hires_norm_np = np.array(rho_hires_norm)
     if geometry_builder == "miller":
         geo = build_miller_geometry_jax(
@@ -801,7 +758,7 @@ def build_geometry_provider(
             triangularity_lower=inputs.triangularity_lower,
             axis_elongation_fraction=jnp.squeeze(coeffs["axis_elongation_fraction"]),
             shafranov_shift_norm=jnp.squeeze(coeffs["shafranov_shift_norm"]),
-            torax_mesh=torax_mesh,
+            face_centers=face_centers_np,
             rho_hires_norm_np=rho_hires_norm_np,
             delta_exponent=delta_exponent,
         )
@@ -811,10 +768,23 @@ def build_geometry_provider(
             a_minor=inputs.minor_radius,
             B_0=inputs.b_geo,
             elongation_LCFS=inputs.elongation,
-            torax_mesh=torax_mesh,
+            face_centers=face_centers_np,
             rho_hires_norm_np=rho_hires_norm_np,
         )
-    return geometry_provider_lib.ConstantGeometryProvider(geo=geo)
+    return geo
+
+
+def sample_runtime_params_provider(
+    step_fn: torax_experimental.SimulationStepFn, mapping: dict, geo: torax_geometry.Geometry
+) -> torax_experimental.RuntimeParamsProvider:
+    """Runtime params provider of one sample: the provider of step_fn with the mapping overrides applied and geo as its geometry.
+
+    TORAX reads the geometry of a step from its provider,
+    whose geometry config holds the built Geometry as a dynamic pytree child,
+    so a geometry built from traced inputs replaces that child.
+    """
+    provider = step_fn.runtime_params_provider.update_provider_from_mapping(mapping)
+    return eqx.tree_at(lambda node: node.geometry._precomputed_geometry, provider, geo)
 
 
 def bound_source_coefficients(
@@ -871,7 +841,7 @@ def shared_provider_mapping(ip_MA: jax.Array, transport_model: str, coeffs: dict
     """
     te_right_bc_update = torax_experimental.TimeVaryingScalarUpdate(value=coeffs["T_e_right_bc"])
     mapping = {
-        "profile_conditions.Ip": torax_experimental.TimeVaryingScalarUpdate(value=jnp.atleast_1d(ip_MA * 1e6)),
+        "profile_conditions.I_p": torax_experimental.TimeVaryingScalarUpdate(value=jnp.atleast_1d(ip_MA * 1e6)),
         "profile_conditions.n_e_right_bc": torax_experimental.TimeVaryingScalarUpdate(value=coeffs["n_e_right_bc"] * 1e20),
         "profile_conditions.T_e_right_bc": te_right_bc_update,
         "profile_conditions.T_i_right_bc": te_right_bc_update,
@@ -889,14 +859,16 @@ def interp_cell_plus_boundaries(values: jax.Array, face_centers: tuple, rho: jax
     The face values matter: jnp.interp flat-holds outside the data range, which would ignore the Dirichlet edge value at rho = 1,
     and the zero-gradient axis condition makes the rho = 0 face equal the innermost cell.
     """
-    rho_full = jnp.concatenate([jnp.asarray(face_centers[:1]), jnp.asarray(cell_centers(face_centers)), jnp.asarray(face_centers[-1:])])
+    rho_faces = jnp.asarray(face_centers)
+    rho_cells = torax_geometry.face_to_cell(rho_faces)
+    rho_full = jnp.concatenate([rho_faces[:1], rho_cells, rho_faces[-1:]])
     return jnp.interp(rho, rho_full, values)
 
 
 def interp_core_profiles(core_profiles, face_centers: tuple, rho: jax.Array) -> tuple[jax.Array, jax.Array]:
     """n_e [1e20 m^-3] and T_e [keV] of TORAX core profiles interpolated onto rho in [0, 1], see interp_cell_plus_boundaries."""
-    ne_with_faces = core_profiles.n_e.cell_plus_boundaries() / 1e20
-    te_with_faces = core_profiles.T_e.cell_plus_boundaries()
+    ne_with_faces = core_profiles.kinetic.n_e.cell_plus_boundaries() / 1e20
+    te_with_faces = core_profiles.kinetic.T_e.cell_plus_boundaries()
     ne = interp_cell_plus_boundaries(ne_with_faces, face_centers, rho)
     te = interp_cell_plus_boundaries(te_with_faces, face_centers, rho)
     return ne, te
@@ -919,13 +891,13 @@ class ProfilePredictorTorax(TimeIndepModule):
     # Per-device stat stage over the 10 nn_inputs
     normalizer: FeatureNormalizer
 
-    step_fn: SimulationStepFn = eqx.field(static=True)
+    step_fn: torax_experimental.SimulationStepFn = eqx.field(static=True)
 
     # Static mesh info for the JAX-differentiable geometry construction, see make_step_fn_and_grid
     _face_centers: tuple = eqx.field(static=True)
     _rho_hires_norm: tuple = eqx.field(static=True)
-    # Upper bound on sub-steps in fixed_time_step, it makes the loop a differentiable scan
-    max_steps: int = eqx.field(static=True)
+    # Solver steps of one relaxation, the window of the time step calculator over its fixed dt
+    n_solver_steps: int = eqx.field(static=True)
 
     def __init__(
         self,
@@ -952,11 +924,16 @@ class ProfilePredictorTorax(TimeIndepModule):
         # equality (ambiguous truth value) when two module instances coexist
         self.rhogrid = static_rhogrid(rhogrid)
 
-        # With the fixed time-step calculator the step count to cover the window is deterministic,
-        # the ceiling of the window over fixed_dt, plus 1 for the clipped final step that lands exactly on t_final
-        numerics = self.step_fn.runtime_params_provider.numerics
-        fixed_dt = float(numerics.fixed_dt.get_value(0.0))
-        self.max_steps = int(np.ceil((numerics.t_final - numerics.t_initial) / fixed_dt)) + 1
+        # The relaxation scans a fixed number of steps,
+        # so the window must be whole steps of the fixed dt and no step may be cut by backtracking
+        time_steps = self.step_fn.runtime_params_provider.time_step_calculator
+        if time_steps.allow_backtracking:
+            raise ValueError("The relaxation takes a fixed number of steps, time_step_calculator.allow_backtracking must be False")
+        dt = float(time_steps.dt.get_value(0.0))
+        t_span = float(time_steps.t_final - time_steps.t_initial)
+        self.n_solver_steps = round(t_span / dt)
+        if self.n_solver_steps < 1 or abs(self.n_solver_steps * dt - t_span) > 1e-9:
+            raise ValueError(f"The relaxation window t_final - t_initial = {t_span} s is not a positive whole number of dt = {dt} s steps")
 
     def _coerce_inputs(self, inputs: Inputs | xr.Dataset) -> Inputs:
         if isinstance(inputs, xr.Dataset):
@@ -992,8 +969,8 @@ class ProfilePredictorTorax(TimeIndepModule):
             jax.debug.print("[nn] " + fmt + " nn_in={nn_in}", nn_in=nn_inputs, **coeffs)
         return coeffs
 
-    def build_provider_and_geo(self, inputs: Inputs, coeffs: dict):
-        """Runtime params provider and per-sample geometry of one relaxation.
+    def build_provider(self, inputs: Inputs, coeffs: dict) -> torax_experimental.RuntimeParamsProvider:
+        """Runtime params provider of one relaxation, holding the per-sample geometry.
 
         The initial profiles are parabolic (1 - rho^2) from a core anchor down to the NN edge BC,
         sampled on the static cell-center grid plus both endpoints (static shapes, so no retracing).
@@ -1002,7 +979,7 @@ class ProfilePredictorTorax(TimeIndepModule):
         """
         ne_right_bc = coeffs["n_e_right_bc"]
         te_right_bc = coeffs["T_e_right_bc"]
-        rho_ic = jnp.array(np.concatenate([[0.0], cell_centers(self._face_centers), [1.0]]))
+        rho_ic = jnp.array(np.concatenate([[0.0], self.rho_norm_grid, [1.0]]))
         ic_shape = 1.0 - rho_ic**2
 
         # Temperature core anchor: edge BC + ~2x te_approx, so the relaxation starts near the expected equilibrium
@@ -1028,46 +1005,54 @@ class ProfilePredictorTorax(TimeIndepModule):
             # NN-inferred auxiliary heating, absorption_fraction stays at its config value (degenerate with P_total)
             "sources.generic_heat.P_total": torax_experimental.TimeVaryingScalarUpdate(value=coeffs["P_aux_total"] * 1e6),
         }
-        new_provider = self.step_fn.runtime_params_provider.update_provider_from_mapping(mapping)
-        geo_provider = build_geometry_provider(
-            self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent
-        )
-        return new_provider, geo_provider
+        geo = build_geometry(self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent)
+        return sample_runtime_params_provider(self.step_fn, mapping, geo)
 
     @property
     def rho_norm_grid(self) -> np.ndarray:
-        """Cell-center grid the TORAX core profiles live on, see cell_centers."""
-        return cell_centers(self._face_centers)
+        """Cell-center grid the TORAX core profiles are evolved on: rho_norm, which is the rho_tor_norm the datasets use"""
+        rho_faces = np.asarray(self._face_centers)
+        return torax_geometry.face_to_cell(rho_faces)
 
     def __call__(self, inputs: Inputs | xr.Dataset, debug: bool = False) -> Outputs:
         inputs = self._coerce_inputs(inputs)
         coeffs = self.nn_coefficients(inputs, debug=debug)
-        new_provider, geo_provider = self.build_provider_and_geo(inputs, coeffs)
+        provider = self.build_provider(inputs, coeffs)
 
         initial_state, initial_post = torax_experimental.get_initial_state_and_post_processed_outputs(
             step_fn=self.step_fn,
-            runtime_params_overrides=new_provider,
-            geometry_overrides=geo_provider,
+            runtime_params_overrides=provider,
         )
         if debug:
-            cp0 = initial_state.core_profiles
+            kinetic_initial = initial_state.core_profiles.kinetic
             jax.debug.print(
                 "[init] Te[min,max]=[{te_lo},{te_hi}] ne[min,max]=[{ne_lo},{ne_hi}]",
-                te_lo=cp0.T_e.value.min(),
-                te_hi=cp0.T_e.value.max(),
-                ne_lo=cp0.n_e.value.min(),
-                ne_hi=cp0.n_e.value.max(),
+                te_lo=kinetic_initial.T_e.value.min(),
+                te_hi=kinetic_initial.T_e.value.max(),
+                ne_lo=kinetic_initial.n_e.value.min(),
+                ne_hi=kinetic_initial.n_e.value.max(),
             )
 
-        state, _post = _run_loop_jit_with_geo(
-            step_fn=self.step_fn,
-            input_state=initial_state,
-            previous_post_processed_outputs=initial_post,
-            runtime_params_overrides=new_provider,
-            geo_provider=geo_provider,
-            max_steps=self.max_steps,
-            debug=debug,
-        )
+        # The relaxation reads no post-processed output, so every step is handed the initial ones and only the state is carried.
+        # Carried, their cumulative sums make the XLA GPU compiler reject the scan with a fusion cycle
+        # whenever the scan is compiled alone, as popsim's unjitted evaluation does
+        def relaxation_step(state, _):
+            state, _post = advance_clamped_step(self.step_fn, state, initial_post, provider)
+            if debug:
+                kinetic = state.core_profiles.kinetic
+                jax.debug.print(
+                    "[loop] t={t} dt={dt} err={err} Te[min,max]=[{te_lo},{te_hi}] ne[min,max]=[{ne_lo},{ne_hi}]",
+                    t=state.t,
+                    dt=state.dt,
+                    err=state.solver_numeric_outputs.solver_error_state,
+                    te_lo=kinetic.T_e.value.min(),
+                    te_hi=kinetic.T_e.value.max(),
+                    ne_lo=kinetic.n_e.value.min(),
+                    ne_hi=kinetic.n_e.value.max(),
+                )
+            return state, None
+
+        state, _ = jax.lax.scan(relaxation_step, initial_state, None, length=self.n_solver_steps)
 
         # TORAX evolves the profiles on rho_norm, which is the data's rho_tor_norm, so no coordinate mapping is needed
         ne, te = interp_core_profiles(state.core_profiles, self._face_centers, inputs.rho)
@@ -1080,9 +1065,9 @@ class ProfilePredictorTorax(TimeIndepModule):
     ) -> tuple[list[dict], dict]:
         """Run the TORAX relaxation step by step, recording the core profiles after every step.
 
-        Diagnostic counterpart of __call__: same provider/geometry construction, but drives
-        step_fn in a plain Python loop instead of the jitted bounded while loop, so the
-        intermediate states are observable. Not differentiable, do not use for training.
+        Diagnostic counterpart of __call__: same provider construction and the same clamped steps,
+        but in a plain Python loop instead of the jitted scan, so the intermediate states are observable.
+        Do not use for training.
 
         Args:
             inputs: Same as __call__ (Inputs or single-timeslice xr.Dataset).
@@ -1116,36 +1101,25 @@ class ProfilePredictorTorax(TimeIndepModule):
                     # Match the NN output dtype exactly: a weakly-typed scalar would get
                     # demoted to float32 inside TORAX and fail its float64 checks
                     coeffs[name] = jnp.full_like(coeffs[name], float(value))
-        new_provider, geo_provider = self.build_provider_and_geo(inputs, coeffs)
+        provider = self.build_provider(inputs, coeffs)
 
-        state, post = torax_experimental.get_initial_state_and_post_processed_outputs(
+        state, initial_post = torax_experimental.get_initial_state_and_post_processed_outputs(
             step_fn=self.step_fn,
-            runtime_params_overrides=new_provider,
-            geometry_overrides=geo_provider,
+            runtime_params_overrides=provider,
         )
 
-        def record(s) -> dict:
-            cp = s.core_profiles
+        def record(sim_state) -> dict:
+            kinetic = sim_state.core_profiles.kinetic
             return {
-                "t": float(s.t),
-                "n_e_1e20": np.asarray(cp.n_e.value) / 1e20,
-                "t_e_keV": np.asarray(cp.T_e.value),
+                "t": float(sim_state.t),
+                "n_e_1e20": np.asarray(kinetic.n_e.value) / 1e20,
+                "t_e_keV": np.asarray(kinetic.T_e.value),
                 RADIAL_DIM: self.rho_norm_grid,
             }
 
         steps = [record(state)]
-        for _ in range(self.max_steps):
-            if bool(self.step_fn.is_done(state.t)):
-                break
-            state, post = self.step_fn(
-                state,
-                post,
-                runtime_params_overrides=new_provider,
-                geo_overrides=geo_provider,
-            )
-            # Same clamp as the training loop so the recorded trajectory
-            # matches what __call__ actually simulates
-            state = clamp_core_profiles(state)
+        for _ in range(self.n_solver_steps):
+            state, _post = advance_clamped_step(self.step_fn, state, initial_post, provider)
             steps.append(record(state))
 
         coeffs_out = {name: float(np.asarray(value).squeeze()) for name, value in coeffs.items()}

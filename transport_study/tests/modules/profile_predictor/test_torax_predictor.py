@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 
 import equinox as eqx
 import jax
@@ -16,7 +17,11 @@ from transport_study.modules.profile_predictor.module import Inputs
 from transport_study.modules.profile_predictor.torax_module import (
     TRANSPORT_COEFFICIENT_NAMES,
     bound_transport_coefficients,
+    build_circular_geometry_jax,
+    build_miller_geometry_jax,
     clamp_core_profiles,
+    make_step_fn_and_grid,
+    sample_runtime_params_provider,
     transport_provider_mapping,
     validate_transport_model_name,
 )
@@ -24,7 +29,9 @@ from transport_study.modules.profile_predictor.train_configs import (
     TORAX_CONFIG_BASE,
     TORAX_TRANSPORT_BLOCKS,
 )
-from transport_study.modules.profile_predictor.trb import relaxation_numerics
+from transport_study.modules.profile_predictor.trb import (
+    relaxation_time_step_calculator,
+)
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
 
@@ -113,11 +120,11 @@ def test_transport_provider_mapping_reaches_runtime_params(transport_model):
         (TORAX_TRANSPORT_BLOCKS["qlknn"], "gyrobohm"),
         # No core models: TORAX silently injects a single prescribed one
         ({}, "gyrobohm"),
-        ({"core_transport_models": {"other": {"model_name": "bohm-gyrobohm"}}}, "gyrobohm"),
+        ({"core_transport_models": {"other": {"model_name": "bohm_gyrobohm"}}}, "gyrobohm"),
         (
             {
                 "core_transport_models": {
-                    "gyrobohm": {"model_name": "bohm-gyrobohm"},
+                    "gyrobohm": {"model_name": "bohm_gyrobohm"},
                     "extra": {"model_name": "prescribed", "rho_min": 0.9},
                 }
             },
@@ -125,7 +132,7 @@ def test_transport_provider_mapping_reaches_runtime_params(transport_model):
         ),
         (
             {
-                "core_transport_models": {"gyrobohm": {"model_name": "bohm-gyrobohm"}},
+                "core_transport_models": {"gyrobohm": {"model_name": "bohm_gyrobohm"}},
                 "pedestal_transport_models": {"ped": {"model_name": "prescribed"}},
             },
             "gyrobohm",
@@ -243,27 +250,145 @@ def test_clamp_core_profiles_is_identity_in_range(make_torax_module):
     """
     module = make_torax_module("gyrobohm")
     inputs = jax.tree_util.tree_map(lambda x: x[0], _batch_inputs())
-    provider, geo = module.build_provider_and_geo(inputs, module.nn_coefficients(inputs))
-    state, _ = torax_experimental.get_initial_state_and_post_processed_outputs(
-        step_fn=module.step_fn, runtime_params_overrides=provider, geometry_overrides=geo
-    )
+    provider = module.build_provider(inputs, module.nn_coefficients(inputs))
+    state, _ = torax_experimental.get_initial_state_and_post_processed_outputs(step_fn=module.step_fn, runtime_params_overrides=provider)
     clamped = state
     for _ in range(100):
         clamped = clamp_core_profiles(clamped)
+    kinetic_initial = state.core_profiles.kinetic
+    kinetic_clamped = clamped.core_profiles.kinetic
     for name in ("T_e", "T_i", "n_e"):
-        np.testing.assert_array_equal(getattr(clamped.core_profiles, name).value, getattr(state.core_profiles, name).value)
+        clamped_values = getattr(kinetic_clamped, name).value
+        initial_values = getattr(kinetic_initial, name).value
+        np.testing.assert_array_equal(clamped_values, initial_values)
+
+    # Out-of-range cell values are clipped in the profiles the solver state is built from
+    te_collapsed = dataclasses.replace(kinetic_initial.T_e, value=kinetic_initial.T_e.value.at[0].set(-1.0))
+    kinetic_collapsed = dataclasses.replace(kinetic_initial, T_e=te_collapsed)
+    core_profiles_collapsed = dataclasses.replace(state.core_profiles, kinetic=kinetic_collapsed)
+    state_collapsed = dataclasses.replace(state, core_profiles=core_profiles_collapsed)
+    solver_state = clamp_core_profiles(state_collapsed).core_profiles.to_solver_state()
+    assert float(solver_state.T_e.value[0]) == pytest.approx(0.005)
+    np.testing.assert_array_equal(solver_state.T_e.value[1:], kinetic_initial.T_e.value[1:])
 
 
-def test_torax_max_steps_from_n_solver_steps(make_torax_module):
-    # The module derives max_steps = ceil(t_final / fixed_dt) + 1,
-    # so an n_solver_steps window must bound the scan length to n_solver_steps + 1
-    module = make_torax_module("gyrobohm", numerics_overrides=relaxation_numerics(10))
-    assert module.max_steps == 11
+def test_torax_n_solver_steps_from_time_step_window(make_torax_module):
+    """The relaxation scans exactly the steps of the time step window, and refuses a window that is not whole steps"""
+    module = make_torax_module("gyrobohm", time_step_overrides=relaxation_time_step_calculator(10))
+    assert module.n_solver_steps == 10
+    with pytest.raises(ValueError, match="whole number"):
+        make_torax_module("gyrobohm", time_step_overrides={"t_final": 0.19})
+    with pytest.raises(ValueError, match="allow_backtracking"):
+        make_torax_module("gyrobohm", time_step_overrides={"allow_backtracking": True})
+
+
+# Circular plasmas spanning the aspect ratios of the devices: a C-Mod-like and a MAST-like one
+CIRCULAR_GEOMETRIES = {
+    "cmod_like": {"R_major": 0.68, "a_minor": 0.22, "B_0": 5.4, "elongation_LCFS": 1.6},
+    "mast_like": {"R_major": 0.85, "a_minor": 0.6, "B_0": 0.5, "elongation_LCFS": 1.9},
+}
+
+
+def _gyrobohm_config_dict(geometry: dict) -> dict:
+    """Gyrobohm relaxation config at 1 MA with the given geometry entries over the placeholders"""
+    config_dict = copy.deepcopy(TORAX_CONFIG_BASE)
+    config_dict["transport"] = copy.deepcopy(TORAX_TRANSPORT_BLOCKS["gyrobohm"])
+    config_dict["geometry"].update(geometry)
+    config_dict["profile_conditions"]["I_p"] = 1.0e6
+    return config_dict
+
+
+def _one_step(step_fn, provider) -> tuple:
+    """State and post-processed outputs after the initial state and one solver step under provider"""
+    state, post = torax_experimental.get_initial_state_and_post_processed_outputs(step_fn, runtime_params_overrides=provider)
+    return step_fn(state, post, runtime_params_overrides=provider)
+
+
+@pytest.mark.parametrize("geometry_name", sorted(CIRCULAR_GEOMETRIES))
+def test_circular_builder_matches_torax_circular_geometry(geometry_name):
+    """Every field of the JAX circular geometry equals the geometry TORAX builds from the same config values"""
+    geometry = CIRCULAR_GEOMETRIES[geometry_name]
+    config_dict = _gyrobohm_config_dict(geometry)
+    step_fn, face_centers, rho_hires_norm = make_step_fn_and_grid(config_dict, "gyrobohm")
+    geo_torax = step_fn.runtime_params_provider(t=0.0).geometry.geometry
+    geo_built = build_circular_geometry_jax(
+        **{name: jnp.asarray(value) for name, value in geometry.items()},
+        face_centers=np.array(face_centers),
+        rho_hires_norm_np=np.array(rho_hires_norm),
+    )
+    assert geo_built.geometry_type == geo_torax.geometry_type
+    n_compared = 0
+    for field in dataclasses.fields(geo_torax):
+        value_torax = getattr(geo_torax, field.name)
+        if not isinstance(value_torax, np.ndarray | jax.Array):
+            continue
+        value_built = np.asarray(getattr(geo_built, field.name))
+        np.testing.assert_allclose(value_built, np.asarray(value_torax), rtol=1e-12, err_msg=field.name)
+        n_compared += 1
+    assert n_compared > 40
+
+
+@pytest.mark.parametrize("geometry_name", sorted(CIRCULAR_GEOMETRIES))
+def test_sample_provider_geometry_reaches_solver(geometry_name):
+    """A step under a provider holding a built geometry equals the step of a config with that geometry.
+
+    Pins sample_runtime_params_provider: TORAX has no geometry argument on its step,
+    so the per-sample geometry only acts if the provider carries it into the initial state and the solve.
+    """
+    geometry = CIRCULAR_GEOMETRIES[geometry_name]
+    config_dict_geometry = _gyrobohm_config_dict(geometry)
+    config_dict_placeholder = _gyrobohm_config_dict({})
+    step_fn_configured, face_centers, rho_hires_norm = make_step_fn_and_grid(config_dict_geometry, "gyrobohm")
+    step_fn_placeholder, _, _ = make_step_fn_and_grid(config_dict_placeholder, "gyrobohm")
+    geo_built = build_circular_geometry_jax(
+        **{name: jnp.asarray(value) for name, value in geometry.items()},
+        face_centers=np.array(face_centers),
+        rho_hires_norm_np=np.array(rho_hires_norm),
+    )
+    provider_sample = sample_runtime_params_provider(step_fn_placeholder, {}, geo_built)
+
+    state_sample, post_sample = _one_step(step_fn_placeholder, provider_sample)
+    state_configured, post_configured = _one_step(step_fn_configured, None)
+    state_placeholder, _ = _one_step(step_fn_placeholder, None)
+    kinetic_sample = state_sample.core_profiles.kinetic
+    kinetic_configured = state_configured.core_profiles.kinetic
+    for name in ("T_e", "T_i", "n_e"):
+        values_sample = getattr(kinetic_sample, name).value
+        values_configured = getattr(kinetic_configured, name).value
+        np.testing.assert_allclose(values_sample, values_configured, rtol=1e-10, err_msg=name)
+    psi_sample = state_sample.core_profiles.poloidal_flux.psi.value
+    psi_configured = state_configured.core_profiles.poloidal_flux.psi.value
+    np.testing.assert_allclose(psi_sample, psi_configured, rtol=1e-10)
+    np.testing.assert_allclose(post_sample.P_ohmic_e, post_configured.P_ohmic_e, rtol=1e-10)
+    # The placeholder geometry gives another answer, so the comparison above is not vacuous
+    assert not np.allclose(kinetic_sample.T_e.value, state_placeholder.core_profiles.kinetic.T_e.value)
+
+
+def test_miller_geometry_reaches_solver_without_circular_q_correction():
+    """A miller geometry in the provider of a circular config is the geometry of the stepped state, with q uncorrected"""
+    config_dict = _gyrobohm_config_dict({})
+    step_fn, face_centers, rho_hires_norm = make_step_fn_and_grid(config_dict, "gyrobohm")
+    geo_miller = build_miller_geometry_jax(
+        **{name: jnp.asarray(value) for name, value in CIRCULAR_GEOMETRIES["mast_like"].items()},
+        triangularity_upper=jnp.asarray(0.4),
+        triangularity_lower=jnp.asarray(0.3),
+        axis_elongation_fraction=jnp.asarray(0.7),
+        shafranov_shift_norm=jnp.asarray(0.1),
+        face_centers=np.array(face_centers),
+        rho_hires_norm_np=np.array(rho_hires_norm),
+    )
+    provider = sample_runtime_params_provider(step_fn, {}, geo_miller)
+    state, _post = _one_step(step_fn, provider)
+    np.testing.assert_allclose(state.geometry.vpr_face, geo_miller.vpr_face, rtol=1e-12)
+    np.testing.assert_allclose(state.geometry.delta_face, geo_miller.delta_face, rtol=1e-12)
+    assert float(state.geometry.q_correction_factor) == 1.0
+    assert np.all(np.isfinite(state.core_profiles.kinetic.T_e.value))
+    assert np.all(np.isfinite(state.core_profiles.poloidal_flux.q_face))
 
 
 @pytest.mark.slow
 def test_torax_relaxation_loop_matches_step_replay(make_torax_module):
-    """The jitted bounded relaxation loop in __call__ runs to t_final and matches evolve's step-by-step replay.
+    """The jitted relaxation scan in __call__ runs to t_final and matches evolve's step-by-step replay.
 
     Both apply the same steps and clamps, so the final cell profiles must agree
     once interpolated onto the output grid the way __call__ does.
@@ -274,8 +399,8 @@ def test_torax_relaxation_loop_matches_step_replay(make_torax_module):
     outputs = module(inputs)
     steps, coeffs = module.evolve(inputs)
 
-    numerics = module.step_fn.runtime_params_provider.numerics
-    assert steps[-1]["t"] == pytest.approx(float(numerics.t_final))
+    time_steps = module.step_fn.runtime_params_provider.time_step_calculator
+    assert steps[-1]["t"] == pytest.approx(float(time_steps.t_final))
     rho_full = np.concatenate([[0.0], steps[-1][RADIAL_DIM], [1.0]])
     ne_full = np.concatenate([steps[-1]["n_e_1e20"][:1], steps[-1]["n_e_1e20"], [coeffs["n_e_right_bc"]]])
     te_full = np.concatenate([steps[-1]["t_e_keV"][:1], steps[-1]["t_e_keV"], [coeffs["T_e_right_bc"]]])
@@ -288,8 +413,8 @@ def test_torax_relaxation_loop_matches_step_replay(make_torax_module):
 def test_torax_batched_gradients_finite(make_torax_module, transport_model):
     """Gradient of a vmapped batch through the relaxation loop is finite for every trainable network.
 
-    Production training differentiates the vmapped forward, which exercises the
-    bounded while loop's batching rule and custom VJP rather than a single sample.
+    Production training differentiates the vmapped forward,
+    which runs the checkpointed relaxation scan batched rather than on a single sample.
     """
     module = make_torax_module(transport_model, geometry_builder="miller")
     inputs = _batch_inputs()

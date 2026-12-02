@@ -57,12 +57,13 @@ def make_torax_module():
     def _make(
         transport_model: str,
         geometry_builder: str = "circular",
-        numerics_overrides: dict | None = None,
+        time_step_overrides: dict | None = None,
     ) -> ProfilePredictorTorax:
         model_cfg = PROFILE_PREDICTOR_TORAX_CONFIGS[transport_model]["model_init_config"]
         torax_config = model_cfg["torax_config"]
-        if numerics_overrides:
-            torax_config = {**torax_config, "numerics": {**torax_config["numerics"], **numerics_overrides}}
+        if time_step_overrides:
+            time_step_calculator = {**torax_config["time_step_calculator"], **time_step_overrides}
+            torax_config = {**torax_config, "time_step_calculator": time_step_calculator}
         return ProfilePredictorTorax(
             nn_width=model_cfg["nn_width"],
             nn_depth=model_cfg["nn_depth"],

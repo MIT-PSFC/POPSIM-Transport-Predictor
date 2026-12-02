@@ -11,7 +11,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from scipy.constants import mu_0
-from torax._src.torax_pydantic import torax_pydantic
 
 from transport_study.modules.profile_predictor.torax_module import (
     build_circular_geometry_jax,
@@ -82,11 +81,10 @@ APPROX_FIELDS = [
 ]
 
 
-def make_mesh() -> tuple[torax_pydantic.Grid1D, np.ndarray]:
+def make_mesh() -> tuple[np.ndarray, np.ndarray]:
     face_centers = np.linspace(0.0, 1.0, N_FACES)
-    torax_mesh = torax_pydantic.Grid1D(face_centers=face_centers)
     rho_hires_norm = np.linspace(0.0, 1.0, 4 * (N_FACES - 1) + 1)
-    return torax_mesh, rho_hires_norm
+    return face_centers, rho_hires_norm
 
 
 def build_miller(
@@ -100,7 +98,7 @@ def build_miller(
     shafranov_shift_norm=0.0,
     delta_exponent=2.0,
 ):
-    torax_mesh, rho_hires_norm = make_mesh()
+    face_centers, rho_hires_norm = make_mesh()
     return build_miller_geometry_jax(
         R_major=jnp.asarray(R_major),
         a_minor=jnp.asarray(a_minor),
@@ -110,20 +108,20 @@ def build_miller(
         triangularity_lower=jnp.asarray(triangularity_lower),
         axis_elongation_fraction=jnp.asarray(axis_elongation_fraction),
         shafranov_shift_norm=jnp.asarray(shafranov_shift_norm),
-        torax_mesh=torax_mesh,
+        face_centers=face_centers,
         rho_hires_norm_np=rho_hires_norm,
         delta_exponent=delta_exponent,
     )
 
 
 def build_circular(R_major, a_minor, B_0, kappa):
-    torax_mesh, rho_hires_norm = make_mesh()
+    face_centers, rho_hires_norm = make_mesh()
     return build_circular_geometry_jax(
         R_major=jnp.asarray(R_major),
         a_minor=jnp.asarray(a_minor),
         B_0=jnp.asarray(B_0),
         elongation_LCFS=jnp.asarray(kappa),
-        torax_mesh=torax_mesh,
+        face_centers=face_centers,
         rho_hires_norm_np=rho_hires_norm,
     )
 
@@ -244,7 +242,7 @@ def test_miller_updown_swap_invariant():
 def test_miller_geometry_differentiable():
     def scalar(args):
         R_major, a_minor, B_0, kappa, triangularity_upper, triangularity_lower, axis_fraction, shift_norm, exponent = args
-        torax_mesh, rho_hires_norm = make_mesh()
+        face_centers, rho_hires_norm = make_mesh()
         geo = build_miller_geometry_jax(
             R_major=R_major,
             a_minor=a_minor,
@@ -254,7 +252,7 @@ def test_miller_geometry_differentiable():
             triangularity_lower=triangularity_lower,
             axis_elongation_fraction=axis_fraction,
             shafranov_shift_norm=shift_norm,
-            torax_mesh=torax_mesh,
+            face_centers=face_centers,
             rho_hires_norm_np=rho_hires_norm,
             delta_exponent=exponent,
         )
