@@ -11,6 +11,7 @@ from popsim import TimeIndepModule
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 from torax import ToraxConfig
 from torax import experimental as torax_experimental
+from torax._src.core_profiles import initialization as torax_initialization
 from torax._src.geometry import geometry as torax_geometry
 from torax._src.geometry import trapped_fraction as torax_trapped_fraction
 
@@ -772,6 +773,20 @@ def build_geometry(
             rho_hires_norm_np=rho_hires_norm_np,
         )
     return geo
+
+
+def current_formula_psi(geo: torax_geometry.Geometry, ip_A: ArrayLike, current_profile_nu: ArrayLike) -> jax.Array:
+    """Poloidal flux [Wb] on the TORAX cell grid from the current-profile formula of TORAX.
+
+    The total toroidal current density is j_0 (1 - rho_norm^2)^current_profile_nu, scaled to carry ip_A,
+    which gives the psi a TORAX psi_source "j" state starts from when the formula current is the total current.
+    """
+    current_shape_hires = (1.0 - geo.rho_hires_norm**2) ** current_profile_nu
+    current_shape_per_rho_norm = current_shape_hires * geo.spr_hires
+    current_shape_integral = jnp.trapezoid(current_shape_per_rho_norm, geo.rho_hires_norm)
+    j_toroidal_total_hires = current_shape_hires * ip_A / current_shape_integral
+    psi = torax_initialization.update_psi_from_j(ip_A, geo, j_toroidal_total_hires)
+    return psi.value
 
 
 def sample_runtime_params_provider(

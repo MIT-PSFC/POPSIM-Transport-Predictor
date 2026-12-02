@@ -30,8 +30,14 @@ def make_transport_torax_config(transport_model: str) -> dict:
     Reuses the TORAX skeleton and transport blocks of the profile predictor,
     with the time step calculator set to one solver step of the dataset timebase per module call.
     Angioni-Sauter neoclassical transport runs on top of the core transport model, unlike the profile relaxation.
-    The current evolves (evolve_current of the shared base) with the Sauter bootstrap current,
-    the carried psi persists between steps.
+    The current is not evolved, psi is prescribed every step:
+    the module supplies the current-profile formula psi at the measured Ip, the geometry of the step,
+    and the exponent its sources network predicts (TransportPredictorTorax.build_provider).
+    A current evolved over a whole shot peaks on axis and takes q there to 0.2 to 0.5,
+    and the sawtooth model of TORAX that would hold it near 1 runs psi away on low-density ohmic plasmas once the bootstrap current is on.
+    The bootstrap current stays off (the zeros default of TORAX), so the ohmic heating counts the whole prescribed current:
+    a bootstrap current taken off a formula current that vanishes at the LCFS reverses the electric field in a pedestal,
+    and the squared field then heats the edge.
     """
     if transport_model not in TORAX_TRANSPORT_BLOCKS:
         raise ValueError(f"Unknown transport model '{transport_model}', valid: {sorted(TORAX_TRANSPORT_BLOCKS)}")
@@ -40,15 +46,22 @@ def make_transport_torax_config(transport_model: str) -> dict:
     torax_config["solver"].update(TRANSPORT_SOLVER_BLOCKS[transport_model])
     # Neoclassical chi, D and V including the Ware pinch
     torax_config["neoclassical"]["transport"] = {"model_name": "angioni_sauter"}
-    # psi evolves over the whole rollout, so the current profile needs the bootstrap current,
-    # which can be a large share of the total in H-mode
-    torax_config["neoclassical"]["bootstrap_current"] = {"model_name": "sauter"}
+    torax_config["numerics"]["evolve_current"] = False
+    # TORAX holds a psi_source "j" psi at its initial profile when the current is not evolved,
+    # a prescribed profile_conditions psi is read again every step
+    torax_config["profile_conditions"]["psi_source"] = "profile_conditions"
+    # [Wb] Placeholder every provider overrides: the override needs a psi entry to replace,
+    # and its single time point keeps the prescribed psi constant in TORAX time
+    torax_config["profile_conditions"]["psi"] = {0: {0: 0.0, 1: 1.0}}
+    del torax_config["profile_conditions"]["initial_j_is_total_current"]
     torax_config["time_step_calculator"].update(
         {
             "t_initial": 0.0,
             "t_final": UNIFORM_TIMEBASE_DT,
             "dt": UNIFORM_TIMEBASE_DT,
             "min_dt": UNIFORM_TIMEBASE_DT / 10,
+            # No step is cut at t_final, every module call is one whole step
+            "exact_t_final": False,
         }
     )
     return torax_config

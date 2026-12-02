@@ -44,6 +44,7 @@ from transport_study.modules.profile_predictor.torax_module import (
     bound_transport_coefficients,
     build_geometry,
     check_torax_choices,
+    current_formula_psi,
     geometry_shape_coefficients,
     interp_core_profiles,
     make_step_fn_and_grid,
@@ -106,18 +107,26 @@ TRANSPORT_NN_INPUT_SOURCE_VARS = (
 # order of the network outputs. Unlike ProfilePredictorTorax there is no
 # P_aux_total entry: the auxiliary heating magnitude is a prescribed input here,
 # the NN only predicts the deposition shape, the particle fueling,
-# and the absorbed fraction of the injected power.
+# the absorbed fraction of the injected power, and the exponent of the prescribed current profile.
 SOURCE_SHAPE_COEFFICIENT_NAMES = (
     "S_total",
     "gaussian_location",
     "gaussian_width",
     "electron_heat_fraction",
     "absorption_fraction",
+    "current_profile_nu",
 )
 
 # Bias on the absorption network output, softplus(2.95) = 3:
 # a zero output starts the optical depth at 3 per 1e20 m^-2 of line-integrated density
 ABSORPTION_DEPTH_BIAS = 2.95
+
+# Exponent nu of the prescribed current profile j_0 (1 - rho_norm^2)^nu that a zero network output gives,
+# and the half-width of its range in ln(nu): nu in (0.45, 9.0)
+# A larger nu peaks the current and lowers q on axis:
+# on a C-Mod-like circular geometry q on axis is q at the LCFS over 3.0 at nu 1 and over 4.7 at nu 2
+CURRENT_PROFILE_NU_REFERENCE = 2.0
+CURRENT_PROFILE_NU_LOG_RANGE = 1.5
 
 
 @chex.dataclass
@@ -572,15 +581,18 @@ class TransportPredictorTorax(TransportPredictor):
     that module is a relaxation estimator which has to infer the auxiliary heating magnitude with a NN,
     while here P_aux is an input fed straight to the generic_heat source,
     and the sources network only predicts the deposition shape, the particle fueling,
-    and the density-dependent absorbed fraction of the injected power.
+    the density-dependent absorbed fraction of the injected power, and the exponent of the prescribed current profile.
     Every beta-derived feature comes from the stored energy implied by the profile state, there is no input beta_tor_norm.
 
-    The State holds the TORAX SimState, so T_i, psi, and every other TORAX internal persist over a rollout:
-    the ion channel and the current evolve, and no TORAX state is rebuilt between steps.
-    A segment starts from seed_state: the measured ne / te, T_i equal to T_e, and psi from the current-profile formula of TORAX.
+    The State holds the TORAX SimState, so T_i and every other TORAX internal persist over a rollout:
+    the ion channel evolves, and no TORAX state is rebuilt between steps.
+    The current is not evolved:
+    psi of every step comes from the current-profile formula of TORAX at the measured Ip, the geometry of the step,
+    and the exponent the sources network predicts for the step (build_provider), so q follows the measured Ip and never relaxes.
+    A segment starts from seed_state: the measured ne / te, T_i equal to T_e, and that formula psi.
     One __call__ reports the state at the current time and advances it by exactly one solver step of sim_dt
     under the runtime params and the geometry of the current inputs,
-    so the time step calculator of the torax config must hold dt == sim_dt.
+    so the time step calculator of the torax config must hold dt == sim_dt and never cut a step.
     The module returns its next state, which is a TORAX pytree no state partition can split, so it runs under the DISCRETE stepper.
     rhogrid must span [0, 1] inclusive, it doubles as the initial-condition grid.
     """
@@ -646,7 +658,7 @@ class TransportPredictorTorax(TransportPredictor):
         self.rhogrid = profile_predictor_module.static_rhogrid(rhogrid)
 
         # One solver step of sim_dt per __call__:
-        # the fixed dt must equal it, and no step may be cut by backtracking or by a window shorter than one step
+        # the fixed dt must equal it, and no step may be cut by backtracking or at t_final
         provider = self.step_fn.runtime_params_provider
         time_steps = provider.time_step_calculator
         if time_steps.allow_backtracking:
@@ -654,12 +666,14 @@ class TransportPredictorTorax(TransportPredictor):
         dt = float(time_steps.dt.get_value(0.0))
         if abs(dt - sim_dt) > 1e-9:
             raise ValueError(f"The torax config steps by dt = {dt} s, but the outer simulation dt is {sim_dt} s")
-        if float(time_steps.t_final - time_steps.t_initial) < dt - 1e-9:
-            raise ValueError("The torax config window t_final - t_initial is shorter than one step, which would cut the first step")
-        # A sawtooth model reads dW/dt from the post-processed outputs of the step before,
-        # which this module never carries (see __call__)
+        if time_steps.exact_t_final:
+            raise ValueError("One __call__ is one solver step of sim_dt, time_step_calculator.exact_t_final must be False")
+        # The step function of TORAX returns a sawtooth crash in place of a solver step
         if provider.mhd.sawtooth is not None:
-            raise ValueError("TransportPredictorTorax hands every step the post-processed outputs of the segment start, no sawtooth model")
+            raise ValueError("One __call__ is one solver step, the torax config must hold no sawtooth model")
+        # build_provider prescribes psi every step, which TORAX reads only from profile_conditions with the current not evolved
+        if provider.numerics.evolve_current or provider.profile_conditions.psi is None:
+            raise ValueError("TransportPredictorTorax prescribes psi: numerics.evolve_current False and psi_source 'profile_conditions'")
         self.sim_dt = float(sim_dt)
 
     @classmethod
@@ -703,17 +717,23 @@ class TransportPredictorTorax(TransportPredictor):
         a dimensionless optical depth per 1e20 m^-2 of line-integrated density n_e a,
         linear in it when optically thin and saturating smoothly toward 1.
         ABSORPTION_DEPTH_BIAS starts the depth at 3 per 1e20 m^-2.
+        current_profile_nu, the exponent of the prescribed current profile (build_provider),
+        is CURRENT_PROFILE_NU_REFERENCE exp(CURRENT_PROFILE_NU_LOG_RANGE tanh(output)).
         """
         nn_inputs = self.normalizer(inputs.transport_nn_inputs(energy_mhd_MJ), inputs.ds_source_idx)
         nn_transport_out = self.nn_transport(nn_inputs)
         nn_sources_out = self.nn_sources(nn_inputs)
         absorption_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("absorption_fraction")
         absorption_opacity = jax.nn.softplus(nn_sources_out[absorption_idx : absorption_idx + 1] + ABSORPTION_DEPTH_BIAS)
+        nu_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("current_profile_nu")
+        nu_log_offset = CURRENT_PROFILE_NU_LOG_RANGE * jnp.tanh(nn_sources_out[nu_idx : nu_idx + 1])
+        current_profile_nu = CURRENT_PROFILE_NU_REFERENCE * jnp.exp(nu_log_offset)
         line_density_1e20_m2 = inputs.n_e_line_average_1e20 * inputs.minor_radius
         return {
             **self.transport_coefficients(nn_transport_out, inputs.minor_radius),
             **bound_source_coefficients(SOURCE_SHAPE_COEFFICIENT_NAMES, nn_sources_out, inputs.n_e_line_average_1e20, inputs.volume_approx),
             "absorption_fraction": 1.0 - jnp.exp(-absorption_opacity * line_density_1e20_m2),
+            "current_profile_nu": current_profile_nu,
             **bound_edge_coefficients(
                 self.nn_edge(nn_inputs), inputs.n_e_line_average_1e20, inputs.te_approx_from_energy_mhd(energy_mhd_MJ)
             ),
@@ -727,16 +747,21 @@ class TransportPredictorTorax(TransportPredictor):
         ne_ic: Array | None = None,
         te_ic: Array | None = None,
     ) -> torax_experimental.RuntimeParamsProvider:
-        """Runtime params provider of the current inputs, holding the per-sample geometry.
+        """Runtime params provider of the current inputs, holding the per-sample geometry and the psi prescribed on it.
 
+        psi is the current-profile formula at the measured Ip with the exponent coeffs["current_profile_nu"].
         ne_ic / te_ic on rhogrid set the initial profile conditions of a seed, T_i equal to T_e.
         """
+        geo = build_geometry(self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent)
+        current_profile_nu = jnp.squeeze(coeffs["current_profile_nu"])
+        psi = current_formula_psi(geo, inputs.ip_MA * 1e6, current_profile_nu)
         mapping = shared_provider_mapping(inputs.ip_MA, self.transport_model, coeffs) | {
             # Measured auxiliary heating, the NN-predicted absorption_fraction scales it into absorbed power inside TORAX
             "sources.generic_heat.P_total": torax_experimental.TimeVaryingScalarUpdate(
                 value=jnp.atleast_1d(inputs.power_additional_MW * 1e6)
             ),
             "sources.generic_heat.absorption_fraction": torax_experimental.TimeVaryingScalarUpdate(value=coeffs["absorption_fraction"]),
+            "profile_conditions.psi": torax_experimental.TimeVaryingArrayUpdate(value=psi[jnp.newaxis, :], rho_norm=geo.rho_norm),
         }
         if ne_ic is not None and te_ic is not None:
             rho_ic = jnp.array(self.rhogrid)
@@ -747,7 +772,6 @@ class TransportPredictorTorax(TransportPredictor):
             mapping["profile_conditions.n_e"] = torax_experimental.TimeVaryingArrayUpdate(
                 value=1e20 * ne_ic[jnp.newaxis, :], rho_norm=rho_ic
             )
-        geo = build_geometry(self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent)
         return sample_runtime_params_provider(self.step_fn, mapping, geo)
 
     @staticmethod
@@ -769,7 +793,7 @@ class TransportPredictorTorax(TransportPredictor):
 
         The profiles are floored first, measured ones can hold exact-zero te points (see TE_SEED_FLOOR_KEV),
         and their edge points are pinned to the NN Dirichlet BCs, a discontinuity at the LCFS can NaN the solver.
-        T_i starts equal to T_e and psi comes from the current-profile formula of TORAX at the measured Ip.
+        T_i starts equal to T_e, psi is the one build_provider prescribes.
         """
         rho = jnp.array(self.rhogrid)
         ne_floored = jnp.maximum(ne, NE_SEED_FLOOR_20)

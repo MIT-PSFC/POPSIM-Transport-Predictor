@@ -20,6 +20,7 @@ from transport_study.modules.profile_predictor.torax_module import (
     build_circular_geometry_jax,
     build_miller_geometry_jax,
     clamp_core_profiles,
+    current_formula_psi,
     make_step_fn_and_grid,
     sample_runtime_params_provider,
     transport_provider_mapping,
@@ -326,6 +327,26 @@ def test_circular_builder_matches_torax_circular_geometry(geometry_name):
         np.testing.assert_allclose(value_built, np.asarray(value_torax), rtol=1e-12, err_msg=field.name)
         n_compared += 1
     assert n_compared > 40
+
+
+@pytest.mark.parametrize("geometry_name", sorted(CIRCULAR_GEOMETRIES))
+def test_current_formula_psi_matches_torax_formula_state(geometry_name):
+    """current_formula_psi equals the psi of the state TORAX initializes from its current-profile formula"""
+    current_profile_nu = 1.5
+    ip_A = 1.0e6
+    config_dict = _gyrobohm_config_dict(CIRCULAR_GEOMETRIES[geometry_name])
+    config_dict["profile_conditions"]["current_profile_nu"] = current_profile_nu
+    step_fn, _, _ = make_step_fn_and_grid(config_dict, "gyrobohm")
+    state_torax, _ = torax_experimental.get_initial_state_and_post_processed_outputs(step_fn)
+    geo_torax = step_fn.runtime_params_provider(t=0.0).geometry.geometry
+    psi = current_formula_psi(geo_torax, ip_A, current_profile_nu)
+    np.testing.assert_allclose(np.asarray(psi), np.asarray(state_torax.core_profiles.poloidal_flux.psi.value), rtol=1e-12)
+    # The exponent is a network output in the transport predictor, so psi must differentiate with respect to it,
+    # also at the LCFS where the formula current vanishes
+    psi_exponent_jacobian = jax.jacfwd(lambda nu: current_formula_psi(geo_torax, ip_A, nu))
+    psi_exponent_gradient = np.asarray(psi_exponent_jacobian(current_profile_nu))
+    assert np.all(np.isfinite(psi_exponent_gradient))
+    assert np.any(psi_exponent_gradient != 0.0)
 
 
 @pytest.mark.parametrize("geometry_name", sorted(CIRCULAR_GEOMETRIES))

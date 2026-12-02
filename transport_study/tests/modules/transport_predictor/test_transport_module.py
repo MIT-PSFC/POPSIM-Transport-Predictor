@@ -2,7 +2,7 @@
 
 Covers TransportPredictorEnv state seeding, trainable selections, the
 transformer's history buffer semantics, and the TORAX modules' measured
-P_aux feed-through and NN-predicted absorption_fraction. Study-level
+P_aux feed-through, NN-predicted absorption_fraction, and prescribed psi. Study-level
 wiring lives in tests/transport_transfer/.
 """
 
@@ -546,7 +546,7 @@ def test_torax_p_aux_feed_through(torax_module):
 
     That holds for every step and for the seed of a segment, both build their provider with build_provider.
     The sources network predicts only the deposition shape (gaussian_location, gaussian_width, electron_heat_fraction),
-    the gas-puff fueling and the absorption_fraction,
+    the gas-puff fueling, the absorption_fraction, and the current-profile exponent,
     so no NN output can override the measured injected heating magnitude.
     """
     module = torax_module
@@ -558,6 +558,7 @@ def test_torax_p_aux_feed_through(torax_module):
         "gaussian_width",
         "electron_heat_fraction",
         "absorption_fraction",
+        "current_profile_nu",
     )
     assert not any("P_aux" in name or "P_total" in name for name in SOURCE_SHAPE_COEFFICIENT_NAMES)
     assert module.nn_sources.out_size == len(SOURCE_SHAPE_COEFFICIENT_NAMES)
@@ -713,7 +714,7 @@ def test_torax_one_ms_step_matches_fine_substeps():
 
 
 def test_torax_absorption_fraction_nn(torax_module):
-    """The transport sources network's last output sets absorption_fraction
+    """The absorption output of the transport sources network sets absorption_fraction
     via the saturating Beer-Lambert form 1 - exp(-softplus(nn output) * n_e_line_average_1e20 * a),
     a dimensionless optical depth per unit line-integrated density:
     always in (0, 1), linear in line density when optically thin,
@@ -723,13 +724,15 @@ def test_torax_absorption_fraction_nn(torax_module):
     the fixed config value 0.9."""
     module = torax_module
     wtot = 0.15
+    absorption_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("absorption_fraction")
 
     # Manual reconstruction of the Beer-Lambert form from the raw network output
     for ne in (0.05, 0.5, 1.5, 5.0):
         inputs = make_inputs(n_e_line_average_1e20=ne)
         coeffs = module.nn_coefficients(inputs, wtot)
         nn_inputs = module.normalizer(inputs.transport_nn_inputs(wtot), inputs.ds_source_idx)
-        opacity = jax.nn.softplus(module.nn_sources(nn_inputs)[4:5] + ABSORPTION_DEPTH_BIAS)
+        nn_sources_out = module.nn_sources(nn_inputs)
+        opacity = jax.nn.softplus(nn_sources_out[absorption_idx : absorption_idx + 1] + ABSORPTION_DEPTH_BIAS)
         expected = 1.0 - jnp.exp(-opacity * ne * inputs.minor_radius)
         np.testing.assert_allclose(np.asarray(coeffs["absorption_fraction"]), np.asarray(expected), rtol=1e-6)
         assert 0.0 < scalar(coeffs["absorption_fraction"]) < 1.0
@@ -737,7 +740,8 @@ def test_torax_absorption_fraction_nn(torax_module):
     # Fix the opacity and probe the functional form in line density
     inputs = make_inputs()
     nn_inputs = module.normalizer(inputs.transport_nn_inputs(wtot), inputs.ds_source_idx)
-    opacity = float(jax.nn.softplus(module.nn_sources(nn_inputs)[4] + ABSORPTION_DEPTH_BIAS))
+    nn_sources_out = module.nn_sources(nn_inputs)
+    opacity = float(jax.nn.softplus(nn_sources_out[absorption_idx] + ABSORPTION_DEPTH_BIAS))
     assert opacity > 0.0
 
     def beer_lambert(ne_line):
@@ -801,8 +805,8 @@ def test_torax_absorbed_power_matches_absorption_fraction(torax_module):
 
 
 @pytest.mark.slow
-def test_torax_rollout_under_env_carries_ions_and_current(torax_module):
-    """Roll the TORAX state out through the env under the DISCRETE stepper, with T_i and psi evolving over the rollout.
+def test_torax_rollout_under_env_carries_ions_and_prescribes_psi(torax_module):
+    """Roll the TORAX state out through the env under the DISCRETE stepper, T_i evolving and psi following the measured Ip.
 
     A TORAX SimState cannot pass a popsim state partition (CellVariable rejects the None-filled halves),
     so the module returns its next state whole and the rollout records no state.
@@ -825,16 +829,70 @@ def test_torax_rollout_under_env_carries_ions_and_current(torax_module):
     np.testing.assert_allclose(te_rollout[0], np.asarray(output_seeded.te), rtol=1e-10)
     assert not np.allclose(te_rollout[-1], te_rollout[0])
 
-    advance = jax.jit(lambda state: torax_module(state, inputs)[0])
-    state_once = advance(state_seeded)
-    state_stepped = advance(state_once)
+    # A network whose exponent output ignores its inputs, so the exponent does not move with the evolving state
+    nu_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("current_profile_nu")
+    module_fixed_exponent = eqx.tree_at(
+        lambda m: m.nn_sources.layers[-1].weight, torax_module, replace_fn=lambda weight: weight.at[nu_idx].set(0.0)
+    )
+    advance = jax.jit(lambda state, inputs: module_fixed_exponent(state, inputs)[0])
+    state_fixed_seeded = module_fixed_exponent.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
+    state_once = advance(state_fixed_seeded, inputs)
+    state_stepped = advance(state_once, inputs)
     kinetic_stepped = state_stepped.sim_state.core_profiles.kinetic
-    psi_seeded = np.asarray(state_seeded.sim_state.core_profiles.poloidal_flux.psi.value)
-    psi_stepped = np.asarray(state_stepped.sim_state.core_profiles.poloidal_flux.psi.value)
-    # T_i starts equal to T_e and then evolves by itself, psi evolves with the current
+    flux_seeded = state_fixed_seeded.sim_state.core_profiles.poloidal_flux
+    flux_stepped = state_stepped.sim_state.core_profiles.poloidal_flux
+    # T_i starts equal to T_e and then evolves by itself
     assert not np.allclose(np.asarray(kinetic_stepped.T_i.value), np.asarray(kinetic_stepped.T_e.value))
-    assert not np.allclose(psi_stepped, psi_seeded)
     assert float(state_stepped.sim_state.t) == pytest.approx(2 * UNIFORM_TIMEBASE_DT)
+    # The current does not diffuse: at constant inputs and exponent psi and q stay the formula ones of the seed
+    np.testing.assert_allclose(np.asarray(flux_stepped.psi.value), np.asarray(flux_seeded.psi.value), rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(flux_stepped.q_face), np.asarray(flux_seeded.q_face), rtol=1e-10)
+    # A step at another Ip prescribes the psi of that Ip, on the circular geometry psi scales with Ip and q with 1 / Ip
+    ip_ratio = 1.2
+    inputs_ramped = make_inputs(ip_MA=ip_ratio * INPUT_SCALARS["ip_MA"])
+    flux_ramped = advance(state_stepped, inputs_ramped).sim_state.core_profiles.poloidal_flux
+    np.testing.assert_allclose(np.asarray(flux_ramped.psi.value), ip_ratio * np.asarray(flux_seeded.psi.value), rtol=1e-10)
+    np.testing.assert_allclose(np.asarray(flux_ramped.q_face), np.asarray(flux_seeded.q_face) / ip_ratio, rtol=1e-8)
+
+
+@pytest.mark.slow
+def test_torax_prescribed_psi_follows_predicted_exponent(torax_module):
+    """Every step prescribes the current-profile formula psi at the exponent the sources network predicts for it.
+
+    A larger exponent peaks the current, which lowers q on axis,
+    and a step under a network predicting another exponent replaces the psi of the state it starts from.
+    """
+    inputs = make_inputs()
+    nu_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("current_profile_nu")
+    # An exponent output that ignores its inputs, so its bias alone sets the exponent: the reference exponent at 0
+    module_reference = eqx.tree_at(
+        lambda m: m.nn_sources.layers[-1].weight, torax_module, replace_fn=lambda weight: weight.at[nu_idx].set(0.0)
+    )
+    module_reference = eqx.tree_at(
+        lambda m: m.nn_sources.layers[-1].bias, module_reference, replace_fn=lambda bias: bias.at[nu_idx].set(0.0)
+    )
+    state_reference = module_reference.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
+    q_axis_reference = float(state_reference.sim_state.core_profiles.poloidal_flux.q_face[0])
+
+    def q_axis_after_step(nu_bias, state):
+        module_shifted = eqx.tree_at(
+            lambda m: m.nn_sources.layers[-1].bias, module_reference, replace_fn=lambda bias: bias.at[nu_idx].set(nu_bias)
+        )
+        state_next, _output = module_shifted(state, inputs)
+        return state_next.sim_state.core_profiles.poloidal_flux.q_face[0]
+
+    # jax.jit flattens the TORAX state to its leaves, eqx.filter_jit would split it into halves TORAX rejects.
+    # The state is an argument: a TORAX state closed over by a traced function caches traced face values
+    q_axis_after_step_jit = jax.jit(q_axis_after_step)
+    q_axis_gradient_jit = jax.jit(jax.grad(q_axis_after_step))
+    q_axis_unshifted = float(q_axis_after_step_jit(0.0, state_reference))
+    q_axis_peaked = float(q_axis_after_step_jit(1.0, state_reference))
+    q_axis_gradient = float(q_axis_gradient_jit(0.0, state_reference))
+    assert q_axis_unshifted == pytest.approx(q_axis_reference, rel=1e-10)
+    # A bias of 1 takes the exponent from 2 to 2 exp(1.5 tanh(1)) = 6.3
+    assert q_axis_peaked < 0.5 * q_axis_reference
+    assert np.isfinite(q_axis_gradient)
+    assert q_axis_gradient < 0.0
 
 
 @pytest.mark.slow
