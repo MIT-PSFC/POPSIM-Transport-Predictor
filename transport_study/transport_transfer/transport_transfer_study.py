@@ -25,7 +25,6 @@ from transport_study.modules.transport_predictor.module import (
     SUBMODULE_MODEL_TYPES,
 )
 from transport_study.modules.transport_predictor.train_configs import (
-    VALID_TORAX_STATES,
     make_transport_torax_config,
 )
 from transport_study.orchestration.case_analysis import run_summary_analysis
@@ -85,7 +84,8 @@ TRANSPORT_TARGET_VARS = [*PROFILE_TARGET_VARS, "fresh_profile", "fresh_equilibri
 # The measured powers every top-level case loads (the stored energy is a state var of every case),
 # so the training segments are the same whatever a case anchors (a NaN in any loaded variable drops a segment)
 MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
-# The signals a multiobjective case anchors, the ones TORAX infers from its state (no P_rad, see TransportPredictorToraxBase)
+# The signals a multiobjective case anchors, the ones TORAX infers from its state.
+# No P_rad: the core radiation TORAX models is a few percent of the measured total, which the divertor and the edge dominate
 MULTIOBJECTIVE_TARGET_VARS = ["energy_mhd_MJ", "power_ohm_MW"]
 
 # Segment batch of the top-level cases, 47 batches per epoch on the hyperparam case.
@@ -146,9 +146,6 @@ class TransportStudy(Study):
         # Per-sample geometry builders to compare for torax-* model types,
         # ignored by every other model type (see VALID_GEOMETRY_BUILDERS)
         geometry_builders: Annotated[tuple[str, ...], CaseAxis("geometry_builder")] = Field(default_factory=lambda: ("circular",))
-        # TORAX state carry variants to compare for torax-* model types,
-        # ignored by every other model type (see VALID_TORAX_STATES)
-        torax_state_options: Annotated[tuple[str, ...], CaseAxis("torax_state")] = Field(default_factory=lambda: ("rebuild",))
         # Whether the MULTIOBJECTIVE_MODEL_TYPES also anchor their stored energy and ohmic power, ignored by every other model type
         multiobjective_options: Annotated[tuple[bool, ...], CaseAxis("multiobjective")] = Field(default_factory=lambda: (False,))
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(
@@ -179,7 +176,6 @@ class TransportStudy(Study):
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(STUDY_MODEL_TYPES),
             "geometry_builders": VALID_GEOMETRY_BUILDERS,
-            "torax_state_options": VALID_TORAX_STATES,
             "data_normalization": FEATURE_NORMALIZATIONS,
             "power_balance_data_normalization": INPUT_NORMALIZATIONS,
             "power_balance_model_type": VALID_POWER_BALANCE_MODEL_TYPES,
@@ -208,10 +204,6 @@ class TransportStudy(Study):
         - circular: TORAX's large-aspect-ratio analytic geometry
         - miller: the shaped Miller geometry driven by the triangularities
 
-        torax_state: how the torax-* types carry state between steps, pinned to rebuild for the rest
-        - rebuild: carry ne / te only and rebuild the TORAX state each step (T_i := T_e, psi from Ip)
-        - carry: also carry T_i and psi, so the ion channel and the current evolve over the rollout
-
         multiobjective: whether the training loss also anchors the stored energy and the ohmic power
         to the measured signals (MULTIOBJECTIVE_MODEL_TYPES alone, sciml always anchors its submodules).
         The transformer predicts them with two more head outputs, TORAX infers them from its own state.
@@ -220,23 +212,20 @@ class TransportStudy(Study):
 
         freeze_submodules: bool
         geometry_builder: str
-        torax_state: str
         multiobjective: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
         # The power balance and profile predictors sciml restores, and the p_oh / p_rad predictors the power balance restores
         RESTORED_MODEL_TYPES = SUBMODULE_MODEL_TYPES
-        # Unfrozen submodules and the geometry_builder and torax_state defaults are suppressed from the case name,
+        # Unfrozen submodules and the geometry_builder default are suppressed from the case name,
         # so the default grid keeps clean case names and new axes never rename pre-existing cases
         STR_TOKEN_FIELDS = (
             ("freeze_", "freeze_submodules", False),
             ("geom_", "geometry_builder", "circular"),
-            ("tstate_", "torax_state", "rebuild"),
             ("mo_", "multiobjective", False),
         )
-        # geometry_builder and torax_state are deliberately NOT hyperparam fields (like model_type):
-        # miller and carry cases get their own hyperparameter sweep and tuned config
-        # instead of inheriting the circular and rebuild ones.
+        # geometry_builder is deliberately NOT a hyperparam field (like model_type):
+        # miller cases get their own hyperparameter sweep and tuned config instead of inheriting the circular one.
         # multiobjective is one, a multiobjective case takes the plain case's tuned config
         HYPERPARAM_FIELDS = ("domain_adaptation", "freeze_submodules", "multiobjective", "num_target_shots")
 
@@ -251,14 +240,12 @@ class TransportStudy(Study):
             freeze_submodules: bool,
             num_target_shots: int,
             geometry_builder: str = "circular",
-            torax_state: str = "rebuild",
             target_shot_order: str = BASE_TARGET_SHOT_ORDER,
             multiobjective: bool = False,
             model_size: str = BASE_MODEL_SIZE,
         ):
             self.freeze_submodules = freeze_submodules
             self.geometry_builder = geometry_builder
-            self.torax_state = torax_state
             self.multiobjective = multiobjective
             self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
 
@@ -272,8 +259,6 @@ class TransportStudy(Study):
             super().validate()
             if self.geometry_builder not in VALID_GEOMETRY_BUILDERS:
                 raise ValueError(f"Unknown geometry builder: {self.geometry_builder}")
-            if self.torax_state not in VALID_TORAX_STATES:
-                raise ValueError(f"Unknown torax state: {self.torax_state}")
 
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:
@@ -281,10 +266,9 @@ class TransportStudy(Study):
             # Only sciml has submodules to freeze
             if fields["model_type"] != "sciml":
                 pinned["freeze_submodules"] = config.hyperparam_freeze_submodules
-            # The geometry and the carried TORAX state only enter the TORAX families
+            # The geometry only enters the TORAX families
             if fields["model_type"] not in TORAX_MODEL_TYPES:
                 pinned["geometry_builder"] = "circular"
-                pinned["torax_state"] = "rebuild"
             if fields["model_type"] not in MULTIOBJECTIVE_MODEL_TYPES:
                 pinned["multiobjective"] = config.hyperparam_multiobjective
             return pinned
@@ -481,8 +465,7 @@ class TransportStudy(Study):
                     "data_normalization": config.data_normalization,
                     "domain_adaptation": case.domain_adaptation,
                     **NN_INIT_DEFAULTS,
-                    "torax_config": make_transport_torax_config(transport_model, case.torax_state),
-                    "torax_state": case.torax_state,
+                    "torax_config": make_transport_torax_config(transport_model),
                     "geometry_builder": case.geometry_builder,
                     "delta_exponent": 2.0,
                     # One TORAX solver step per dataset timestep

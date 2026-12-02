@@ -16,8 +16,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import xarray as xr
-from popsim.field_labels import partition_discrete_cont, partition_save_no_save
+from popsim.ml.envs import ModuleEvalEnvInput
 from popsim.ml.partition import make_partition_by_members
+from popsim.simulate import StepperType
+from popsim.xarray_utils import run_function_with_dim_removed
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import RADIAL_DIM
@@ -42,7 +44,6 @@ from transport_study.modules.profile_predictor.module import (
 from transport_study.modules.profile_predictor.torax_module import (
     TAU_REF_S,
     ProfilePredictorTorax,
-    clamp_core_profiles,
 )
 from transport_study.modules.profile_predictor.train_configs import (
     TORAX_CONFIG_BASE,
@@ -63,8 +64,6 @@ from transport_study.modules.transport_predictor.module import (
     TransportPredictorEnv,
     TransportPredictorSciML,
     TransportPredictorTorax,
-    TransportPredictorToraxBase,
-    TransportPredictorToraxCarry,
     TransportPredictorTransformer,
     energy_mhd_from_profiles,
     make_transport_nn_input_normalizer,
@@ -191,7 +190,7 @@ def sciml_module() -> TransportPredictorSciML:
 
 
 @pytest.fixture(scope="module")
-def torax_rebuild_module() -> TransportPredictorTorax:
+def torax_module() -> TransportPredictorTorax:
     return TransportPredictorTorax.init(
         rhogrid=RHO,
         torax_config=make_transport_torax_config("constant"),
@@ -206,76 +205,60 @@ def torax_rebuild_module() -> TransportPredictorTorax:
     )
 
 
-@pytest.fixture(scope="module")
-def torax_carry_module() -> TransportPredictorToraxCarry:
-    return TransportPredictorToraxCarry.init(
-        rhogrid=RHO,
-        torax_config=make_transport_torax_config("constant", "carry"),
-        nn_width=8,
-        nn_depth=2,
-        prng_seed=0,
-        normalizer=make_transport_nn_input_normalizer("physics", None, 2, target_idx=0),
-        sim_dt=0.001,
-        transport_model="constant",
-        geometry_builder="circular",
-        delta_exponent=2.0,
-    )
-
-
-def test_env_create_state_per_model_type(transformer_module, sciml_module, torax_rebuild_module, torax_carry_module):
-    """TransportPredictorEnv.create_state seeds the right state per module:
-    transformer gets a (history_len, 2 n_rho) buffer tiled from the measured
-    t0 profiles, sciml gets PowerBalance.State with the measured energy_mhd_MJ,
-    torax rebuild gets ne/te from the measured profiles, and torax carry gets
-    cell-grid ne/te/ti with the edge faces pinned to the NN boundary conditions,
+def test_env_create_state_per_model_type(transformer_module, sciml_module, torax_module):
+    """TransportPredictorEnv.create_state seeds the right state per module, under the stepper of the module:
+    transformer gets a (history_len, 2 n_rho) buffer tiled from the measured t0 profiles,
+    sciml gets PowerBalance.State with the measured energy_mhd_MJ,
+    and torax gets a TORAX state seeded from the floored profiles with the edge faces pinned to the NN boundary conditions,
     T_i equal to T_e, and psi from the current-profile formula."""
     obs = make_observations()
 
     # Transformer: whole buffer tiled from the raw measured t0 profiles
-    state_tf = TransportPredictorEnv(module=transformer_module, domain_adaptation=None).create_state(obs, obs)
+    env_tf = TransportPredictorEnv(module=transformer_module, domain_adaptation=None)
+    state_tf = env_tf.create_state(obs, obs)
+    assert env_tf.stepper == StepperType.SIMPLE_EULER
     assert isinstance(state_tf, TransportPredictorTransformer.State)
     assert state_tf.profiles.shape == (HISTORY_LEN, 2 * N_RHO)
     row = np.concatenate([NE0, TE0])
     np.testing.assert_array_equal(np.asarray(state_tf.profiles), np.tile(row, (HISTORY_LEN, 1)))
 
     # Sciml: PowerBalance.State seeded with the measured stored energy
-    state_sciml = TransportPredictorEnv(module=sciml_module, domain_adaptation=None).create_state(obs, obs)
+    env_sciml = TransportPredictorEnv(module=sciml_module, domain_adaptation=None)
+    state_sciml = env_sciml.create_state(obs, obs)
+    assert env_sciml.stepper == StepperType.SIMPLE_EULER
     assert isinstance(state_sciml, PowerBalance.State)
     assert float(state_sciml.energy_mhd_MJ) == pytest.approx(0.15)
 
-    # Torax rebuild: measured profiles with the seed floors applied
-    state_rb = TransportPredictorEnv(module=torax_rebuild_module, domain_adaptation=None).create_state(obs, obs)
-    assert isinstance(state_rb, TransportPredictorTorax.State)
-    np.testing.assert_allclose(np.asarray(state_rb.ne), np.maximum(NE0, NE_SEED_FLOOR_20))
-    np.testing.assert_allclose(np.asarray(state_rb.te), np.maximum(TE0, TE_SEED_FLOOR_KEV))
-    # The exact-zero measured edge points really hit the floors
-    assert np.all(TE0[-3:] == 0.0)
-    np.testing.assert_allclose(np.asarray(state_rb.te[-3:]), TE_SEED_FLOOR_KEV)
-    np.testing.assert_allclose(np.asarray(state_rb.ne[-1]), NE_SEED_FLOOR_20)
-
-    # Torax carry: cell values plus both faces, the edge faces pinned to the NN Dirichlet
+    # Torax: a TORAX state on the cell grid, the edge faces pinned to the NN Dirichlet
     # boundary conditions computed from the floored seeds
-    state_carry = TransportPredictorEnv(module=torax_carry_module, domain_adaptation=None).create_state(obs, obs)
-    assert isinstance(state_carry, TransportPredictorToraxCarry.State)
-    n_cells = len(torax_carry_module.rho_norm_grid)
-    for name in ("ne", "te", "ti"):
-        assert getattr(state_carry, name).shape == (n_cells + 2,)
-    assert state_carry.psi.shape == (n_cells,)
+    env_torax = TransportPredictorEnv(module=torax_module, domain_adaptation=None)
+    state_torax = env_torax.create_state(obs, obs)
+    assert env_torax.stepper == StepperType.DISCRETE
+    assert isinstance(state_torax, TransportPredictorTorax.State)
+    kinetic = state_torax.sim_state.core_profiles.kinetic
+    ne_seeded = np.asarray(kinetic.n_e.cell_plus_boundaries()) / 1e20
+    te_seeded = np.asarray(kinetic.T_e.cell_plus_boundaries())
+    ti_seeded = np.asarray(kinetic.T_i.cell_plus_boundaries())
 
+    # The exact-zero measured edge points really hit the floors before the seed
+    assert np.all(TE0[-3:] == 0.0)
     inputs0 = TransportPredictorEnv.create_inputs(obs)
-    ne_seed = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
-    te_seed = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
-    wtot0 = energy_mhd_from_profiles(ne_seed, te_seed, jnp.asarray(RHO), inputs0.volume_approx)
-    coeffs = torax_carry_module.nn_coefficients(inputs0, wtot0)
-    np.testing.assert_allclose(float(state_carry.te[-1]), scalar(coeffs["T_e_right_bc"]), rtol=1e-6)
-    np.testing.assert_allclose(float(state_carry.ne[-1]), scalar(coeffs["n_e_right_bc"]), rtol=1e-6)
-    np.testing.assert_array_equal(np.asarray(state_carry.ti), np.asarray(state_carry.te))
-    assert np.all(np.isfinite(np.asarray(state_carry.psi)))
-    assert np.all(np.asarray(state_carry.te) > 0.0)
-    assert np.all(np.asarray(state_carry.ne) > 0.0)
+    ne_floored = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
+    te_floored = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
+    wtot0 = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs0.volume_approx)
+    coeffs = torax_module.nn_coefficients(inputs0, wtot0)
+    np.testing.assert_allclose(te_seeded[-1], scalar(coeffs["T_e_right_bc"]), rtol=1e-6)
+    np.testing.assert_allclose(ne_seeded[-1], scalar(coeffs["n_e_right_bc"]), rtol=1e-6)
+    np.testing.assert_array_equal(ti_seeded, te_seeded)
+    assert np.all(np.isfinite(np.asarray(state_torax.sim_state.core_profiles.poloidal_flux.psi.value)))
+    assert np.all(te_seeded > 0.0)
+    assert np.all(ne_seeded > 0.0)
+    # The stored energy and ohmic power of the seeded state ride along for the first output
+    assert float(state_torax.energy_thermal_MJ) == pytest.approx(float(state_torax.post_processed_initial.W_thermal_total) / 1e6)
+    assert float(state_torax.power_ohm_MW) == pytest.approx(float(state_torax.post_processed_initial.P_ohmic_e) / 1e6)
 
 
-def test_env_get_trainable_selections(transformer_module, sciml_module, torax_rebuild_module):
+def test_env_get_trainable_selections(transformer_module, sciml_module, torax_module):
     """get_trainable never includes normalizer statistics.
 
     For transfer it returns only last-layer leaves (transformer head, the three torax MLPs, sciml taue/profile last layers).
@@ -299,20 +282,20 @@ def test_env_get_trainable_selections(transformer_module, sciml_module, torax_re
         assert not leaf_in_selection(sel_tf_transfer, leaf)
 
     # Torax, transfer: last layers of the three MLPs, nothing else
-    sel_tx_transfer = TransportPredictorEnv(module=torax_rebuild_module, domain_adaptation="transfer").get_trainable()
+    sel_tx_transfer = TransportPredictorEnv(module=torax_module, domain_adaptation="transfer").get_trainable()
     expected = []
-    for nn in (torax_rebuild_module.nn_transport, torax_rebuild_module.nn_sources, torax_rebuild_module.nn_edge):
+    for nn in (torax_module.nn_transport, torax_module.nn_sources, torax_module.nn_edge):
         expected += [nn.layers[-1].weight, nn.layers[-1].bias]
     assert len(sel_tx_transfer) == len(expected)
     for got, want in zip(sel_tx_transfer, expected, strict=True):
         assert got is want
-    for leaf in normalizer_leaves(torax_rebuild_module):
+    for leaf in normalizer_leaves(torax_module):
         assert not leaf_in_selection(sel_tx_transfer, leaf)
 
     # Torax, da=none: exactly the three MLPs, normalizer excluded
-    sel_tx = TransportPredictorEnv(module=torax_rebuild_module, domain_adaptation=None).get_trainable()
+    sel_tx = TransportPredictorEnv(module=torax_module, domain_adaptation=None).get_trainable()
     assert sorted(sel_tx.keys()) == ["nn_edge", "nn_sources", "nn_transport"]
-    for leaf in normalizer_leaves(torax_rebuild_module):
+    for leaf in normalizer_leaves(torax_module):
         assert not leaf_in_selection(sel_tx, leaf)
 
     # Sciml, da=none: both submodule subtrees present, frozen ones keep the tau_E network but drop p_oh / p_rad
@@ -523,8 +506,8 @@ def test_transformer_starts_at_persistence_and_steps_by_its_time_scales():
 
 
 @pytest.mark.slow
-def test_torax_inferred_outputs_track_the_state_and_reach_the_transport_network(torax_rebuild_module):
-    """TORAX's stored energy and ohmic power at the current time come from the seeded state's post-processing.
+def test_torax_inferred_outputs_track_the_state_and_reach_the_transport_network(torax_module):
+    """Report the stored energy and ohmic power of the carried state at the current time.
 
     They are finite and positive, the thermal energy sits near the profile-implied one,
     and after one step the ohmic power depends on the transport network through the evolved profiles,
@@ -532,14 +515,16 @@ def test_torax_inferred_outputs_track_the_state_and_reach_the_transport_network(
     """
     obs = make_observations()
     inputs = TransportPredictorEnv.create_inputs(obs)
-    state = TransportPredictorEnv(module=torax_rebuild_module, domain_adaptation=None).create_state(obs, obs)
-    _seeded, initial_post, *_rest, energy_mhd_MJ_profiles = torax_rebuild_module.seed_initial_state(inputs, state.ne, state.te)
-    _next_state, output = torax_rebuild_module(state, inputs)
+    state = TransportPredictorEnv(module=torax_module, domain_adaptation=None).create_state(obs, obs)
+    ne_floored = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
+    te_floored = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
+    energy_mhd_MJ_profiles = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs.volume_approx)
+    _next_state, output = torax_module(state, inputs)
 
     energy_mhd_MJ_pred = float(output.energy_mhd_MJ_pred)
     power_ohm_MW_pred = float(output.power_ohm_MW_pred)
-    assert energy_mhd_MJ_pred == pytest.approx(float(initial_post.W_thermal_total) / 1e6)
-    assert power_ohm_MW_pred == pytest.approx(float(initial_post.P_ohmic_e) / 1e6)
+    assert energy_mhd_MJ_pred == pytest.approx(float(state.post_processed_initial.W_thermal_total) / 1e6)
+    assert power_ohm_MW_pred == pytest.approx(float(state.post_processed_initial.P_ohmic_e) / 1e6)
     assert energy_mhd_MJ_pred > 0.0
     assert power_ohm_MW_pred > 0.0
     assert 0.5 < energy_mhd_MJ_pred / float(energy_mhd_MJ_profiles) < 2.0
@@ -550,22 +535,21 @@ def test_torax_inferred_outputs_track_the_state_and_reach_the_transport_network(
         _, stepped_output = module(stepped_state, inputs)
         return stepped_output.power_ohm_MW_pred
 
-    grads = eqx.filter_jit(eqx.filter_grad(ohmic_power_after_one_step))(torax_rebuild_module)
+    grads = eqx.filter_jit(eqx.filter_grad(ohmic_power_after_one_step))(torax_module)
     transport_leaves = jax.tree_util.tree_leaves(eqx.filter(grads.nn_transport, eqx.is_inexact_array))
     assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in transport_leaves)
     assert any(bool(jnp.any(leaf != 0.0)) for leaf in transport_leaves)
 
 
-def test_torax_p_aux_feed_through(torax_rebuild_module):
+def test_torax_p_aux_feed_through(torax_module):
     """The measured power_additional_MW input is wired directly to the TORAX generic_heat.P_total runtime update (MW to W).
 
-    That holds for the rebuild variant, the carry variant and the env's initial TORAX state construction,
-    all three route through TransportPredictorToraxBase.build_provider_and_geo.
+    That holds for every step and for the seed of a segment, both build their provider with build_provider.
     The sources network predicts only the deposition shape (gaussian_location, gaussian_width, electron_heat_fraction),
     the gas-puff fueling and the absorption_fraction,
     so no NN output can override the measured injected heating magnitude.
     """
-    module = torax_rebuild_module
+    module = torax_module
 
     # The sources network has no heating-magnitude output slot
     assert SOURCE_SHAPE_COEFFICIENT_NAMES == (
@@ -578,15 +562,10 @@ def test_torax_p_aux_feed_through(torax_rebuild_module):
     assert not any("P_aux" in name or "P_total" in name for name in SOURCE_SHAPE_COEFFICIENT_NAMES)
     assert module.nn_sources.out_size == len(SOURCE_SHAPE_COEFFICIENT_NAMES)
 
-    # Rebuild, carry, and the env's initial-state construction all share the
-    # base implementation, so the provider-level checks below cover them all
-    assert TransportPredictorTorax.build_provider_and_geo is TransportPredictorToraxBase.build_provider_and_geo
-    assert TransportPredictorToraxCarry.build_provider_and_geo is TransportPredictorToraxBase.build_provider_and_geo
-
     for p_aux in (0.0, 2.0, 6.0):
         inputs = make_inputs(power_additional_MW=p_aux)
         coeffs = module.nn_coefficients(inputs, 0.15)
-        provider, _geo = module.build_provider_and_geo(inputs, coeffs)
+        provider = module.build_provider(inputs, coeffs)
         heat = provider(t=0.0).sources["generic_heat"]
         # Measured heating magnitude, MW to W, straight through
         np.testing.assert_allclose(np.asarray(heat.P_total), p_aux * 1e6)
@@ -626,31 +605,34 @@ def test_torax_p_aux_feed_through(torax_rebuild_module):
         np.asarray(coeffs["absorption_fraction"]),
         np.asarray(coeffs_perturbed["absorption_fraction"]),
     )
-    heat = module.build_provider_and_geo(inputs, coeffs)[0](t=0.0).sources["generic_heat"]
-    heat_perturbed = perturbed.build_provider_and_geo(inputs, coeffs_perturbed)[0](t=0.0).sources["generic_heat"]
+    provider = module.build_provider(inputs, coeffs)
+    provider_perturbed = perturbed.build_provider(inputs, coeffs_perturbed)
+    heat = provider(t=0.0).sources["generic_heat"]
+    heat_perturbed = provider_perturbed(t=0.0).sources["generic_heat"]
     np.testing.assert_allclose(np.asarray(heat.P_total), inputs.power_additional_MW * 1e6)
     np.testing.assert_allclose(np.asarray(heat_perturbed.P_total), inputs.power_additional_MW * 1e6)
 
 
 @pytest.mark.slow
-def test_torax_p_aux_change_reaches_one_step_output(torax_rebuild_module):
+def test_torax_p_aux_change_reaches_one_step_output(torax_module):
     """Changing power_additional_MW changes the one-step evolved profiles with the
     module weights held fixed, so the measured heating magnitude feeds
     through the whole TORAX solve, not just the runtime params."""
     obs = make_observations()
-    state = TransportPredictorEnv(module=torax_rebuild_module, domain_adaptation=None).create_state(obs, obs)
-    next_low, _ = torax_rebuild_module(state, make_inputs(power_additional_MW=0.0))
-    next_high, _ = torax_rebuild_module(state, make_inputs(power_additional_MW=8.0))
-    assert np.all(np.isfinite(np.asarray(next_low.te)))
-    assert np.all(np.isfinite(np.asarray(next_high.te)))
-    assert not np.allclose(np.asarray(next_low.te), np.asarray(next_high.te))
+    state = TransportPredictorEnv(module=torax_module, domain_adaptation=None).create_state(obs, obs)
+    next_low, _ = torax_module(state, make_inputs(power_additional_MW=0.0))
+    next_high, _ = torax_module(state, make_inputs(power_additional_MW=8.0))
+    te_low = np.asarray(next_low.sim_state.core_profiles.kinetic.T_e.value)
+    te_high = np.asarray(next_high.sim_state.core_profiles.kinetic.T_e.value)
+    assert np.all(np.isfinite(te_low))
+    assert np.all(np.isfinite(te_high))
+    assert not np.allclose(te_low, te_high)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("transport_model", ["constant", "gyrobohm"])
-def test_torax_rebuild_step_gradients_finite(transport_model):
-    """One rebuild step (initial state built from the carried profiles, checkpointed solver step)
-    gives finite, nonzero gradients for every trainable network."""
+def test_torax_step_gradients_finite(transport_model):
+    """One checkpointed solver step from a carried state gives finite, nonzero gradients for every trainable network."""
     module = TransportPredictorTorax.init(
         rhogrid=RHO,
         torax_config=make_transport_torax_config(transport_model),
@@ -669,7 +651,8 @@ def test_torax_rebuild_step_gradients_finite(transport_model):
 
     def loss(mod):
         next_state, _output = mod(state, inputs)
-        return jnp.sum(next_state.te) + jnp.sum(next_state.ne)
+        kinetic_next = next_state.sim_state.core_profiles.kinetic
+        return jnp.sum(kinetic_next.T_e.value) + jnp.sum(kinetic_next.n_e.value) / 1e20
 
     value, grads = eqx.filter_jit(eqx.filter_value_and_grad(loss))(module)
     assert np.isfinite(float(value))
@@ -684,18 +667,16 @@ def test_torax_one_ms_step_matches_fine_substeps():
     """Twenty carried 1 ms gyrobohm steps match two hundred converged 0.1 ms substeps.
 
     Pins the transport solver of make_transport_torax_config.
-    The reference runs 4 corrector iterations without Pereverzev whatever the config says:
-    the missing -T dn/dt of a corrector-free step does not shrink with dt, so a self-convergence check would miss it.
+    The reference runs 4 fixed-point iterations without Pereverzev whatever the config says:
+    the missing -T dn/dt of an iteration-free step does not shrink with dt, so a self-convergence check would miss it.
     The transport network outputs zero, the TORAX default BGB coefficients with no pinch.
-    A random init can land on an outward pinch, which no corrector count fixes at 1 ms (ne off by 0.03).
-    Without the corrector Te is off by 0.06 here,
-    and the old linear step with the default Pereverzev is off by 0.20.
+    A random init can produce an outward pinch, which no iteration count fixes at 1 ms.
     """
-    converged_solver = {"use_pereverzev": False, "use_predictor_corrector": True, "n_corrector_steps": 4}
+    converged_solver = {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 4}
 
     def carried_cell_profiles(sim_dt: float, n_steps: int, solver_overrides: dict) -> tuple[np.ndarray, np.ndarray]:
         torax_config = make_transport_torax_config("gyrobohm")
-        torax_config["numerics"].update({"t_final": sim_dt, "fixed_dt": sim_dt, "min_dt": sim_dt / 10})
+        torax_config["time_step_calculator"].update({"t_final": sim_dt, "dt": sim_dt, "min_dt": sim_dt / 10})
         torax_config["solver"].update(solver_overrides)
         module = TransportPredictorTorax.init(
             rhogrid=jnp.asarray(RHO),
@@ -714,18 +695,14 @@ def test_torax_one_ms_step_matches_fine_substeps():
             module,
             replace_fn=jnp.zeros_like,
         )
-        state, post, provider, geo, _ = module.seed_initial_state(make_inputs(), jnp.asarray(NE0), jnp.asarray(TE0))
-
-        @jax.jit
-        def advance(state, post):
-            # Rewind t before each step, as the carried-state module does
-            state = dataclasses.replace(state, t=jnp.zeros_like(state.t))
-            state, post = module.step_fn(state, post, runtime_params_overrides=provider, geo_overrides=geo)
-            return clamp_core_profiles(state), post
-
+        inputs = make_inputs()
+        state = module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
+        # jax.jit flattens the TORAX state to its leaves, eqx.filter_jit would split it into halves TORAX rejects
+        advance = jax.jit(lambda state: module(state, inputs)[0])
         for _ in range(n_steps):
-            state, post = advance(state, post)
-        return np.asarray(state.core_profiles.T_e.value), np.asarray(state.core_profiles.n_e.value)
+            state = advance(state)
+        kinetic = state.sim_state.core_profiles.kinetic
+        return np.asarray(kinetic.T_e.value), np.asarray(kinetic.n_e.value)
 
     te_coarse, ne_coarse = carried_cell_profiles(1e-3, 20, {})
     te_fine, ne_fine = carried_cell_profiles(1e-4, 200, converged_solver)
@@ -735,16 +712,16 @@ def test_torax_one_ms_step_matches_fine_substeps():
     assert ne_error < 0.02
 
 
-def test_torax_absorption_fraction_nn(torax_rebuild_module):
+def test_torax_absorption_fraction_nn(torax_module):
     """The transport sources network's last output sets absorption_fraction
     via the saturating Beer-Lambert form 1 - exp(-softplus(nn output) * n_e_line_average_1e20 * a),
     a dimensionless optical depth per unit line-integrated density:
     always in (0, 1), linear in line density when optically thin,
     smoothly saturating toward 1 with no gradient-dead cap. The value reaches
     the generic_heat.absorption_fraction runtime update in
-    build_provider_and_geo, and the profile predictor's TORAX modules keep
+    build_provider, and the TORAX modules of the profile predictor keep
     the fixed config value 0.9."""
-    module = torax_rebuild_module
+    module = torax_module
     wtot = 0.15
 
     # Manual reconstruction of the Beer-Lambert form from the raw network output
@@ -775,7 +752,8 @@ def test_torax_absorption_fraction_nn(torax_rebuild_module):
 
     # The predicted value reaches the generic_heat runtime params
     coeffs = module.nn_coefficients(inputs, wtot)
-    heat = module.build_provider_and_geo(inputs, coeffs)[0](t=0.0).sources["generic_heat"]
+    provider = module.build_provider(inputs, coeffs)
+    heat = provider(t=0.0).sources["generic_heat"]
     np.testing.assert_allclose(np.asarray(heat.absorption_fraction), np.squeeze(np.asarray(coeffs["absorption_fraction"])))
 
     # The profile predictor's TORAX modules keep the fixed config absorption:
@@ -797,53 +775,109 @@ def test_torax_absorption_fraction_nn(torax_rebuild_module):
     )
     profile_inputs = inputs.to_profile_predictor_inputs(rho=jnp.asarray(RHO), beta_tor_norm=1.5)
     profile_coeffs = profile_module.nn_coefficients(profile_inputs)
-    profile_heat = profile_module.build_provider_and_geo(profile_inputs, profile_coeffs)[0](t=0.0).sources["generic_heat"]
+    profile_provider = profile_module.build_provider(profile_inputs, profile_coeffs)
+    profile_heat = profile_provider(t=0.0).sources["generic_heat"]
     np.testing.assert_allclose(np.asarray(profile_heat.absorption_fraction), 0.9)
 
 
 @pytest.mark.slow
-def test_torax_absorbed_power_matches_absorption_fraction(torax_rebuild_module):
+def test_torax_absorbed_power_matches_absorption_fraction(torax_module):
     """The absorbed power inside TORAX equals P_total * absorption_fraction:
     after one solver step the post-processed generic_heat total is the
     measured P_aux scaled by the NN-predicted absorption fraction."""
     obs = make_observations()
     inputs = TransportPredictorEnv.create_inputs(obs)
-    state, post, provider, geo, energy_mhd_MJ = torax_rebuild_module.seed_initial_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
-    coeffs = torax_rebuild_module.nn_coefficients(inputs, energy_mhd_MJ)
+    state = torax_module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
+    ne_floored = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
+    te_floored = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
+    energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs.volume_approx)
+    coeffs = torax_module.nn_coefficients(inputs, energy_mhd_MJ)
+    provider = torax_module.build_provider(inputs, coeffs)
 
-    _next_state, next_post = torax_rebuild_module.step_fn(state, post, runtime_params_overrides=provider, geo_overrides=geo)
-    absorbed = float(np.squeeze(np.asarray(next_post.P_aux_generic_total)))
+    _next_state, next_post = torax_module.step_fn(state.sim_state, state.post_processed_initial, runtime_params_overrides=provider)
+    absorbed = float(np.squeeze(np.asarray(next_post.P_generic_heat_total)))
     expected = float(inputs.power_additional_MW) * 1e6 * scalar(coeffs["absorption_fraction"])
     assert absorbed == pytest.approx(expected, rel=1e-3)
 
 
 @pytest.mark.slow
-def test_torax_carry_state_runs_under_popsim_and_evolves_ions_and_current(torax_carry_module):
-    """The carried state survives popsim's state partitions and a jitted rollout step,
-    and keeps the ion temperature and psi that the rebuild variant resets every step.
+def test_torax_rollout_under_env_carries_ions_and_current(torax_module):
+    """Roll the TORAX state out through the env under the DISCRETE stepper, with T_i and psi evolving over the rollout.
 
-    A carried TORAX SimState crashed every popsim partition (CellVariable rejects the None-filled halves).
+    A TORAX SimState cannot pass a popsim state partition (CellVariable rejects the None-filled halves),
+    so the module returns its next state whole and the rollout records no state.
+    The first output is the seeded state itself, later ones differ from it.
     """
+    n_steps = 4
     obs = make_observations()
+    inputs_over_time = xr.Dataset({name: ("time", np.full(n_steps, value)) for name, value in INPUT_SCALARS.items()})
+    env = TransportPredictorEnv(module=torax_module, domain_adaptation=None)
+    env_input = ModuleEvalEnvInput(initial_state=obs, inputs=inputs_over_time, time=jnp.arange(n_steps) * UNIFORM_TIMEBASE_DT)
+    solution = env(env_input)
+    assert "state" not in solution.ys
+    te_rollout = np.asarray(solution.ys["output"].te)
+    assert te_rollout.shape == (n_steps, N_RHO)
+    assert np.all(np.isfinite(te_rollout))
+
+    state_seeded = env.create_state(obs, obs)
     inputs = make_inputs()
-    state0 = TransportPredictorEnv(module=torax_carry_module, domain_adaptation=None).create_state(obs, obs)
-    partition_discrete_cont(state0)
-    partition_save_no_save(state0)
+    _state_next, output_seeded = torax_module(state_seeded, inputs)
+    np.testing.assert_allclose(te_rollout[0], np.asarray(output_seeded.te), rtol=1e-10)
+    assert not np.allclose(te_rollout[-1], te_rollout[0])
 
-    step = eqx.filter_jit(lambda module, state: _rollout_step(module, state, inputs))
-    state1 = step(torax_carry_module, state0)
-    state2 = step(torax_carry_module, state1)
-    for name in ("ne", "te", "ti", "psi"):
-        assert np.all(np.isfinite(np.asarray(getattr(state2, name)))), name
-    # T_i starts equal to T_e and then evolves on its own, psi evolves with the current
-    assert not np.allclose(np.asarray(state2.ti), np.asarray(state2.te))
-    assert not np.allclose(np.asarray(state2.psi), np.asarray(state0.psi))
+    advance = jax.jit(lambda state: torax_module(state, inputs)[0])
+    state_once = advance(state_seeded)
+    state_stepped = advance(state_once)
+    kinetic_stepped = state_stepped.sim_state.core_profiles.kinetic
+    psi_seeded = np.asarray(state_seeded.sim_state.core_profiles.poloidal_flux.psi.value)
+    psi_stepped = np.asarray(state_stepped.sim_state.core_profiles.poloidal_flux.psi.value)
+    # T_i starts equal to T_e and then evolves by itself, psi evolves with the current
+    assert not np.allclose(np.asarray(kinetic_stepped.T_i.value), np.asarray(kinetic_stepped.T_e.value))
+    assert not np.allclose(psi_stepped, psi_seeded)
+    assert float(state_stepped.sim_state.t) == pytest.approx(2 * UNIFORM_TIMEBASE_DT)
 
 
-def _rollout_step(module: TransportPredictorToraxCarry, state, inputs: Inputs):
-    """One popsim simple-Euler step of a discrete-state module, whose next state is the module output."""
-    discrete_next, _continuous = partition_discrete_cont(module(state, inputs)[0])
-    return discrete_next
+@pytest.mark.slow
+def test_torax_env_rollout_gradients_finite(torax_module):
+    """Reverse mode through a vmapped rollout of the env gives finite, nonzero gradients for the transport network.
+
+    The training path: the DISCRETE scan of popsim over the checkpointed steps, batched over samples.
+    The second sample ends in a forward-filled tail with epsilon-spaced times, which the module still steps through.
+    """
+    n_samples, n_steps = 2, 12
+    sample_dim = "sample"
+    env = TransportPredictorEnv(module=torax_module, domain_adaptation=None)
+    # Batched as the study loaders hand them over, xarray objects with a leading sample dim
+    initial = xr.Dataset(
+        {
+            "n_e_1e20": ((sample_dim, RADIAL_DIM), np.tile(NE0, (n_samples, 1))),
+            "t_e_keV": ((sample_dim, RADIAL_DIM), np.tile(TE0, (n_samples, 1))),
+            "energy_mhd_MJ": (sample_dim, np.full(n_samples, 0.15)),
+            **{name: (sample_dim, np.full(n_samples, value)) for name, value in INPUT_SCALARS.items()},
+        }
+    )
+    inputs_over_time = xr.Dataset(
+        {name: ((sample_dim, "time"), np.full((n_samples, n_steps), value)) for name, value in INPUT_SCALARS.items()}
+    )
+    times = np.tile(np.arange(n_steps) * UNIFORM_TIMEBASE_DT, (n_samples, 1))
+    n_real = n_steps // 2
+    times[1, n_real:] = times[1, n_real - 1] + 1e-9 * np.arange(1, n_steps - n_real + 1)
+
+    def rollout_sum(env, initial, inputs_over_time, times):
+        def one_sample(initial_sample, inputs_sample, time_sample):
+            env_input = ModuleEvalEnvInput(initial_state=initial_sample, inputs=inputs_sample, time=time_sample)
+            output = env(env_input).ys["output"]
+            return jnp.sum(output.te) + jnp.sum(output.energy_mhd_MJ_pred)
+
+        per_sample = run_function_with_dim_removed(one_sample, (initial, inputs_over_time, times), sample_dim, in_axes=(0, 0, 0))
+        return jnp.sum(per_sample)
+
+    grad_fn = eqx.filter_jit(eqx.filter_value_and_grad(rollout_sum))
+    value, grads = grad_fn(env, initial, inputs_over_time, jnp.asarray(times))
+    assert np.isfinite(float(value))
+    leaves = jax.tree_util.tree_leaves(eqx.filter(grads.module.nn_transport, eqx.is_inexact_array))
+    assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves)
+    assert any(bool(jnp.any(leaf != 0.0)) for leaf in leaves)
 
 
 @requires_sample_data

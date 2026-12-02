@@ -1,4 +1,4 @@
-import copy
+from typing import ClassVar
 
 import chex
 import equinox as eqx
@@ -13,9 +13,8 @@ from popsim.ml.envs import ModuleTrainingEnv
 from popsim.ml.rtd_mlp import RtdMLP
 from popsim.simulate import StepperType
 from scipy.constants import eV
-from torax import ToraxConfig
+from torax import PostProcessedOutputs, ToraxConfig
 from torax import experimental as torax_experimental
-from torax._src.orchestration.step_function import SimulationStepFn
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.modules import plasma_parameters
@@ -39,18 +38,17 @@ from transport_study.modules.profile_predictor.module import (
 from transport_study.modules.profile_predictor.torax_module import (
     TAU_REF_S,
     TORAX_MODEL_TYPES,
+    advance_clamped_step,
     bound_edge_coefficients,
     bound_source_coefficients,
     bound_transport_coefficients,
-    build_geometry_provider,
-    cell_centers,
+    build_geometry,
     check_torax_choices,
-    clamp_core_profiles,
     geometry_shape_coefficients,
-    interp_cell_plus_boundaries,
     interp_core_profiles,
     make_step_fn_and_grid,
     make_torax_networks,
+    sample_runtime_params_provider,
     shared_provider_mapping,
 )
 
@@ -317,6 +315,10 @@ class TransportPredictor(TimeDepModule):
     Inputs = Inputs
     Output = Output
 
+    # Stepper the module runs under.
+    # SIMPLE_EULER integrates a continuous state and takes a discrete field as the next state
+    STEPPER_TYPE: ClassVar[StepperType] = StepperType.SIMPLE_EULER
+
     @staticmethod
     def positive_profiles(ne: Array, te: Array):
         """The profiles kept above MIN_PROFILE by a leaky floor, and a debug dict.
@@ -563,24 +565,27 @@ class TransportPredictorSciML(TransportPredictor):
         return pb_state_dot, output
 
 
-class TransportPredictorToraxBase(TransportPredictor):
-    """Shared machinery for the TORAX-backed transport predictors.
+class TransportPredictorTorax(TransportPredictor):
+    """TORAX transport predictor carrying the TORAX simulation state between steps.
 
     Not a ProfilePredictorTorax subclass, the two only share the free functions of torax_module:
-    that module is a steady-state relaxation estimator which has to infer the auxiliary heating magnitude with a NN,
+    that module is a relaxation estimator which has to infer the auxiliary heating magnitude with a NN,
     while here P_aux is an input fed straight to the generic_heat source,
     and the sources network only predicts the deposition shape, the particle fueling,
     and the density-dependent absorbed fraction of the injected power.
-    Every beta-derived feature comes from the stored energy implied
-    by the profile state, there is no input beta_tor_norm.
+    Every beta-derived feature comes from the stored energy implied by the profile state, there is no input beta_tor_norm.
 
-    One __call__ advances TORAX by exactly one solver step of sim_dt,
-    so the torax config numerics must satisfy t_final - t_initial == fixed_dt == sim_dt.
+    The State holds the TORAX SimState, so T_i, psi, and every other TORAX internal persist over a rollout:
+    the ion channel and the current evolve, and no TORAX state is rebuilt between steps.
+    A segment starts from seed_state: the measured ne / te, T_i equal to T_e, and psi from the current-profile formula of TORAX.
+    One __call__ reports the state at the current time and advances it by exactly one solver step of sim_dt
+    under the runtime params and the geometry of the current inputs,
+    so the time step calculator of the torax config must hold dt == sim_dt.
+    The module returns its next state, which is a TORAX pytree no state partition can split, so it runs under the DISCRETE stepper.
     rhogrid must span [0, 1] inclusive, it doubles as the initial-condition grid.
-
-    Subclasses define State and __call__, both carry state as DISCRETE fields,
-    so a SIMPLE_EULER stepper is required (see the TransportPredictorTransformer docstring).
     """
+
+    STEPPER_TYPE: ClassVar[StepperType] = StepperType.DISCRETE
 
     rhogrid: tuple = eqx.field(static=True)
     # TORAX transport model the transport network parameterizes, a TRANSPORT_COEFFICIENT_NAMES key
@@ -596,13 +601,23 @@ class TransportPredictorToraxBase(TransportPredictor):
     # Per-device stat stage (CORAL or z-score) over the 11 transport_nn_inputs
     normalizer: FeatureNormalizer
 
-    step_fn: SimulationStepFn = eqx.field(static=True)
+    step_fn: torax_experimental.SimulationStepFn = eqx.field(static=True)
 
     # Static mesh info for the JAX-differentiable geometry construction, see make_step_fn_and_grid
     _face_centers: tuple = eqx.field(static=True)
     _rho_hires_norm: tuple = eqx.field(static=True)
-    # Outer simulation time step [s] the torax config window must match
+    # Outer simulation time step [s], the fixed dt of the torax config
     sim_dt: float = eqx.field(static=True)
+
+    @chex.dataclass
+    class State:
+        # TORAX state at the current time
+        sim_state: torax_experimental.SimState
+        # Post-processed outputs of the segment start, handed to every step unchanged (see __call__)
+        post_processed_initial: PostProcessedOutputs
+        # Stored thermal energy [MJ] and ohmic power [MW] TORAX computes for sim_state (inferred_outputs)
+        energy_thermal_MJ: Array
+        power_ohm_MW: Array
 
     def __init__(
         self,
@@ -630,17 +645,21 @@ class TransportPredictorToraxBase(TransportPredictor):
         # equality (ambiguous truth value) when two module instances coexist
         self.rhogrid = profile_predictor_module.static_rhogrid(rhogrid)
 
-        # One solver step per __call__ by construction: the config window and
-        # the fixed solver dt must both equal the outer simulation dt
-        numerics = self.step_fn.runtime_params_provider.numerics
-        fixed_dt = float(numerics.fixed_dt.get_value(0.0))
-        t_span = float(numerics.t_final - numerics.t_initial)
-        if abs(t_span - sim_dt) > 1e-9 or abs(fixed_dt - sim_dt) > 1e-9:
-            raise ValueError(
-                f"torax config numerics span t_final - t_initial = {t_span} s "
-                f"with fixed_dt = {fixed_dt} s, but the outer simulation dt is "
-                f"{sim_dt} s, one __call__ must advance exactly one solver step of sim_dt"
-            )
+        # One solver step of sim_dt per __call__:
+        # the fixed dt must equal it, and no step may be cut by backtracking or by a window shorter than one step
+        provider = self.step_fn.runtime_params_provider
+        time_steps = provider.time_step_calculator
+        if time_steps.allow_backtracking:
+            raise ValueError("One __call__ is one solver step, time_step_calculator.allow_backtracking must be False")
+        dt = float(time_steps.dt.get_value(0.0))
+        if abs(dt - sim_dt) > 1e-9:
+            raise ValueError(f"The torax config steps by dt = {dt} s, but the outer simulation dt is {sim_dt} s")
+        if float(time_steps.t_final - time_steps.t_initial) < dt - 1e-9:
+            raise ValueError("The torax config window t_final - t_initial is shorter than one step, which would cut the first step")
+        # A sawtooth model reads dW/dt from the post-processed outputs of the step before,
+        # which this module never carries (see __call__)
+        if provider.mhd.sawtooth is not None:
+            raise ValueError("TransportPredictorTorax hands every step the post-processed outputs of the segment start, no sawtooth model")
         self.sim_dt = float(sim_dt)
 
     @classmethod
@@ -670,11 +689,6 @@ class TransportPredictorToraxBase(TransportPredictor):
             delta_exponent=delta_exponent,
         )
 
-    @property
-    def rho_norm_grid(self) -> np.ndarray:
-        """Cell-center grid the TORAX core profiles live on, see cell_centers."""
-        return cell_centers(self._face_centers)
-
     def transport_coefficients(self, nn_transport_out: jax.Array, minor_radius: ArrayLike) -> dict:
         """Bound the raw transport-network outputs to physical ranges, see bound_transport_coefficients."""
         return bound_transport_coefficients(self.transport_model, nn_transport_out, minor_radius)
@@ -684,7 +698,7 @@ class TransportPredictorToraxBase(TransportPredictor):
 
         The shared source coefficients and edge BCs are bound_source_coefficients and bound_edge_coefficients,
         the edge temperature scale from the state-implied stored energy instead of a measured beta_tor_norm.
-        The heating MAGNITUDE is not here, it is the measured power_additional_MW input (build_provider_and_geo).
+        The heating MAGNITUDE is not here, it is the measured power_additional_MW input (build_provider).
         The network only predicts its absorbed fraction, 1 - exp(-softplus x n_e_line_average_1e20 x a):
         a dimensionless optical depth per 1e20 m^-2 of line-integrated density n_e a,
         linear in it when optically thin and saturating smoothly toward 1.
@@ -706,18 +720,16 @@ class TransportPredictorToraxBase(TransportPredictor):
             **geometry_shape_coefficients(self.geometry_builder, inputs, energy_mhd_MJ),
         }
 
-    def build_provider_and_geo(
+    def build_provider(
         self,
         inputs: Inputs,
         coeffs: dict,
         ne_ic: Array | None = None,
         te_ic: Array | None = None,
-        step_fn: SimulationStepFn | None = None,
-    ):
-        """Runtime params provider and per-sample geometry.
+    ) -> torax_experimental.RuntimeParamsProvider:
+        """Runtime params provider of the current inputs, holding the per-sample geometry.
 
-        ne_ic / te_ic on rhogrid set the initial profile conditions, T_i equal to T_e.
-        step_fn is the step function whose provider is updated, self.step_fn when None.
+        ne_ic / te_ic on rhogrid set the initial profile conditions of a seed, T_i equal to T_e.
         """
         mapping = shared_provider_mapping(inputs.ip_MA, self.transport_model, coeffs) | {
             # Measured auxiliary heating, the NN-predicted absorption_fraction scales it into absorbed power inside TORAX
@@ -735,244 +747,103 @@ class TransportPredictorToraxBase(TransportPredictor):
             mapping["profile_conditions.n_e"] = torax_experimental.TimeVaryingArrayUpdate(
                 value=1e20 * ne_ic[jnp.newaxis, :], rho_norm=rho_ic
             )
-        provider_step_fn = self.step_fn if step_fn is None else step_fn
-        new_provider = provider_step_fn.runtime_params_provider.update_provider_from_mapping(mapping)
-        geo_provider = build_geometry_provider(
-            self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent
-        )
-        return new_provider, geo_provider
+        geo = build_geometry(self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent)
+        return sample_runtime_params_provider(self.step_fn, mapping, geo)
 
-    def seed_initial_state(self, inputs: Inputs, ne: Array, te: Array, step_fn: SimulationStepFn | None = None) -> tuple:
-        """A TORAX initial state seeded from ne / te profiles on rhogrid.
+    @staticmethod
+    def inferred_outputs(post_processed: PostProcessedOutputs) -> dict:
+        """Stored thermal energy [MJ] and ohmic power [MW] TORAX computes for a state, keyed by their State fields.
+
+        The thermal stored energy counts ions and impurities at T_i, no fast ions.
+        A multiobjective case anchors it to the measured energy_mhd, which counts the fast ions too,
+        so on beam-heated shots the anchor pulls the thermal energy up by the fast-ion share, a known bias.
+        The ohmic power is the flux-surface-averaged sigma <E.B>^2 / <B^2> at the Sauter conductivity of the state.
+        """
+        return {
+            "energy_thermal_MJ": post_processed.W_thermal_total / 1e6,
+            "power_ohm_MW": post_processed.P_ohmic_e / 1e6,
+        }
+
+    def seed_state(self, inputs: Inputs, ne: Array, te: Array) -> "TransportPredictorTorax.State":
+        """Build the state of a segment start from ne / te profiles on rhogrid.
 
         The profiles are floored first, measured ones can hold exact-zero te points (see TE_SEED_FLOOR_KEV),
         and their edge points are pinned to the NN Dirichlet BCs, a discontinuity at the LCFS can NaN the solver.
-        step_fn builds the state, self.step_fn when None.
-
-        Returns:
-            (initial_state, initial_post, provider, geo_provider, energy_mhd_MJ),
-            energy_mhd_MJ the stored energy implied by the floored profiles that drove the NN coefficients.
+        T_i starts equal to T_e and psi comes from the current-profile formula of TORAX at the measured Ip.
         """
+        rho = jnp.array(self.rhogrid)
         ne_floored = jnp.maximum(ne, NE_SEED_FLOOR_20)
         te_floored = jnp.maximum(te, TE_SEED_FLOOR_KEV)
-        energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, jnp.array(self.rhogrid), inputs.volume_approx)
+        energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, rho, inputs.volume_approx)
         coeffs = self.nn_coefficients(inputs, energy_mhd_MJ)
         te_ic = te_floored.at[-1].set(jnp.squeeze(coeffs["T_e_right_bc"]))
         ne_ic = ne_floored.at[-1].set(jnp.squeeze(coeffs["n_e_right_bc"]))
-        seed_step_fn = self.step_fn if step_fn is None else step_fn
-        provider, geo_provider = self.build_provider_and_geo(inputs, coeffs, ne_ic=ne_ic, te_ic=te_ic, step_fn=seed_step_fn)
-        initial_state, initial_post = torax_experimental.get_initial_state_and_post_processed_outputs(
-            step_fn=seed_step_fn,
+        provider = self.build_provider(inputs, coeffs, ne_ic=ne_ic, te_ic=te_ic)
+        sim_state, post_processed = torax_experimental.get_initial_state_and_post_processed_outputs(
+            step_fn=self.step_fn,
             runtime_params_overrides=provider,
-            geometry_overrides=geo_provider,
         )
-        return initial_state, initial_post, provider, geo_provider, energy_mhd_MJ
-
-    @staticmethod
-    def inferred_outputs(post_processed) -> dict:
-        """The stored energy and the ohmic power TORAX infers from a state, Output fields in MJ and MW.
-
-        The thermal stored energy counts ions and impurities at T_i (T_e in the rebuild), no fast ions.
-        A multiobjective case anchors it to the measured energy_mhd, which counts the fast ions too,
-        so on beam-heated shots the anchor pulls the thermal energy up by the fast-ion share, a known bias.
-        The ohmic power is j_ohm E over the TORAX resistivity at the state's T_e and Z_eff.
-        """
-        return {
-            "energy_mhd_MJ_pred": post_processed.W_thermal_total / 1e6,
-            "power_ohm_MW_pred": post_processed.P_ohmic_e / 1e6,
-        }
-
-    def _advance_one_step(self, sim_state, post_processed, provider, geo_provider):
-        """Advance TORAX by exactly one solver step of sim_dt.
-
-        Direct step_fn call, no relaxation loop: sim_dt is the fixed solver
-        dt, enforced at init. The evolved core profiles are clamped before
-        they are carried into the next call, same per-step clamp as the
-        ProfilePredictorTorax relaxation loop (see clamp_core_profiles for
-        the NaN rationale).
-
-        The step is wrapped in jax.checkpoint: reverse-mode AD through an
-        outer rollout scan recomputes the solver step instead of storing its
-        residuals, which dominate training memory
-        (measured 12 to 17 MB per step per sample at float64,
-        so a 100-step rollout would need over 1 GB per sample without remat,
-        at a measured ~1.35x compute cost with it).
-        """
-
-        # Provider and geometry stay closure captures:
-        # their closed-over traced values are saved rather than rematerialized,
-        # and they are small (NN coefficient scalars, mesh-sized geometry)
-        def step(sim_state, post_processed):
-            next_state, next_post = self.step_fn(
-                sim_state,
-                post_processed,
-                runtime_params_overrides=provider,
-                geo_overrides=geo_provider,
-            )
-            return clamp_core_profiles(next_state), next_post
-
-        return jax.checkpoint(step, prevent_cse=False)(sim_state, post_processed)
-
-
-class TransportPredictorTorax(TransportPredictorToraxBase):
-    """TORAX transport predictor carrying only the ne/te profiles.
-
-    Each __call__ seeds a TORAX initial state from the stored profiles,
-    runs the simulation over one outer time step, and stores the evolved profiles.
-    """
-
-    @chex.dataclass
-    class State:
-        ne: Array = discrete_no_save_field(default=None)  # (n_rho,) [1e20 m^-3]
-        te: Array = discrete_no_save_field(default=None)  # (n_rho,) [keV]
+        inferred = self.inferred_outputs(post_processed)
+        return TransportPredictorTorax.State(
+            sim_state=sim_state,
+            post_processed_initial=post_processed,
+            energy_thermal_MJ=inferred["energy_thermal_MJ"],
+            power_ohm_MW=inferred["power_ohm_MW"],
+        )
 
     def __call__(self, state: "TransportPredictorTorax.State", inputs: Inputs) -> tuple:
         rho = jnp.array(self.rhogrid)
-        initial_state, initial_post, provider, geo_provider, energy_mhd_MJ = self.seed_initial_state(inputs, state.ne, state.te)
-        final_state, _post = self._advance_one_step(initial_state, initial_post, provider, geo_provider)
-
-        ne_next, te_next = interp_core_profiles(final_state.core_profiles, self._face_centers, rho)
-        ne_next, te_next, debug_info = self.positive_profiles(ne_next, te_next)
-        debug_info.update(energy_mhd_MJ_state=energy_mhd_MJ)
-
-        state_out = TransportPredictorTorax.State(ne=ne_next, te=te_next)
-        # Output the profile estimate at the current time, the evolved profiles become the next state.
-        # initial_post is the state at the current time too
-        output = Output(ne=state.ne, te=state.te, rho=rho, debug_info=debug_info, **self.inferred_outputs(initial_post))
-        return state_out, output
-
-
-def _carried_state(core_profiles) -> "TransportPredictorToraxCarry.State":
-    """The TransportPredictorToraxCarry state holding these TORAX core profiles."""
-    return TransportPredictorToraxCarry.State(
-        ne=core_profiles.n_e.cell_plus_boundaries() / 1e20,
-        te=core_profiles.T_e.cell_plus_boundaries(),
-        ti=core_profiles.T_i.cell_plus_boundaries(),
-        psi=core_profiles.psi.value,
-    )
-
-
-class TransportPredictorToraxCarry(TransportPredictorToraxBase):
-    """TORAX transport predictor carrying ne, te, ti and psi between steps.
-
-    Alternative to TransportPredictorTora (that one resets T_i to T_e and rebuilds psi from Ip every step)
-    Here the ion temperature and the poloidal flux persist, so the ion channel and the current evolve over the rollout.
-    The carried values are plain arrays on the TORAX cell grid, the profiles with both face values,
-    so no TORAX pytree enters the module State (popsim's state partitions rebuild CellVariable halves, which TORAX rejects).
-    Each __call__ re-enters them as the initial conditions of one TORAX step,
-    psi through initial_psi_mode "profile_conditions" with the edge gradient set by the current Ip.
-    That needs the make_transport_torax_config(..., torax_state="carry") config, which also evolves the current.
-    The segment start has no psi to carry, so seed_step_fn takes it from TORAX's current-profile formula.
-    """
-
-    # Step function of the same config with psi from the current-profile formula, used only to seed a segment
-    seed_step_fn: SimulationStepFn = eqx.field(static=True)
-
-    @chex.dataclass
-    class State:
-        # Profiles as cell values with both face values (CellVariable.cell_plus_boundaries)
-        ne: Array = discrete_no_save_field(default=None)  # (n_cells + 2,) [1e20 m^-3]
-        te: Array = discrete_no_save_field(default=None)  # (n_cells + 2,) [keV]
-        ti: Array = discrete_no_save_field(default=None)  # (n_cells + 2,) [keV]
-        psi: Array = discrete_no_save_field(default=None)  # (n_cells,) poloidal flux [Wb]
-
-    def __init__(
-        self,
-        nn_width: int,
-        nn_depth: int,
-        rhogrid: tuple,
-        torax_config: ToraxConfig | dict,
-        key: jax.Array,
-        normalizer: FeatureNormalizer,
-        sim_dt: float,
-        transport_model: str,
-        geometry_builder: str,
-        delta_exponent: float,
-    ):
-        if not isinstance(torax_config, dict):
-            raise TypeError("TransportPredictorToraxCarry derives its seed config from the torax config dict")
-        if torax_config["profile_conditions"].get("initial_psi_mode") != "profile_conditions":
-            raise ValueError("TransportPredictorToraxCarry needs the make_transport_torax_config(..., torax_state='carry') config")
-        super().__init__(
-            nn_width=nn_width,
-            nn_depth=nn_depth,
-            rhogrid=rhogrid,
-            torax_config=torax_config,
-            key=key,
-            normalizer=normalizer,
-            sim_dt=sim_dt,
-            transport_model=transport_model,
-            geometry_builder=geometry_builder,
-            delta_exponent=delta_exponent,
-        )
-        seed_config = copy.deepcopy(torax_config)
-        seed_config["profile_conditions"]["initial_psi_mode"] = "j"
-        seed_config["profile_conditions"].pop("psi")
-        self.seed_step_fn, _, _ = make_step_fn_and_grid(seed_config, transport_model)
-
-    def seed_state(self, inputs: Inputs, ne: Array, te: Array) -> "TransportPredictorToraxCarry.State":
-        """The carried state at a segment start, from ne / te on rhogrid.
-
-        Seeded like a rebuild step (seed_initial_state: floors, edge points pinned to the NN BCs),
-        with T_i equal to T_e and psi from the current-profile formula.
-        """
-        initial_state, *_ = self.seed_initial_state(inputs, ne, te, step_fn=self.seed_step_fn)
-        return _carried_state(initial_state.core_profiles)
-
-    def __call__(self, state: "TransportPredictorToraxCarry.State", inputs: Inputs) -> tuple:
-        rho = jnp.array(self.rhogrid)
         # Profiles at the current time on rhogrid, edge values included
-        ne_now = interp_cell_plus_boundaries(state.ne, self._face_centers, rho)
-        te_now = interp_cell_plus_boundaries(state.te, self._face_centers, rho)
+        ne_now, te_now = interp_core_profiles(state.sim_state.core_profiles, self._face_centers, rho)
         energy_mhd_MJ = energy_mhd_from_profiles(ne_now, te_now, rho, inputs.volume_approx)
         coeffs = self.nn_coefficients(inputs, energy_mhd_MJ)
-        provider, geo_provider = self.build_provider_and_geo(inputs, coeffs)
+        provider = self.build_provider(inputs, coeffs)
 
-        # The carried cell values become the initial conditions, the face values come from the new boundary conditions
-        rho_cells = jnp.asarray(self.rho_norm_grid)
-
-        def cell_update(values: Array) -> torax_experimental.TimeVaryingArrayUpdate:
-            return torax_experimental.TimeVaryingArrayUpdate(value=values[jnp.newaxis, :], rho_norm=rho_cells)
-
-        ne_cells_m3 = 1e20 * state.ne[1:-1]
-        provider = provider.update_provider_from_mapping(
-            {
-                "profile_conditions.n_e": cell_update(ne_cells_m3),
-                "profile_conditions.T_e": cell_update(state.te[1:-1]),
-                "profile_conditions.T_i": cell_update(state.ti[1:-1]),
-                "profile_conditions.psi": cell_update(state.psi),
-            }
-        )
-        initial_state, initial_post = torax_experimental.get_initial_state_and_post_processed_outputs(
-            step_fn=self.step_fn,
-            runtime_params_overrides=provider,
-            geometry_overrides=geo_provider,
-        )
-        final_state, _post = self._advance_one_step(initial_state, initial_post, provider, geo_provider)
+        # Every step is handed the post-processed outputs of the segment start, never those of the step before.
+        # TORAX reads the previous outputs only for dW/dt and the cumulative energies, which no prediction reads,
+        # and carried through a rollout their cumulative sums make the XLA GPU compiler reject the loop with a fusion cycle.
+        # The stored energy and the ohmic power of a step depend on its state alone, which is all inferred_outputs reads
+        sim_state_next, post_processed_next = advance_clamped_step(self.step_fn, state.sim_state, state.post_processed_initial, provider)
 
         ne_now, te_now, debug_info = self.positive_profiles(ne_now, te_now)
         debug_info.update(energy_mhd_MJ_state=energy_mhd_MJ)
-        output = Output(ne=ne_now, te=te_now, rho=rho, debug_info=debug_info, **self.inferred_outputs(initial_post))
-        return _carried_state(final_state.core_profiles), output
+        output = Output(
+            ne=ne_now,
+            te=te_now,
+            rho=rho,
+            energy_mhd_MJ_pred=state.energy_thermal_MJ,
+            power_ohm_MW_pred=state.power_ohm_MW,
+            debug_info=debug_info,
+        )
+        inferred_next = self.inferred_outputs(post_processed_next)
+        state_next = TransportPredictorTorax.State(
+            sim_state=sim_state_next,
+            post_processed_initial=state.post_processed_initial,
+            energy_thermal_MJ=inferred_next["energy_thermal_MJ"],
+            power_ohm_MW=inferred_next["power_ohm_MW"],
+        )
+        return state_next, output
 
 
 class TransportPredictorEnv(ModuleTrainingEnv):
     """Training environment shared by every transport predictor architecture.
 
-    State seeding uses the measured signals at the segment start: the
-    dataloader's state_init_vars carry the t0 slice of the profiles, the
-    stored energy, and (for the TORAX carry variant) every scalar input,
+    State seeding uses the measured signals at the segment start:
+    the state_init_vars of the dataloader carry the t0 slice of the profiles, the stored energy,
+    and every scalar input (the TORAX seed needs them),
     so create_state never has to slice the time axis itself.
     """
 
     module: TransportPredictor
-    # Keyword-only, ModuleEvalEnv's defaulted stepper precedes it
     domain_adaptation: str | None = eqx.field(static=True, kw_only=True)
     # The power balance submodules a sciml case keeps out of the trainable selection (FREEZABLE_SUBMODULES),
     # handed to its PowerBalanceEnv
     freeze_submodules: list[str] = eqx.field(static=True, default_factory=list)
-    # Every architecture carries discrete state, so SIMPLE_EULER is required
-    stepper: StepperType = eqx.field(static=True, default=StepperType.SIMPLE_EULER)
+    # Always the STEPPER_TYPE of the module, so no caller can pair a module with a stepper it cannot run under
+    stepper: StepperType = eqx.field(static=True, init=False)
+
+    def __post_init__(self):
+        self.stepper = self.module.STEPPER_TYPE
 
     def create_state(self, observations: dict[str, ArrayLike], inputs: dict[str, ArrayLike]):
         # asarray: eager callers hand numpy-backed xr data, and the modules
@@ -991,15 +862,8 @@ class TransportPredictorEnv(ModuleTrainingEnv):
             return PowerBalance.State(energy_mhd_MJ=observations["energy_mhd_MJ"].data)
 
         if isinstance(self.module, TransportPredictorTorax):
-            # Seed floors: measured rampdown profiles can hold exact-zero te
-            # points which NaN the TORAX solve (see TE_SEED_FLOOR_KEV)
-            return TransportPredictorTorax.State(
-                ne=jnp.maximum(ne0, NE_SEED_FLOOR_20),
-                te=jnp.maximum(te0, TE_SEED_FLOOR_KEV),
-            )
-
-        if isinstance(self.module, TransportPredictorToraxCarry):
-            return self.module.seed_state(self.create_inputs(observations), ne0, te0)
+            inputs_initial = self.create_inputs(observations)
+            return self.module.seed_state(inputs_initial, ne0, te0)
 
         raise ValueError(f"Unknown transport predictor module type: {type(self.module)}")
 
@@ -1039,7 +903,7 @@ class TransportPredictorEnv(ModuleTrainingEnv):
                     self.module.head.layers[-1].weight,
                     self.module.head.layers[-1].bias,
                 ]
-            if isinstance(self.module, TransportPredictorToraxBase):
+            if isinstance(self.module, TransportPredictorTorax):
                 for nn in (self.module.nn_transport, self.module.nn_sources, self.module.nn_edge):
                     last_layer_leaves += [nn.layers[-1].weight, nn.layers[-1].bias]
             if isinstance(self.module, TransportPredictorSciML):
@@ -1057,7 +921,7 @@ class TransportPredictorEnv(ModuleTrainingEnv):
         if isinstance(self.module, TransportPredictorTransformer):
             for name in ("feature_embed", "profile_embed", "pos_embed", "attention", "head"):
                 trainable_leaves[name] = eqx.filter(getattr(self.module, name), eqx.is_inexact_array)
-        elif isinstance(self.module, TransportPredictorToraxBase):
+        elif isinstance(self.module, TransportPredictorTorax):
             for name in ("nn_transport", "nn_sources", "nn_edge"):
                 trainable_leaves[name] = eqx.filter(getattr(self.module, name), eqx.is_inexact_array)
         elif isinstance(self.module, TransportPredictorSciML):

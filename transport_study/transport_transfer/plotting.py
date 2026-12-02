@@ -4,7 +4,7 @@ A grid with one row per metric (combined chi, relative error, diverged fraction,
 and one column per shot stage (all, rampup, flattop, flattop ohmic, flattop aux, rampdown),
 each line the seed mean with the seed std as its error bar.
 Consumes the stage-resolved collected metrics (collected_metrics.nc, dims case_idx x stage),
-over the transport case-grid fields (no data_normalization, plus geometry_builder, torax_state and multiobjective).
+over the transport case-grid fields (no data_normalization, plus geometry_builder and multiobjective).
 """
 
 from transport_study.modules.transport_predictor.module import SUBMODULE_MODEL_TYPES
@@ -60,7 +60,6 @@ LAYOUT = ComparisonLayout(
         "domain_adaptation",
         "freeze_submodules",
         "geometry_builder",
-        "torax_state",
         "multiobjective",
         "target_shot_order",
         "model_size",
@@ -71,7 +70,6 @@ LAYOUT = ComparisonLayout(
         "domain_adaptation": "da_{}",
         "freeze_submodules": "freeze_{}",
         "geometry_builder": "geom_{}",
-        "torax_state": "tstate_{}",
         "multiobjective": "mo_{}",
         "target_shot_order": "order_{}",
         "model_size": "size_{}",

@@ -80,7 +80,6 @@ def grid_study(synthetic_device_stores, tmp_path, monkeypatch) -> TransportStudy
             model_types=("sciml", "transformer", "torax-gyrobohm"),
             freeze_submodules_options=(True, False),
             geometry_builders=("circular", "miller"),
-            torax_state_options=("rebuild", "carry"),
             domain_adaptation_methods=("none", "weighted"),
             num_target_shots_options=(1,),
         )
@@ -98,21 +97,17 @@ def grid_study(synthetic_device_stores, tmp_path, monkeypatch) -> TransportStudy
 
 
 def test_case_grid_axes_apply_only_to_their_model_types(grid_study):
-    """freeze_submodules varies only for sciml, geometry_builder and torax_state only for torax-*,
+    """freeze_submodules varies only for sciml, geometry_builder only for torax-*,
     and every sciml variant shares one case of each submodule per domain adaptation."""
     cases_by_type = Counter(case.model_type for case in grid_study.cases)
-    torax_axes = {
-        (case.geometry_builder, case.torax_state, case.domain_adaptation)
-        for case in grid_study.cases
-        if case.model_type.startswith("torax-")
-    }
+    torax_axes = {(case.geometry_builder, case.domain_adaptation) for case in grid_study.cases if case.model_type.startswith("torax-")}
 
     for case in grid_study.cases:
         if not case.model_type.startswith("torax-"):
-            assert (case.geometry_builder, case.torax_state) == ("circular", "rebuild"), case
+            assert case.geometry_builder == "circular", case
         if case.model_type != "sciml":
             assert case.freeze_submodules == config.hyperparam_freeze_submodules, case
-    assert len(torax_axes) == 2 * 2 * 2
+    assert len(torax_axes) == 2 * 2
     # The hyperparam case pins freeze_submodules, the weighted cases take both values
     assert cases_by_type["sciml"] == 3
     for submodule_type in ("power_balance", "profile", "p_oh", "p_rad"):

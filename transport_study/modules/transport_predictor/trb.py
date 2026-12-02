@@ -21,7 +21,6 @@ from transport_study.modules.transport_predictor.module import (
     TransportPredictorEnv,
     TransportPredictorSciML,
     TransportPredictorTorax,
-    TransportPredictorToraxCarry,
     TransportPredictorTransformer,
     make_transport_nn_input_normalizer,
 )
@@ -117,8 +116,7 @@ class TransportPredictorTRB(TrainRunBuilder):
                 prng_seed=build_config["prng_seed"],
             )
         if model_type.startswith("torax-"):
-            torax_cls = {"rebuild": TransportPredictorTorax, "carry": TransportPredictorToraxCarry}[build_config["torax_state"]]
-            return torax_cls.init(
+            return TransportPredictorTorax.init(
                 rhogrid=rhogrid,
                 torax_config=build_config["torax_config"],
                 nn_width=build_config["nn_width"],

@@ -38,7 +38,7 @@ def _case(**overrides):
 
 
 def test_source_trained_case_name(loaded_config):
-    # Normalization is study-wide, and the circular / rebuild defaults are suppressed
+    # Normalization is study-wide, and the circular default is suppressed
     assert str(_case()) == "case.sciml.td_cmod-low1.freeze_True"
 
 
@@ -53,17 +53,10 @@ def test_domain_adaptation_case_name(loaded_config):
     assert str(case) == "case.sciml.td_cmod-low1.freeze_True.targ_3.da_transfer"
 
 
-@pytest.mark.parametrize(
-    ("geometry_builder", "torax_state", "suffix"),
-    [
-        ("miller", "rebuild", ".geom_miller"),
-        ("circular", "carry", ".tstate_carry"),
-        ("miller", "carry", ".geom_miller.tstate_carry"),
-    ],
-)
-def test_torax_axis_tokens(loaded_config, geometry_builder, torax_state, suffix):
-    """A non-default torax axis gets its token in STR_TOKEN_FIELDS order, a default one stays suppressed."""
-    case = _case(model_type="torax-gyrobohm", freeze_submodules=False, geometry_builder=geometry_builder, torax_state=torax_state)
+@pytest.mark.parametrize(("geometry_builder", "suffix"), [("circular", ""), ("miller", ".geom_miller")])
+def test_torax_geometry_token(loaded_config, geometry_builder, suffix):
+    """Name the miller geometry with its token and leave the circular default suppressed"""
+    case = _case(model_type="torax-gyrobohm", freeze_submodules=False, geometry_builder=geometry_builder)
     assert str(case) == f"case.torax-gyrobohm.td_cmod-low1{suffix}"
 
 
@@ -93,12 +86,10 @@ def test_target_shot_order_reaches_every_prereq(loaded_config):
     assert "case.p_oh.td_cmod-low1.targ_3.order_spanning.da_weighted" in power_balance_prereq_names
 
 
-@pytest.mark.parametrize("torax_axis", ["geometry_builder", "torax_state"])
-def test_non_torax_rejects_torax_axes(loaded_config, torax_axis):
-    """An axis a model type ignores must hold its pinned value, a case spelled otherwise names no grid case."""
-    off_pin = {"geometry_builder": "miller", "torax_state": "carry"}[torax_axis]
-    with pytest.raises(ValueError, match=f"transformer ignores .*{torax_axis}"):
-        _case(model_type="transformer", freeze_submodules=False, **{torax_axis: off_pin})
+def test_non_torax_rejects_miller_geometry(loaded_config):
+    """An axis a model type ignores must hold its pinned value, a case spelled otherwise names no grid case"""
+    with pytest.raises(ValueError, match=r"transformer ignores .*geometry_builder"):
+        _case(model_type="transformer", freeze_submodules=False, geometry_builder="miller")
 
 
 def test_cases_are_hashable_and_set_stable(loaded_config):

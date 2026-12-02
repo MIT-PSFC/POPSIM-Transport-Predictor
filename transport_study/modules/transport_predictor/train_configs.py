@@ -23,11 +23,6 @@ TRANSPORT_SOLVER_BLOCKS = {
     "qlknn": {"use_pereverzev": True, "use_fixed_point": True, "n_fixed_point_iterations": 1},
 }
 
-# How the TORAX-backed transport predictors carry state between steps:
-# "rebuild" (TransportPredictorTorax) re-seeds TORAX from the stored ne / te every step,
-# "carry" (TransportPredictorToraxCarry) also keeps T_i and psi, so the ion channel and the current evolve
-VALID_TORAX_STATES = ("rebuild", "carry")
-
 
 def make_transport_torax_config(transport_model: str) -> dict:
     """One-step TORAX config for the transport predictor.
