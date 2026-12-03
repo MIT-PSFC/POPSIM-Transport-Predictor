@@ -889,8 +889,8 @@ def test_torax_prescribed_psi_follows_predicted_exponent(torax_module):
     q_axis_peaked = float(q_axis_after_step_jit(1.0, state_reference))
     q_axis_gradient = float(q_axis_gradient_jit(0.0, state_reference))
     assert q_axis_unshifted == pytest.approx(q_axis_reference, rel=1e-10)
-    # A bias of 1 takes the exponent from 2 to 2 exp(1.5 tanh(1)) = 6.3
-    assert q_axis_peaked < 0.5 * q_axis_reference
+    # A bias of 1 takes the exponent from 2 to 2 exp(ln(2) tanh(1)) = 3.4
+    assert q_axis_peaked < 0.8 * q_axis_reference
     assert np.isfinite(q_axis_gradient)
     assert q_axis_gradient < 0.0
 

@@ -1,3 +1,4 @@
+import math
 from typing import ClassVar
 
 import chex
@@ -122,11 +123,12 @@ SOURCE_SHAPE_COEFFICIENT_NAMES = (
 ABSORPTION_DEPTH_BIAS = 2.95
 
 # Exponent nu of the prescribed current profile j_0 (1 - rho_norm^2)^nu that a zero network output gives,
-# and the half-width of its range in ln(nu): nu in (0.45, 9.0)
+# and the half-width of its range in ln(nu): nu in (1, 4)
+# Below 1 the current sits at the edge and heats it, above 4 q on axis falls well under 1
 # A larger nu peaks the current and lowers q on axis:
 # on a C-Mod-like circular geometry q on axis is q at the LCFS over 3.0 at nu 1 and over 4.7 at nu 2
 CURRENT_PROFILE_NU_REFERENCE = 2.0
-CURRENT_PROFILE_NU_LOG_RANGE = 1.5
+CURRENT_PROFILE_NU_LOG_RANGE = math.log(2.0)
 
 
 @chex.dataclass
