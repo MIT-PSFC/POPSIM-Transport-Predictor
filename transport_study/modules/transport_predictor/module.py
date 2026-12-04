@@ -10,6 +10,7 @@ import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, discrete_no_save_field, no_save_field
 from popsim.math_utils import safe_log
+from popsim.ml.dataloading import HISTORY_VAR_SUFFIX
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.ml.rtd_mlp import RtdMLP
 from popsim.simulate import StepperType
@@ -60,6 +61,9 @@ SUBMODULE_MODEL_TYPES = ("power_balance", "profile", "p_oh", "p_rad")
 # Model types the multiobjective case axis applies to, each also outputs the stored energy and the ohmic power:
 # the transformer from two more head outputs, TORAX from its own post-processing of the state
 MULTIOBJECTIVE_MODEL_TYPES = ("transformer", *TORAX_MODEL_TYPES)
+# Measured profiles of the steps before a sample, attached by the dataloader of a transformer case (history_vars)
+NE_HISTORY_VAR = f"n_e_1e20{HISTORY_VAR_SUFFIX}"
+TE_HISTORY_VAR = f"t_e_keV{HISTORY_VAR_SUFFIX}"
 
 # Positivity floor for the profile outputs, ne [1e20 m^-3] and te [keV]
 MIN_PROFILE = 1e-3
@@ -364,18 +368,19 @@ def _peak_normalized_rows(profiles: Array, n_rho: int) -> Array:
 class TransportPredictorTransformer(TransportPredictor):
     """Transport predictor using a fully data-driven transformer architecture.
 
-    A rolling buffer of the last history_len profiles is carried in the module
-    State as a DISCRETE field: the simple-Euler stepper integrates only
-    continuous state and passes discrete fields through as the next state
-    directly (see popsim.simulate._single_step and popsim.modules.delay.DelayBuffer),
-    so the buffer update is an exact discrete shift and the model MUST run
-    under a SIMPLE_EULER stepper.
+    A rolling buffer of the last history_len profiles is carried in the module State as a DISCRETE field.
+    It starts as the measured profiles up to the first step of the sample,
+    and every step shifts a predicted profile in.
+    The simple-Euler stepper integrates only continuous state
+    and passes discrete fields through as the next state directly
+    (see popsim.simulate._single_step and popsim.modules.delay.DelayBuffer),
+    so the buffer update is an exact discrete shift and the model MUST run under a SIMPLE_EULER stepper.
     no_save keeps the buffer out of the recorded simulation output.
 
     Each step
     1: derive the stored energy implied by the current buffered profile (there is no measured beta_tor_norm)
     2: embed the normalized transport features of the CURRENT timestep to a query token
-    (only predicted profiles are kept as history, never past input features)
+    (only profiles are kept as history, never past input features)
     3: embed each buffered profile, peak-normalized plus its two peaks, and add a learned per-slot position embedding to key/value tokens
     4: attend (causal by construction, the buffer only ever contains current and past profiles)
     5: a residual connection and an MLP head produce the change of every profile point,
@@ -393,7 +398,7 @@ class TransportPredictorTransformer(TransportPredictor):
 
     Without the position embedding attention is permutation-invariant over the history,
     so the model could not tell the most recent profile from the least recent
-    (and the t0-seeded buffer holds identical rows, where values alone carry no ordering at all)
+    (and the buffer of a sample at the start of a shot holds identical rows, where values alone carry no ordering at all)
     The reported Output is the profile currently stored for time t
     """
 
@@ -412,7 +417,8 @@ class TransportPredictorTransformer(TransportPredictor):
 
     @chex.dataclass
     class State:
-        # (history_len, 2 * n_rho) raw physical profiles [ne | te], most recent last
+        # (history_len, 2 * n_rho) raw physical profiles [ne | te] up to the current step, most recent last:
+        # measured up to the first step of the sample, predicted after it
         profiles: Array = discrete_no_save_field(default=None)
 
     def __call__(self, state: "TransportPredictorTransformer.State", inputs: Inputs) -> tuple:
@@ -485,7 +491,7 @@ class TransportPredictorTransformer(TransportPredictor):
         # Peak-normalized [ne | te] rows plus their two peaks
         profile_embed = eqx.nn.Linear(2 * n_rho + 2, d_model, key=key_prof)
         # Small random init breaks slot symmetry when the buffer holds a
-        # constant history (the seeded state at t0)
+        # constant history (a sample at the start of a shot)
         pos_embed = 0.02 * jax.random.normal(key_pos, (history_len, d_model))
         attention = eqx.nn.MultiheadAttention(num_heads=num_heads, query_size=d_model, key=key_attn)
         head = eqx.nn.MLP(
@@ -854,7 +860,8 @@ class TransportPredictorTorax(TransportPredictor):
 class TransportPredictorEnv(ModuleTrainingEnv):
     """Training environment shared by every transport predictor architecture.
 
-    State seeding uses the measured signals at the segment start:
+    State seeding uses the measured signals at the segment start,
+    and for the transformer also the measured profiles of the steps before it (the history_vars of its dataloader config):
     the state_init_vars of the dataloader carry the t0 slice of the profiles, the stored energy,
     and every scalar input (the TORAX seed needs them),
     so create_state never has to slice the time axis itself.
@@ -878,10 +885,19 @@ class TransportPredictorEnv(ModuleTrainingEnv):
         te0 = jnp.asarray(observations["t_e_keV"].data)
 
         if isinstance(self.module, TransportPredictorTransformer):
-            # Fill the whole history buffer with the measured initial profile,
-            # as if the plasma had been sitting at that profile forever
-            row = jnp.concatenate([ne0, te0])
-            profiles = jnp.tile(row[jnp.newaxis, :], (self.module.history_len, 1))
+            # The last buffer row is the profile of the current step, the measured one at the sample start.
+            # The rows before it are the measured profiles of the steps before the sample, most recent last.
+            # The dataloader repeats the first step of a shot where the shot has no earlier step
+            ne_history = jnp.asarray(observations[NE_HISTORY_VAR].data)
+            te_history = jnp.asarray(observations[TE_HISTORY_VAR].data)
+            rows_measured = jnp.concatenate([ne_history, te_history], axis=-1)
+            num_rows_held = rows_measured.shape[0]
+            num_rows_before = self.module.history_len - 1
+            if num_rows_held < num_rows_before:
+                raise ValueError(f"The dataloader holds {num_rows_held} steps of profile history, the transformer needs {num_rows_before}.")
+            rows_before = rows_measured[num_rows_held - num_rows_before :]
+            row_now = jnp.concatenate([ne0, te0])
+            profiles = jnp.concatenate([rows_before, row_now[jnp.newaxis, :]], axis=0)
             return TransportPredictorTransformer.State(profiles=profiles)
 
         if isinstance(self.module, TransportPredictorSciML):

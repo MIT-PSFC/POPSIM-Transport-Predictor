@@ -33,7 +33,7 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
 
     internal adds what an internal store carries beyond the shared schema
     (raw Thomson channels, the equilibrium, fit statuses), which a build must leave out.
-    energy_mhd grows linearly in time by the fraction time_growth over the padded time axis,
+    energy_mhd, t_e, n_e, and the profile gradients grow linearly in time by the fraction time_growth over the padded time axis,
     time_growth 0 leaves every signal constant in time.
     """
     shots = np.array(list(SHOT_LENGTHS))
@@ -73,14 +73,15 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
     if internal:
         scalars["t_e_fit_status"] = 0.0
     profile_shape = (1 - RHO**2)[None, None, :] + 0.05
+    profile_growth = growth_in_time[:, :, None]
     profiles = {
-        "t_e": 3e3 * profile_shape,
+        "t_e": 3e3 * profile_shape * profile_growth,
         "t_e_error": 1e2 * profile_shape,
-        "t_e_gradient": -6e3 * RHO[None, None, :],
+        "t_e_gradient": -6e3 * RHO[None, None, :] * profile_growth,
         "t_e_gradient_error": 2e2 * profile_shape,
-        "n_e": 1.5e20 * profile_shape,
+        "n_e": 1.5e20 * profile_shape * profile_growth,
         "n_e_error": 5e18 * profile_shape,
-        "n_e_gradient": -3e20 * RHO[None, None, :],
+        "n_e_gradient": -3e20 * RHO[None, None, :] * profile_growth,
         "n_e_gradient_error": 1e19 * profile_shape,
     }
     data_vars = {name: (("shot", "time_idx"), padded(np.ones((n_shots, N_TIME_PADDED)) * value)) for name, value in scalars.items()}

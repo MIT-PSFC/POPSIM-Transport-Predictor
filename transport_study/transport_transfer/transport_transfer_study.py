@@ -97,7 +97,7 @@ MULTIOBJECTIVE_TARGET_VARS = ["energy_mhd_MJ", "power_ohm_MW"]
 TRANSPORT_BATCH_SIZE = 1024
 
 # Everything the env may need to seed a state at the segment start: the
-# measured profiles (transformer buffer / torax initial condition), the stored
+# measured profiles (last transformer buffer row / torax initial condition), the stored
 # energy (sciml power balance state), and every scalar input plus the device
 # index (the torax sim-state variant builds a full TORAX initial state, which
 # needs the t0 inputs, see TransportPredictorEnv.create_state)
@@ -443,7 +443,11 @@ class TransportStudy(Study):
         if case.model_type == "transformer":
             return ModelTrainSpec(
                 train_run_builder=trb,
-                dataloader_config=self._transport_dataloader_config(case, dataloader_config_base),
+                dataloader_config={
+                    **self._transport_dataloader_config(case, dataloader_config_base),
+                    # The profile buffer starts as the measured profiles of the steps before each sample
+                    "history_vars": TRANSPORT_PROFILE_TARGETS,
+                },
                 model_init_config={
                     "model_type": case.model_type,
                     "data_normalization": config.data_normalization,

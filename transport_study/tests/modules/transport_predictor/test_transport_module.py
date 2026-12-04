@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import xarray as xr
+from popsim.ml.dataloading import DEFAULT_HISTORY_DIM
 from popsim.ml.envs import ModuleEvalEnvInput
 from popsim.ml.partition import make_partition_by_members
 from popsim.simulate import StepperType
@@ -54,9 +55,11 @@ from transport_study.modules.transport_predictor.module import (
     MIN_PROFILE,
     MIN_W_MJ,
     N_TRANSPORT_NN_INPUTS,
+    NE_HISTORY_VAR,
     NE_SEED_FLOOR_20,
     PROFILE_LEAK_SLOPE,
     SOURCE_SHAPE_COEFFICIENT_NAMES,
+    TE_HISTORY_VAR,
     TE_SEED_FLOOR_KEV,
     TRANSPORT_NN_INPUT_NAMES,
     Inputs,
@@ -82,6 +85,8 @@ N_RHO = len(RHO)
 
 HISTORY_LEN = 4
 D_MODEL = 8
+# Steps of profile history in the observations, more than a buffer of HISTORY_LEN rows takes
+N_HISTORY_STEPS = 6
 
 # Measured t0 profiles with exact-zero edge points, as GP-fit rampdown
 # timeslices produce, so the TORAX seed floors are exercised
@@ -106,10 +111,15 @@ INPUT_SCALARS = {
 
 
 def make_observations(**overrides) -> xr.Dataset:
-    """t0 slice of the state_init_vars the dataloader hands create_state."""
+    """Build what the dataloader hands create_state: the t0 slice of the state_init_vars and the profile history
+
+    The history is the t0 profiles repeated, as for a sample at the start of a shot.
+    """
     data = {
         "n_e_1e20": (RADIAL_DIM, NE0.copy()),
         "t_e_keV": (RADIAL_DIM, TE0.copy()),
+        NE_HISTORY_VAR: ((DEFAULT_HISTORY_DIM, RADIAL_DIM), np.tile(NE0, (N_HISTORY_STEPS, 1))),
+        TE_HISTORY_VAR: ((DEFAULT_HISTORY_DIM, RADIAL_DIM), np.tile(TE0, (N_HISTORY_STEPS, 1))),
         "energy_mhd_MJ": 0.15,
         **INPUT_SCALARS,
         **overrides,
@@ -207,20 +217,26 @@ def torax_module() -> TransportPredictorTorax:
 
 def test_env_create_state_per_model_type(transformer_module, sciml_module, torax_module):
     """TransportPredictorEnv.create_state seeds the right state per module, under the stepper of the module:
-    transformer gets a (history_len, 2 n_rho) buffer tiled from the measured t0 profiles,
+    transformer gets a (history_len, 2 n_rho) buffer of the measured profiles of the last steps before the sample, then its t0 profiles,
     sciml gets PowerBalance.State with the measured energy_mhd_MJ,
     and torax gets a TORAX state seeded from the floored profiles with the edge faces pinned to the NN boundary conditions,
     T_i equal to T_e, and psi from the current-profile formula."""
-    obs = make_observations()
+    # A history that differs from step to step, so the rows the transformer keeps and their order are pinned
+    history_scales = np.linspace(0.5, 0.9, N_HISTORY_STEPS)[:, np.newaxis]
+    ne_history = history_scales * NE0
+    te_history = history_scales**2 * TE0
+    history_dims = (DEFAULT_HISTORY_DIM, RADIAL_DIM)
+    obs = make_observations(**{NE_HISTORY_VAR: (history_dims, ne_history), TE_HISTORY_VAR: (history_dims, te_history)})
 
-    # Transformer: whole buffer tiled from the raw measured t0 profiles
+    # Transformer: the raw measured profiles of the last history_len - 1 steps before the sample, then the t0 row
     env_tf = TransportPredictorEnv(module=transformer_module, domain_adaptation=None)
     state_tf = env_tf.create_state(obs, obs)
     assert env_tf.stepper == StepperType.SIMPLE_EULER
     assert isinstance(state_tf, TransportPredictorTransformer.State)
-    assert state_tf.profiles.shape == (HISTORY_LEN, 2 * N_RHO)
-    row = np.concatenate([NE0, TE0])
-    np.testing.assert_array_equal(np.asarray(state_tf.profiles), np.tile(row, (HISTORY_LEN, 1)))
+    rows_measured = np.concatenate([ne_history, te_history], axis=1)
+    row_now = np.concatenate([NE0, TE0])
+    profiles_expected = np.concatenate([rows_measured[-(HISTORY_LEN - 1) :], row_now[np.newaxis, :]])
+    np.testing.assert_array_equal(np.asarray(state_tf.profiles), profiles_expected)
 
     # Sciml: PowerBalance.State seeded with the measured stored energy
     env_sciml = TransportPredictorEnv(module=sciml_module, domain_adaptation=None)
@@ -351,7 +367,7 @@ def test_transformer_position_embedding_orders_history(transformer_module):
     """The transformer output must change when the profile history buffer is
     reversed (position embedding breaks permutation invariance), and
     pos_embed has shape (history_len, d_model) with a small nonzero init so
-    the t0-seeded constant buffer still yields slot-distinguishable tokens."""
+    the constant buffer of a sample at the start of a shot still yields slot-distinguishable tokens."""
     pos_embed = np.asarray(transformer_module.pos_embed)
     assert pos_embed.shape == (HISTORY_LEN, D_MODEL)
     assert np.any(pos_embed != 0.0)
@@ -392,7 +408,7 @@ def test_transformer_position_embedding_orders_history(transformer_module):
 
 
 def test_transformer_history_holds_profiles_only(transformer_module):
-    """The rolling State buffer contains only predicted ne/te profile rows,
+    """The rolling State buffer contains only ne/te profile rows,
     (history_len, 2 n_rho): past input features are never stored, only the
     current timestep's features form the attention query."""
     field_names = [f.name for f in dataclasses.fields(TransportPredictorTransformer.State)]

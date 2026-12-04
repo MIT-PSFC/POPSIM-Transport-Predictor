@@ -150,12 +150,23 @@ def test_reserved_room_keeper_shot_is_refused():
 
 
 @pytest.mark.parametrize("domain_adaptation", ["addition", "weighted"])
-def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_synthetic_power_balance_study, domain_adaptation):
+def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_synthetic_study, domain_adaptation):
     """A zero-shot target contributes no training part, a zero-shot part fails the segmenting (hs1_pb_primary, 2026-10-06)."""
     from transport_study.config import config
     from transport_study.modules.power_balance.trb import PowerBalanceTRB
+    from transport_study.power_balance_transfer.power_balance_study import (
+        PowerBalanceStudy,
+    )
 
-    study = make_synthetic_power_balance_study(synthetic_device_stores, "mlp", domain_adaptation, segment_length=20, segment_overlap=10)
+    study = make_synthetic_study(
+        PowerBalanceStudy,
+        synthetic_device_stores,
+        "mlp",
+        domain_adaptation,
+        segment_length=20,
+        segment_overlap=10,
+        data_normalization_methods=("physics",),
+    )
     case = next(case for case in study.cases if case.domain_adaptation == domain_adaptation)
     train_config = study.make_train_config(case)
     _, train_dl, _, _ = PowerBalanceTRB.get_dataloaders(train_config.dataloader_config)
@@ -222,6 +233,7 @@ def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
         input_vars = ["ip_MA", "b_geo", "geometric_axis_r", "minor_radius", "elongation", "n_e_line_average_1e20", "power_additional_MW"]
     else:
         from transport_study.transport_transfer.transport_transfer_study import (
+            TRANSPORT_PROFILE_TARGETS,
             TRANSPORT_STATE_VARS,
             TRANSPORT_TARGET_VARS,
         )
@@ -230,6 +242,7 @@ def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
             "target_vars": TRANSPORT_TARGET_VARS,
             "state_vars": TRANSPORT_STATE_VARS,
             "extra_vars": ["power_ohm_MW", "power_radiated_MW"],
+            "history_vars": TRANSPORT_PROFILE_TARGETS,
         }
         input_vars = list(TRANSPORT_INPUT_VARS)
     dataloader_config |= {"batch_size": 512, "segment_length_train": 100, "segment_overlap_train": 50}
