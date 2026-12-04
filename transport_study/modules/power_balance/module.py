@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, discrete_no_save_field
 from popsim.math_utils import smooth_clamp
+from popsim.ml.dataloading import HISTORY_VAR_SUFFIX
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
 
@@ -23,6 +24,8 @@ SUBMODULE_MODEL_TYPES = ("p_oh", "p_rad")
 MULTIOBJECTIVE_MODEL_TYPES = ("transformer",)
 # Model types fed their own predicted Wtot, their normalizer is built with_energy
 MODEL_TYPES_WITH_ENERGY_INPUT = ("mlp", "transformer")
+# Measured Wtot of the steps before a sample, attached by the dataloader of a transformer case (history_vars)
+WTOT_HISTORY_VAR = f"energy_mhd_MJ{HISTORY_VAR_SUFFIX}"
 
 MIN_TAUE = 0.001  # Minimum reasonable value for tau_e [s]
 MAX_TAUE = 0.8  # Maximum reasonable value for tau_e [s]
@@ -438,18 +441,18 @@ class PowerBalanceMLP(PowerBalance):
 class PowerBalanceTransformer(PowerBalance):
     """Purely data-driven dW/dt predictor with recurrent causal attention.
 
-    A rolling buffer of the last history_len predicted Wtot values
-    is carried in the module State as a DISCRETE field
+    A rolling buffer of the Wtot of the last history_len steps is carried in the module State as a DISCRETE field.
+    It starts as the measured Wtot of the steps before the sample, and every step shifts a predicted value into it.
     The simple-Euler stepper integrates only continuous state (energy_mhd_MJ)
     and passes discrete fields through as the next state directly
     (see popsim.simulate._single_step and popsim.modules.delay.DelayBuffer for the pattern),
-    so the buffer update is an exact discrete shift
+    so the buffer update is an exact discrete shift.
     no_save keeps the (history_len,) buffer out of the recorded simulation output.
 
     Each step: shift the current (floored) Wtot state into the buffer,
     embed the normalized 7 inputs to a query token,
     embed each buffered Wtot value plus a learned per-slot position embedding to key/value tokens,
-    attend (causal by construction, the buffer only ever contains current and past predictions),
+    attend (causal by construction, the buffer only ever contains current and past values),
     then a residual connection and an MLP head produce a bounded energy_mhd_MJ_dot.
     Scalar Wtot tokens are indistinguishable beyond their value,
     so without the position embedding attention would be
@@ -475,7 +478,8 @@ class PowerBalanceTransformer(PowerBalance):
     @chex.dataclass
     class State:
         energy_mhd_MJ: float
-        # (history_len,) past predicted energy_mhd_MJ values, most recent last
+        # (history_len,) energy_mhd_MJ of the steps before the current one, most recent last:
+        # measured before the sample, predicted within it
         history: Array = discrete_no_save_field(default=None)
 
     def __call__(self, state: "PowerBalanceTransformer.State", inputs: InputNormalizer.Inputs) -> tuple:
@@ -524,7 +528,7 @@ class PowerBalanceTransformer(PowerBalance):
         feature_embed = eqx.nn.Linear(N_FEATURES, d_model, key=key_embed)
         wtot_embed = eqx.nn.Linear(1, d_model, key=key_wtot)
         # Small random init breaks slot symmetry when the buffer holds a constant history
-        # (the seeded state at t0)
+        # (a sample at the start of a shot)
         pos_embed = 0.02 * jax.random.normal(key_pos, (history_len, d_model))
         attention = eqx.nn.MultiheadAttention(num_heads=num_heads, query_size=d_model, key=key_attn)
         head = eqx.nn.MLP(
@@ -561,10 +565,15 @@ class PowerBalanceEnv(ModuleTrainingEnv):
     def create_state(self, observations: dict[str, ArrayLike], inputs: dict[str, ArrayLike]):
         energy_mhd_MJ = observations["energy_mhd_MJ"].data
         if isinstance(self.module, PowerBalanceTransformer):
-            # Seed the Wtot history with the measured t0 value tiled,
-            # a constant history rather than a fake all-zero one
+            # Seed the Wtot history with the measured Wtot of the steps before the sample, most recent last.
+            # The dataloader repeats the first step of a shot where the shot has no earlier step
+            history_measured = jnp.asarray(observations[WTOT_HISTORY_VAR].data)
+            history_len = self.module.history_len
+            if history_measured.shape[-1] < history_len:
+                num_steps_held = history_measured.shape[-1]
+                raise ValueError(f"The dataloader holds {num_steps_held} steps of Wtot history, the transformer needs {history_len}.")
+            history = history_measured[..., -history_len:]
             energy_mhd_MJ = jnp.asarray(energy_mhd_MJ)
-            history = jnp.broadcast_to(energy_mhd_MJ[..., None], (*energy_mhd_MJ.shape, self.module.history_len))
             return PowerBalanceTransformer.State(energy_mhd_MJ=energy_mhd_MJ, history=history)
         return PowerBalance.State(energy_mhd_MJ=energy_mhd_MJ)
 

@@ -761,6 +761,11 @@ def normalizer_fit_dataset(train_dl: CaseTrainDataLoader, build_config: dict) ->
     return train_dl.normalizer_fit_ds
 
 
+# Time steps of measured past the dataloaders attach to every sample of a case with history_vars.
+# No sweep changes a dataloader, so it is at least the largest history_len of every sweep grid (test_sweep_configs)
+HISTORY_LENGTH = 50
+
+
 def get_time_dep_dataloaders(
     dataloader_config: dict,
     study_type: str,
@@ -811,6 +816,9 @@ def get_time_dep_dataloaders(
             # Pad the ragged final batch so the jitted eval step keeps one shape, consumers trim the duplicates
             drop_last=False,
             pad_last=True,
+            # A whole episode has no past, its history is its first step repeated
+            history_vars=dataloader_config.get("history_vars"),
+            history_length=HISTORY_LENGTH,
         )
         # The validation set doubles as the test set (see resolve_case_datasets)
         test_dl = val_dl
@@ -868,6 +876,10 @@ def time_dep_train_loader_kwargs(dataloader_config: dict, input_vars: list[str])
         # The ragged final batch is filled with segments drawn from the rest of the epoch,
         # so every epoch trains on every segment once
         "fill_last": True,
+        # The measured past of every segment, which seeds the history buffer of a transformer:
+        # a segment that starts mid-shot gets the steps of the shot before it
+        "history_vars": dataloader_config.get("history_vars"),
+        "history_length": HISTORY_LENGTH,
     }
 
 

@@ -365,6 +365,8 @@ class PowerBalanceStudy(Study):
                 dataloader_config={
                     "input_vars": POWER_BALANCE_INPUT_VARS,
                     "state_vars": ["energy_mhd_MJ"],
+                    # The Wtot buffer starts as the measured Wtot of the steps before each sample
+                    "history_vars": ["energy_mhd_MJ"],
                     **power_vars,
                     **dataloader_config_base,
                 },
