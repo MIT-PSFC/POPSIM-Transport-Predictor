@@ -28,11 +28,13 @@ ELONGATION = 1.6
 HEATING_POWERS_W = {"power_nbi": 0.0, "power_ic": 2e6, "power_lh": 0.0, "power_ec": 0.0}
 
 
-def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool = True) -> xr.Dataset:
+def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool = True, time_growth: float = 0.0) -> xr.Dataset:
     """Write the store to path and return it.
 
     internal adds what an internal store carries beyond the shared schema
     (raw Thomson channels, the equilibrium, fit statuses), which a build must leave out.
+    energy_mhd grows linearly in time by the fraction time_growth over the padded time axis,
+    time_growth 0 leaves every signal constant in time.
     """
     shots = np.array(list(SHOT_LENGTHS))
     n_shots = shots.size
@@ -50,10 +52,11 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
     sign = np.where(shots == SIGNED_SHOT, -1.0, 1.0)[:, None]
     # Amplitudes growing with the shot index, so the hazard sort is known
     growth = (1.0 + 0.2 * np.arange(n_shots))[:, None]
+    growth_in_time = 1.0 + time_growth * np.arange(N_TIME_PADDED)[None, :] / N_TIME_PADDED
     scalars = {
         "ip": sign * IP_A * growth,
         "b0": sign * B0_T,
-        "energy_mhd": ENERGY_MHD_J * growth,
+        "energy_mhd": ENERGY_MHD_J * growth * growth_in_time,
         "beta_tor_norm": 1.0,
         "n_e_line_average": 1e20,
         "minor_radius": MINOR_RADIUS_M,

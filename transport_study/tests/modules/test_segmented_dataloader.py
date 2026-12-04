@@ -37,6 +37,8 @@ RHO = np.linspace(0.0, 1.0, 5)
 DATALOADER_CONFIG = {
     "target_vars": ["n_e"],
     "state_vars": ["n_e"],
+    # The history of every sample is compared too, it reads positions in the timeline of each part
+    "history_vars": ["n_e"],
     "batch_size": 7,
     "segment_length_train": 100,
     "segment_overlap_train": 50,
@@ -148,38 +150,12 @@ def test_reserved_room_keeper_shot_is_refused():
 
 
 @pytest.mark.parametrize("domain_adaptation", ["addition", "weighted"])
-def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, tmp_path, monkeypatch, domain_adaptation):
+def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_synthetic_power_balance_study, domain_adaptation):
     """A zero-shot target contributes no training part, a zero-shot part fails the segmenting (hs1_pb_primary, 2026-10-06)."""
     from transport_study.config import config
     from transport_study.modules.power_balance.trb import PowerBalanceTRB
-    from transport_study.power_balance_transfer.power_balance_study import (
-        PowerBalanceStudy,
-    )
-    from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
-    # Two target test shots, popsim rejects a single-shot whole-episode test set
-    study = PowerBalanceStudy(
-        PowerBalanceStudy.Config(
-            study_name="test-zero-target-shots",
-            working_dir_base=tmp_path,
-            dataset_paths=synthetic_device_stores,
-            target_device="mast",
-            target_test_set_size=2,
-            training_datasets=("cmod",),
-            model_types=("mlp",),
-            data_normalization_methods=("physics",),
-            domain_adaptation_methods=(domain_adaptation,),
-            num_target_shots_options=(0,),
-        )
-    )
-    # The synthetic shots are shorter than the study's training segments
-    base_dataloader_config = study.base_dataloader_config
-    monkeypatch.setattr(
-        study,
-        "base_dataloader_config",
-        lambda case: {**base_dataloader_config(case), "segment_length_train": 20, "segment_overlap_train": 10},
-    )
-    write_hyperparam_tuned_configs(study)
+    study = make_synthetic_power_balance_study(synthetic_device_stores, "mlp", domain_adaptation, segment_length=20, segment_overlap=10)
     case = next(case for case in study.cases if case.domain_adaptation == domain_adaptation)
     train_config = study.make_train_config(case)
     _, train_dl, _, _ = PowerBalanceTRB.get_dataloaders(train_config.dataloader_config)
@@ -200,7 +176,7 @@ HS1_TOMLS = Path(__file__).parents[3] / "studies" / "hs1"
         ("power_balance/hs1_pb_primary.toml", "transfer_pretrain"),
         ("power_balance/hs1_pb_primary.toml", "exnihilo"),
         ("transport/hs1_transport_primary.toml", "none"),
-        ("transport/hs1_transport_primary.toml", "weighted_spanning_133"),
+        ("transport/hs1_transport_primary.toml", "weighted_spanning_115"),
     ],
 )
 def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
@@ -232,7 +208,7 @@ def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
         raw_parts, _ = get_train_test_datasets(exnihilo, None, configured_target_split(30, "ascending"), study_type=study_type)
         all_parts, _ = get_train_test_datasets(sources, "addition", configured_target_split(30, "ascending"), study_type=study_type)
     else:
-        n_target = 133 if case_name.endswith("133") else 10
+        n_target = 115 if case_name.endswith("115") else 10
         order = "spanning" if "spanning" in case_name else "ascending"
         raw_parts, _ = get_train_test_datasets(sources, "weighted", configured_target_split(n_target, order), study_type=study_type)
 
@@ -241,6 +217,7 @@ def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
             "target_vars": ["energy_mhd_MJ", "power_ohm_MW", "power_radiated_MW", "ds_source_idx"],
             "state_vars": ["energy_mhd_MJ"],
             "extra_vars": None,
+            "history_vars": ["energy_mhd_MJ"],
         }
         input_vars = ["ip_MA", "b_geo", "geometric_axis_r", "minor_radius", "elongation", "n_e_line_average_1e20", "power_additional_MW"]
     else:

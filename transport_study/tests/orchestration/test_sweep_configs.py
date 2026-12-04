@@ -9,7 +9,7 @@ import pytest
 from popsim.ml.train_config import load_dict
 
 from transport_study.config import load_config
-from transport_study.modules.trb_utils import OPTIMIZER_CONFIG_KEYS
+from transport_study.modules.trb_utils import HISTORY_LENGTH, OPTIMIZER_CONFIG_KEYS
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
@@ -105,3 +105,17 @@ def test_swept_optimizer_keys_reach_the_optimizer(study, path):
     optimizer_parameters = cfg["parameters"].get("optimizer_config", {}).get("parameters", {})
     unread_keys = set(optimizer_parameters) - SWEEPABLE_OPTIMIZER_KEYS
     assert not unread_keys, f"{path.name}: the optimizer never reads {sorted(unread_keys)}"
+
+
+def test_swept_history_len_within_dataloader_history():
+    """A history_len above the history the dataloaders attach raises when the env seeds its buffer"""
+    largest_history_lens = {}
+    for study, path in SWEEP_CONFIG_PATHS:
+        cfg = load_dict(str(path))
+        model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
+        if "history_len" in model_init_parameters:
+            swept_history_lens = model_init_parameters["history_len"]["values"]
+            largest_history_lens[f"{study.STUDY_TYPE}-{path.stem}"] = max(swept_history_lens)
+    assert largest_history_lens, "no sweep varies history_len"
+    sweeps_beyond_history = {sweep: largest for sweep, largest in largest_history_lens.items() if largest > HISTORY_LENGTH}
+    assert not sweeps_beyond_history, f"history_len above HISTORY_LENGTH = {HISTORY_LENGTH}: {sweeps_beyond_history}"
