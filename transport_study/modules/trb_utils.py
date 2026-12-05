@@ -869,7 +869,8 @@ def time_dep_train_loader_kwargs(dataloader_config: dict, input_vars: list[str])
         # Every shot is one contiguous 1 kHz segment (organize_data.check_uniform_timebase),
         # so NaN only marks the trailing padding and the profile slices beyond the store's forward-fill hold.
         # drop_segment discards the segments touching an interior NaN,
-        # while the partial segments at a shot's end are forward-filled with epsilon-padded times and kept
+        # while the partial segments at the end of a shot are forward-filled with epsilon-padded times and kept,
+        # except a segment holding the last step of the shot alone
         "nan_handling": "drop_segment",
         # Keep every batch the same shape so the jitted train step never
         # retraces on a ragged final batch (whose static xr metadata is not comparable across calls).
@@ -888,13 +889,13 @@ def segmented_train_dataloader(train_parts: list[xr.Dataset | None], loader_kwar
 
     Merged, every shot is NaN-padded to the longest shot of any part (a DIII-D shot is 20x a MAST one).
     Instead each part is segmented on its own, and the segments are merged and put back in popsim's order.
-    The only coupling between episodes in popsim's segmenting is the time axis length T:
-    windows start every segment_length - segment_overlap steps from an episode's first all-finite slice,
-    up to T - segment_length, and a window reaching past the episode's last all-finite slice is forward-filled and kept.
-    So a shot of trimmed length L gets window starts up to min(T - segment_length, L - 1), and T depends on the other parts.
+    popsim segments every episode alone:
+    windows start every segment_length - segment_overlap steps from the first all-finite slice of an episode to its last,
+    a window reaching past the last all-finite slice is forward-filled and kept, and a window holding that slice alone is dropped.
+    So a shot of trimmed length L gets the same windows in its part as in the merged dataset, whatever the time axis length.
     Merged, ds_source_idx (broadcast over the whole time axis) keeps every column up to the merged length less the smallest shift.
-    A room-keeper episode, finite over min(that T, the part's longest L + segment_length - 1) steps,
-    gives every shot of its part the same window starts, and its own segments are dropped.
+    A room-keeper episode, finite over min(that length, the longest L of the part + segment_length - 1) steps,
+    is segmented with every part, and its segments are dropped.
     The samples are then concatenated in popsim's window-major order (window, then episode in part order),
     so the shuffled batches are the merged ones too (see tests/modules/test_segmented_dataloader.py).
     The list is consumed: each part is released (set to None) once segmented,

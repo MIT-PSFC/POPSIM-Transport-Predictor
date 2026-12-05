@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import xarray as xr
-from popsim.ml.dataloading import make_dataloaders
+from popsim.ml.dataloading import HISTORY_VALID_VAR, make_dataloaders
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import load_config, reset_config
@@ -89,6 +89,9 @@ def assert_identical_to_merged(raw_parts: list[xr.Dataset], dataloader_config: d
     segmented_dl = segmented_train_dataloader([prepared_for_dataloader(part) for part in raw_parts], loader_kwargs)
 
     xr.testing.assert_identical(reference_dl.ds, segmented_dl.ds)
+    if loader_kwargs["history_vars"]:
+        # assert_identical compares values, not dtypes, and the merge of the parts must keep the mask a bool
+        assert segmented_dl.ds[HISTORY_VALID_VAR].dtype == bool
     assert ROOM_KEEPER_SHOT not in segmented_dl.ds[EPISODE_DIM].values
     batches_reference, batches_segmented = list(reference_dl), list(segmented_dl)
     assert len(batches_reference) == len(batches_segmented)

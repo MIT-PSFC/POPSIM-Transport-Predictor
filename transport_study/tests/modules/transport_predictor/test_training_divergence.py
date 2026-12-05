@@ -14,7 +14,8 @@ from transport_study.transport_transfer.transport_transfer_study import Transpor
 def test_diverged_segment_masked_not_skipped(synthetic_device_stores, tmp_path, monkeypatch):
     """One segment whose rollout goes non-finite is masked out of its step, and the rest of the batch still trains.
 
-    An infinite heating power partway through the segment stands in for a rollout that diverged there.
+    A large negative heating power partway through the segment makes the log of its feature NaN,
+    which stands in for a rollout that diverged there (popsim refuses a batch whose inputs are not finite).
     Its training loss has to stay non-finite, so popsim can find it and mask it.
     A finite stand-in loss leaves the gradient NaN through the rollout's own backward pass,
     popsim then skips the whole step, and an epoch of skipped steps aborts the run.
@@ -48,7 +49,7 @@ def test_diverged_segment_masked_not_skipped(synthetic_device_stores, tmp_path, 
     sample_dim = batch.training_metadata.sample_dim
     time_dim = batch.training_metadata.time_dep_metadata.time_dim
     ds_diverged = batch.ds.copy(deep=True)
-    ds_diverged["power_additional_MW"][{sample_dim: 0, time_dim: 10}] = np.inf
+    ds_diverged["power_additional_MW"][{sample_dim: 0, time_dim: 10}] = -1e6
     batch_diverged = XarrayPreppedDataset(ds_diverged, batch.training_metadata, n_padded=batch.n_padded)
 
     # The study's runs average their weights, so train_epoch needs a horizon, any one will do here
