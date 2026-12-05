@@ -443,14 +443,13 @@ def test_loss_on_prepared_sample_dataset():
     extras = {var: ts[var].values for var in PROFILE_TARGET_VARS if var not in ("n_e_1e20", "t_e_keV")}
 
     floors = {device: chi_sigma_floors(device) for device in config.dataset_paths}
-    val_loss_config = {"gradient_weight": 0.1, "chi_sigma_floors": floors}
+    val_loss_config = _val_config(chi_sigma_floors=floors)
     val_loss = ProfilePredictorTRB.get_val_loss_fn(val_loss_config)
     # The GP-fit gradient is not the finite difference of the GP-fit values,
     # so a perfect prediction scores a small gradient chi and only the value chi vanishes
     val_loss_values = ProfilePredictorTRB.get_val_loss_fn({**val_loss_config, "gradient_weight": 0.0})
-    train_loss = ProfilePredictorTRB.get_loss_fn(
-        {"huber_delta": 1.0, "huber_delta_grad": 3.0, "gradient_weight": 0.1, "train_chi_sigma_floors": floors}
-    )
+    train_loss_config = _train_config(train_chi_sigma_floors=floors)
+    train_loss = ProfilePredictorTRB.get_loss_fn(train_loss_config)
 
     pred_perfect, targ = _pred_and_targ(ne, te, ne, te, **extras)
     assert float(val_loss_values(pred_perfect, targ)) == pytest.approx(0.0, abs=1e-9)
