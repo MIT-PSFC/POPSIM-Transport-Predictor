@@ -11,6 +11,7 @@ import wandb
 from loguru import logger
 from popsim.ml import TrainConfig
 from popsim.ml.loggers import STOP_REQUESTED_SUMMARY_KEY
+from popsim.ml.train_config import restore_config_types
 from requests.exceptions import HTTPError, RequestException
 from wandb.errors import CommError
 
@@ -140,13 +141,16 @@ def _history_min(run) -> float:
 
 
 @retry_rate_limited
-def get_best_train_config(completed_runs: list) -> TrainConfig | None:
+def get_best_train_config(completed_runs: list, reference_train_config: TrainConfig) -> TrainConfig | None:
     """Train config of the best trial of completed_runs (get_completed_runs), None when no trial is eligible.
 
     Only trials trained to completion with a finite sweep metric are eligible.
     A crashed or hyperband-pruned trial never completed a full training run.
     Each trial ranks by the lowest val/loss.mean it logged,
     the value the bayes search fits and the checkpoint a production run is tested at.
+    wandb returns a run config as JSON, where every dict key is a string.
+    reference_train_config is the train config of the case, which launch_sweep derives the trial config from:
+    the trial values are returned with its types (popsim restore_config_types), a swept value always the one of the trial.
     """
     trained_runs = [run for run in completed_runs if is_trained_to_completion(run)]
     run_minima = {run.id: _history_min(run) for run in trained_runs}
@@ -155,7 +159,9 @@ def get_best_train_config(completed_runs: list) -> TrainConfig | None:
         return None
     best_run = min(ranked_runs, key=lambda run: run_minima[run.id])
     logger.info(f"Best run is {best_run.name} with minimum val loss {run_minima[best_run.id]}")
-    return TrainConfig.load(best_run.config)
+    reference_dump = reference_train_config.model_dump()
+    best_config_restored = restore_config_types(reference_dump, best_run.config)
+    return TrainConfig(**best_config_restored)
 
 
 @retry_rate_limited

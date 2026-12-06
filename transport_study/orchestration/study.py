@@ -1845,7 +1845,9 @@ class Study:
                 return False
         # Read again now that no agent runs, an agent that exited since the first read would be missing from it
         final_runs = get_completed_runs(self.wandb_project_name(case))
-        best_train_config = get_best_train_config(final_runs)
+        # The train config launch_sweep builds the trials from, which holds the types wandb drops
+        reference_train_config = self.make_train_config(case)
+        best_train_config = get_best_train_config(final_runs, reference_train_config)
         if best_train_config is None:
             raise RuntimeError(
                 f"Hyperparameter sweep for case {case} reports {len(completed_runs)} completed runs "
