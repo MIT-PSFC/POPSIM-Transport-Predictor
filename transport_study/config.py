@@ -145,6 +145,18 @@ class StudyConfig(BaseModel):
     ema_horizon_epochs: float = 5.0
     # Patience counts a validation as an improvement only when it beats the best by more than this fraction of it
     min_relative_improvement: float = 0.01
+    # Gradient guard of every run (popsim clip_by_running_norm).
+    # The limit is grad_clip_ratio times the median global norm of the last grad_clip_window_steps gradients.
+    # A gradient above the limit is rescaled onto it, once grad_clip_min_norms norms are recorded
+    grad_clip_ratio: float = Field(default=10.0, gt=1)
+    grad_clip_window_steps: int = Field(default=50, ge=1)
+    grad_clip_min_norms: int = Field(default=10, ge=1)
+    # Warmup of every run (trb_utils.make_exponential_adamw).
+    # The learning rate rises linearly from lr_warmup_start_frac x lr0 to lr0 over the first lr_warmup_steps optimizer steps.
+    # The decay starts after them, and 0 steps trains without a warmup.
+    # The start is above 0, so the first step of every run changes the model
+    lr_warmup_steps: int = Field(default=40, ge=0)
+    lr_warmup_start_frac: float = Field(default=0.1, gt=0, le=1)
     # Epochs and patience of the finetune stage, the transfer finetunes and exnihilo cases that train on the target shots alone.
     # An epoch of a target-only set is one or a few optimizer steps, so these run longer than every other case.
     # Their learning-rate decay stays that of a max_epochs run (Study._extend_finetune_budget),
@@ -263,6 +275,15 @@ class StudyConfig(BaseModel):
         """The finetune stage trains at least max_epochs, so a TOML raising max_epochs has to set finetune_max_epochs too."""
         if self.finetune_max_epochs < self.max_epochs:
             raise ValueError(f"finetune_max_epochs {self.finetune_max_epochs} is below max_epochs {self.max_epochs}")
+        return self
+
+    @model_validator(mode="after")
+    def _check_grad_clip_min_norms(self):
+        """The guard counts its recorded norms within one window, popsim refuses more only once a job builds its training run"""
+        if self.grad_clip_min_norms > self.grad_clip_window_steps:
+            raise ValueError(
+                f"grad_clip_min_norms {self.grad_clip_min_norms} is above grad_clip_window_steps {self.grad_clip_window_steps}"
+            )
         return self
 
     @model_validator(mode="after")

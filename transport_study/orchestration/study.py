@@ -1294,6 +1294,9 @@ class Study:
             patience=config.patience,
             min_relative_improvement=config.min_relative_improvement,
             ema_horizon_epochs=config.ema_horizon_epochs,
+            grad_clip_ratio=config.grad_clip_ratio,
+            grad_clip_window_steps=config.grad_clip_window_steps,
+            grad_clip_min_norms=config.grad_clip_min_norms,
             # Where the case's merged best checkpoint is restored from.
             # launch_train points each seed at its own dir, and the wandb agent each sweep trial.
             # A seed s run restores seed s of this dir, a sweep trial and restore_trainer the merged best
@@ -1387,6 +1390,10 @@ class Study:
         """Fallback optimizer hyperparameters for cases run without a tuned config."""
         return {
             "lr0": 5e-4,
+            # The locked study fields of the warmup, no sweep varies them (test_sweep_configs).
+            # wandb merges the swept keys into this dict, so every trial and with it every tuned config carries the values
+            "warmup_steps": config.lr_warmup_steps,
+            "warmup_start_frac": config.lr_warmup_start_frac,
             "transition_steps": 1661,
             "decay_rate": 0.1,
             "lrf_frac": 0.2,

@@ -48,7 +48,6 @@ PROFILE_SCALE_FLOOR = 1e-2
 CHI_SIGMA_FLOOR_PERCENTILE = 5.0
 # The profile training loss (huber_profile_loss, the huber of chi) is multiplied by this, so an untrained network scores about 1.
 # Measured untrained on the hs2 profile hyperparam cases: mlp 73, shape-init-pca 23, shape-init-kmeans 16, reservoir 272, torax-gyrobohm 7.6.
-# It keeps the gradients near popsim's 0.5 global-norm clip, the raw chi-huber ran 48-206 on a training mlp
 CHI_TRAINING_LOSS_SCALE = 0.01
 # Profile gradients count below this rho, in the training losses, the validation chi and the analysis chi alike.
 # Beyond it the GP fits extrapolate into the pedestal and scrape-off layer, where the measured gradients are unreliable
@@ -450,23 +449,39 @@ def path_names(path: tuple) -> set:
 ADAMW_DEFAULTS = {"one_minus_b1": 0.1, "one_minus_b2": 1e-3, "eps": 1e-8, "nesterov": False}
 
 # Every optimizer_config key make_exponential_adamw and make_grouped_exponential_adamw read
-OPTIMIZER_CONFIG_KEYS = ("lr0", "lrf_frac", "transition_steps", "decay_rate", "weight_decay", *ADAMW_DEFAULTS, "submodule_lr_factors")
+OPTIMIZER_CONFIG_KEYS = (
+    "lr0",
+    "lrf_frac",
+    "warmup_steps",
+    "warmup_start_frac",
+    "transition_steps",
+    "decay_rate",
+    "weight_decay",
+    *ADAMW_DEFAULTS,
+    "submodule_lr_factors",
+)
 
 
 def make_exponential_adamw(optimizer_config: dict, no_decay_names: tuple[str, ...] = ()) -> optax.GradientTransformation:
-    """AdamW on an exponentially decaying learning rate schedule.
+    """AdamW on an exponentially decaying learning rate schedule behind a linear warmup.
 
-    The rate falls from lr0 by decay_rate every transition_steps and holds at lr0 * lrf_frac.
+    The rate rises linearly over the first warmup_steps steps,
+    lr0 * warmup_start_frac at the first step and lr0 at step warmup_steps,
+    then falls from lr0 by decay_rate every transition_steps and holds at lr0 * lrf_frac.
+    The decay counts its steps from the end of the warmup, and warmup_steps 0 is the decay alone.
     lrf_frac <= 1 keeps the final rate at or below lr0
-    (optax treats end_value as a floor, an end_value above lr0 would run the whole schedule there).
+    (optax treats end_value as a floor, an end_value above lr0 would run the whole decay there).
     The moment decays are b1 = 1 - one_minus_b1 and b2 = 1 - one_minus_b2,
     eps is added to the root of the second moment and nesterov switches on the Nesterov first moment.
     Leaves whose pytree path holds one of no_decay_names skip the weight decay.
     """
     lr0 = optimizer_config["lr0"]
     lrf = lr0 * optimizer_config["lrf_frac"]
-    schedule = optax.exponential_decay(
-        init_value=lr0,
+    lr_warmup_start = lr0 * optimizer_config["warmup_start_frac"]
+    schedule = optax.warmup_exponential_decay_schedule(
+        init_value=lr_warmup_start,
+        peak_value=lr0,
+        warmup_steps=optimizer_config["warmup_steps"],
         transition_steps=optimizer_config["transition_steps"],
         decay_rate=optimizer_config["decay_rate"],
         end_value=lrf,

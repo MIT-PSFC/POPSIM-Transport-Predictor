@@ -383,7 +383,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
 
     @staticmethod
     def get_optimizer(optimizer_config: dict) -> optax.GradientTransformation:
-        # popsim's Trainer chains clip_by_global_norm(0.5) before it
+        # popsim's Trainer chains the gradient guard of the TrainConfig (clip_by_running_norm) before it
         return make_exponential_adamw(optimizer_config)
 
     @staticmethod

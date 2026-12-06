@@ -264,6 +264,8 @@ class FakeModule(eqx.Module):
 OPTIMIZER_CONFIG = {
     "lr0": 1e-3,
     "lrf_frac": 0.01,
+    "warmup_steps": 0,
+    "warmup_start_frac": 1.0,
     "transition_steps": 100,
     "decay_rate": 0.9,
     "weight_decay": 0.0,

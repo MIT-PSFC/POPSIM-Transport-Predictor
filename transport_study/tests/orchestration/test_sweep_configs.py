@@ -22,9 +22,11 @@ SWEEP_METRIC_NAME = "val/loss.mean"
 # A distribution spec must carry its bounds alongside the distribution name
 DISTRIBUTION_KEYS = {"distribution", "min", "max"}
 
-# The optimizer_config keys a trial's optimizer reads.
-# popsim turns transition_frac into transition_steps before the optimizer is built (launch.resolve_transition_frac)
-SWEEPABLE_OPTIMIZER_KEYS = {*OPTIMIZER_CONFIG_KEYS, "transition_frac"}
+# The optimizer_config keys a trial's optimizer reads and a sweep may vary.
+# popsim turns transition_frac into transition_steps before the optimizer is built (launch.resolve_transition_frac).
+# The warmup keys are the locked study fields lr_warmup_steps and lr_warmup_start_frac (Study.base_optimizer_config),
+# which a swept value would override
+SWEEPABLE_OPTIMIZER_KEYS = {*OPTIMIZER_CONFIG_KEYS, "transition_frac"} - {"warmup_steps", "warmup_start_frac"}
 
 SWEEP_CONFIG_PATHS = [(study, path) for study in STUDIES for path in sorted(Path(study.SWEEP_CONFIG_DIR).glob("*.yaml"))]
 
@@ -104,7 +106,7 @@ def test_swept_optimizer_keys_reach_the_optimizer(study, path):
     cfg = load_dict(str(path))
     optimizer_parameters = cfg["parameters"].get("optimizer_config", {}).get("parameters", {})
     unread_keys = set(optimizer_parameters) - SWEEPABLE_OPTIMIZER_KEYS
-    assert not unread_keys, f"{path.name}: the optimizer never reads {sorted(unread_keys)}"
+    assert not unread_keys, f"{path.name}: the optimizer never reads, or the study locks, {sorted(unread_keys)}"
 
 
 def test_swept_history_len_within_dataloader_history():

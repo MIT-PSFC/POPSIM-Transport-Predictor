@@ -285,7 +285,7 @@ class TransportPredictorTRB(TrainRunBuilder):
 
     @staticmethod
     def get_optimizer(optimizer_config: dict) -> optax.GradientTransformation:
-        # The power balance study's grouped schedule, after popsim's clip_by_global_norm(0.5):
+        # The grouped schedule of the power balance study, after the gradient guard popsim chains before it (clip_by_running_norm):
         # submodule_lr_factors runs the sciml power_balance subtree at a reduced learning rate,
         # and its scaling-law coefficients skip the weight decay,
         # both no-ops for model types without a matching pytree path.
