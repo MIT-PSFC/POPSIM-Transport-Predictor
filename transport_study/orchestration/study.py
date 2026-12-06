@@ -31,6 +31,7 @@ from popsim.ml.launch import (
     launch_train,
 )
 from popsim.ml.train_config import load_dict
+from popsim.utils import steps_advance_time
 from pydantic import Field, field_serializer, field_validator, model_validator
 
 from transport_study import PACKAGE_ROOT, TIME_DIM
@@ -197,12 +198,6 @@ WATCHDOG_PENDING_S = 30 * 60
 # The stuck-job watchdog scales both of its thresholds by this for jobs on the CPU partitions.
 CPU_WATCHDOG_SCALE = 4
 
-# The time-dep rollout batches pad every shot to a common length by repeating its
-# final timeslice with a clamped time value (not NaN). A real timeslice advances the
-# shot clock by the 1 kHz sample period, a padded repeat by at most float jitter
-# (~1e-13 s observed), so anything below this threshold is padding
-PAD_TIME_STEP_S = 1e-6
-
 
 def orchestrator_job_name(study_name: str) -> str:
     """The SLURM job name of a study's orchestrator wrapper (studies/*/*.sh), reset_study refuses while it is queued or running."""
@@ -210,13 +205,29 @@ def orchestrator_job_name(study_name: str) -> str:
 
 
 def real_timeslice_mask(time_2d: xr.DataArray, time_dim: str = TIME_DIM) -> xr.DataArray:
-    """True where a timeslice advances its shot's clock, False on the padded tail.
+    """True where a timeslice is a step of its shot, False on the padded tail.
 
-    The first timeslice of each shot is always real. Timeslices whose own time
-    is NaN are masked out.
+    The time-dep rollout batches pad every shot to a common length by repeating its final timeslice,
+    each padded time one time_epsilon after the time before it, and popsim holds the model state over those steps.
+    A timeslice is real when the step that reaches it advances time by the rule of popsim (steps_advance_time),
+    so the mask drops exactly the timeslices the model did not step to.
+    The first timeslice of each shot and a timeslice after a NaN time are real, a timeslice whose time is NaN is not.
+    popsim reads its padding only in the dtype it was made in, padded times cast to a wider float read as real steps.
+    Every result keeps the time of its loader as it is (float64 under the x64 default of popsim),
+    through the seed result to the merged result.
     """
-    prev = time_2d.shift({time_dim: 1})
-    return time_2d.notnull() & (prev.isnull() | ((time_2d - prev) > PAD_TIME_STEP_S))
+    step_advances = xr.apply_ufunc(
+        steps_advance_time,
+        time_2d,
+        input_core_dims=[[time_dim]],
+        output_core_dims=[[time_dim]],
+        vectorize=True,
+        output_dtypes=[bool],
+    )
+    reached_by_advance = step_advances.shift({time_dim: 1}, fill_value=False)
+    time_before = time_2d.shift({time_dim: 1})
+    mask_real = time_2d.notnull() & (time_before.isnull() | reached_by_advance)
+    return mask_real.transpose(*time_2d.dims)
 
 
 def recorded_batches_per_epoch(working_dir: Path) -> dict[str, dict]:
@@ -269,7 +280,8 @@ def model_size_updates(model_size: str, sweep_model_init_parameters: dict, model
 def _cpu_only_jax_environment():
     """JAX_PLATFORMS=cpu for the processes spawned inside, which copy this process's environment.
 
-    The result readers only need xarray, and a GPU client per reader would preallocate the device over again.
+    The result readers need JAX for a few array operations alone (real_timeslice_mask),
+    and a GPU client per reader would preallocate the device over again.
     """
     previous = os.environ.get("JAX_PLATFORMS")
     os.environ["JAX_PLATFORMS"] = "cpu"

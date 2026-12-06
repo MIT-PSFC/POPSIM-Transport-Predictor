@@ -1,7 +1,8 @@
 """The padded rollout tail stays out of the analysis metrics.
 
-The time-dep rollout batches pad every shot to a common length by repeating its final timeslice with a clamped time (not NaN).
-Unmasked, those repeats would weight the per-timeslice stats and the stage-resolved time averages toward each shot's final error.
+The time-dep rollout batches pad every shot to a common length by repeating its final timeslice,
+each padded time one time_epsilon after the time before it (popsim pad_time_with_epsilon), never NaN.
+Unmasked, those repeats would weight the per-timeslice stats and the stage-resolved time averages toward the final error of each shot.
 """
 
 import numpy as np
@@ -11,7 +12,6 @@ import xarray as xr
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import StudyConfig, load_config
 from transport_study.modules.trb_utils import integrate_error_over_time
-from transport_study.orchestration.seed_results import aggregate_seed_results
 from transport_study.orchestration.study import real_timeslice_mask, write_netcdf_atomic
 from transport_study.power_balance_transfer.study_metrics import (
     compute_case_timeslice_metrics,
@@ -19,44 +19,31 @@ from transport_study.power_balance_transfer.study_metrics import (
     shot_time_averaged,
 )
 from transport_study.tests.datasets.synthetic_store import DT, SHOT_LENGTHS, T_START
-from transport_study.tests.stubs import StubCase, with_seed_attrs
-
-N_PAD_REPEATS = 20
-
-
-def padded_result(errors_real: np.ndarray, time_real: np.ndarray, shot: int) -> xr.Dataset:
-    """One-shot, one-seed result file whose final timeslice repeats N_PAD_REPEATS times at a clamped time,
-    as the rollout batches pad."""
-    errors = np.concatenate([errors_real, np.full(N_PAD_REPEATS, errors_real[-1])])
-    time = np.concatenate([time_real, np.full(N_PAD_REPEATS, time_real[-1])])
-    dims = (EPISODE_DIM, TIME_DIM)
-    step_ds = xr.Dataset(
-        {
-            "error_abs_ts": (dims, errors[None, :]),
-            "error_rel_ts": (dims, 0.1 * errors[None, :]),
-            "error_diverged_ts": (dims, np.zeros((1, errors.size))),
-            "error_abs_shot": ((EPISODE_DIM,), [1.0]),
-            "error_rel_shot": ((EPISODE_DIM,), [0.1]),
-            TIME_COORD: (dims, time[None, :]),
-        },
-        coords={EPISODE_DIM: [shot]},
-    ).assign_coords(ds_source=(EPISODE_DIM, ["mast"]))
-    seed_ds = with_seed_attrs(step_ds, val_loss=0.1)
-    return aggregate_seed_results({0: seed_ds})
+from transport_study.tests.orchestration.padded_results import (
+    padded_result,
+    popsim_padded_time,
+)
+from transport_study.tests.stubs import StubCase
 
 
 def test_real_timeslice_mask_drops_padded_tails():
-    time_ms = np.array(
+    """The mask keeps exactly the timeslices popsim steps the model to"""
+    time_real = T_START + DT * np.arange(3)
+    time_2d = xr.DataArray(
         [
-            [0.0, 1.0, 2.0, 3.0, 4.0],
-            # Clamped repeats of the final time
-            [0.0, 1.0, 2.0, 2.0, 2.0],
-            # A tail advancing only by float jitter, below PAD_TIME_STEP_S
-            [0.0, 1.0, 2.0, 2.0 + 1e-10, 2.0 + 2e-10],
-            [0.0, 1.0, np.nan, np.nan, np.nan],
-        ]
+            T_START + DT * np.arange(5),
+            # The tail of the popsim loaders, early in a shot and 10 s into one, where time_epsilon is 8 times larger
+            popsim_padded_time(time_real, n_pad_repeats=2),
+            popsim_padded_time(10.0 + time_real, n_pad_repeats=2),
+            # Repeats of the final time itself
+            [*time_real, time_real[-1], time_real[-1]],
+            # Steps far below the sample period that still advance time, the model steps on them
+            T_START + 1e-9 * np.arange(5),
+            # A time-independent result pads with NaN
+            [*time_real[:2], np.nan, np.nan, np.nan],
+        ],
+        dims=(EPISODE_DIM, TIME_DIM),
     )
-    time_2d = xr.DataArray(1e-3 * time_ms, dims=(EPISODE_DIM, TIME_DIM))
 
     mask_real = real_timeslice_mask(time_2d)
 
@@ -64,13 +51,15 @@ def test_real_timeslice_mask_drops_padded_tails():
         [True, True, True, True, True],
         [True, True, True, False, False],
         [True, True, True, False, False],
+        [True, True, True, False, False],
+        [True, True, True, True, True],
         [True, True, False, False, False],
     ]
     np.testing.assert_array_equal(mask_real.values, expected)
 
 
 def test_shot_time_integral_unchanged_by_padding():
-    """The repeats have zero dt, so the per-shot integrals need no masking."""
+    """The repeats advance time by one epsilon each, so the per-shot integrals need no masking"""
     errors_real = np.array([1.0, 2.0, 3.0])
     time_real = np.array([0.0, 1e-3, 2e-3])
     ds_padded = padded_result(errors_real, time_real, shot=101)

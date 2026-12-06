@@ -19,6 +19,7 @@ import xarray as xr
 from popsim.ml.dataloading import DEFAULT_HISTORY_DIM
 from popsim.ml.envs import ModuleEvalEnvInput
 from popsim.ml.partition import make_partition_by_members
+from popsim.ml.utils import pad_time_with_epsilon
 from popsim.simulate import StepperType
 from popsim.xarray_utils import run_function_with_dim_removed
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
@@ -916,7 +917,8 @@ def test_torax_env_rollout_gradients_finite(torax_module):
     """Reverse mode through a vmapped rollout of the env gives finite, nonzero gradients for the transport network.
 
     The training path: the DISCRETE scan of popsim over the checkpointed steps, batched over samples.
-    The second sample ends in a forward-filled tail with epsilon-spaced times, which the module still steps through.
+    The second sample ends in a forward-filled tail, each time one time_epsilon after the time before it as the loaders pad.
+    popsim holds the state over the tail, so every output there repeats the output at the last real time.
     """
     n_samples, n_steps = 2, 12
     sample_dim = "sample"
@@ -935,20 +937,30 @@ def test_torax_env_rollout_gradients_finite(torax_module):
     )
     times = np.tile(np.arange(n_steps) * UNIFORM_TIMEBASE_DT, (n_samples, 1))
     n_real = n_steps // 2
-    times[1, n_real:] = times[1, n_real - 1] + 1e-9 * np.arange(1, n_steps - n_real + 1)
+    times[1, n_real:] = times[1, n_real - 1]
+    times_repeated = jnp.asarray(times)
+    times_padded = jax.vmap(pad_time_with_epsilon)(times_repeated)
 
     def rollout_sum(env, initial, inputs_over_time, times):
         def one_sample(initial_sample, inputs_sample, time_sample):
             env_input = ModuleEvalEnvInput(initial_state=initial_sample, inputs=inputs_sample, time=time_sample)
             output = env(env_input).ys["output"]
-            return jnp.sum(output.te) + jnp.sum(output.energy_mhd_MJ_pred)
+            sample_sum = jnp.sum(output.te) + jnp.sum(output.energy_mhd_MJ_pred)
+            return sample_sum, output.te
 
-        per_sample = run_function_with_dim_removed(one_sample, (initial, inputs_over_time, times), sample_dim, in_axes=(0, 0, 0))
-        return jnp.sum(per_sample)
+        per_sample, te_rollouts = run_function_with_dim_removed(
+            one_sample, (initial, inputs_over_time, times), sample_dim, in_axes=(0, 0, 0)
+        )
+        return jnp.sum(per_sample), te_rollouts
 
-    grad_fn = eqx.filter_jit(eqx.filter_value_and_grad(rollout_sum))
-    value, grads = grad_fn(env, initial, inputs_over_time, jnp.asarray(times))
+    grad_fn = eqx.filter_jit(eqx.filter_value_and_grad(rollout_sum, has_aux=True))
+    (value, te_rollouts), grads = grad_fn(env, initial, inputs_over_time, times_padded)
     assert np.isfinite(float(value))
+    te_rollouts = np.asarray(te_rollouts)
+    # The sample without padding keeps evolving over the same steps
+    assert not np.allclose(te_rollouts[0, -1], te_rollouts[0, n_real - 1])
+    te_last_real_tiled = np.broadcast_to(te_rollouts[1, n_real - 1], (n_steps - n_real, N_RHO))
+    np.testing.assert_array_equal(te_rollouts[1, n_real:], te_last_real_tiled)
     leaves = jax.tree_util.tree_leaves(eqx.filter(grads.module.nn_transport, eqx.is_inexact_array))
     assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves)
     assert any(bool(jnp.any(leaf != 0.0)) for leaf in leaves)

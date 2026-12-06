@@ -10,7 +10,7 @@ from transport_study.orchestration import slurm_utils
 from transport_study.orchestration import study as study_module
 from transport_study.orchestration.slurm_utils import RELAUNCH_GRACE_S, JobEnd
 from transport_study.orchestration.study import write_netcdf_atomic
-from transport_study.tests.orchestration.test_padded_tail_masking import padded_result
+from transport_study.tests.orchestration.padded_results import padded_result
 from transport_study.tests.stubs import StubCase
 
 
