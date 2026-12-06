@@ -62,8 +62,9 @@ Device sources
         - popsim segments each part alone and the segments are merged back into popsim's order,
           so no shot is NaN-padded to another device's length (a DIII-D shot is 20x a MAST one).
           The data is loaded eagerly, so the padding was resident memory (57.5 GB peak in the hs1 debug smoke before the change).
-          A room-keeper episode per part reproduces the merged run's tail windows exactly
-          (tests/modules/test_segmented_dataloader.py asserts identical samples, order and shuffled batches)
+          popsim starts a window at every stride up to the last step of each shot, so the windows of a shot do not depend on the other shots
+          and the result equals the merged run (tests/modules/test_segmented_dataloader.py asserts identical samples, order and shuffled batches).
+          The one difference: a part that gives no sample raises, where the merged run would silently train without its shots
     -> POPSIM module training (submodules/popsim-public/)
         - Input normalization happens INSIDE the modules (see below)
     -> study.py orchestration (cases, W&B sweeps, SLURM)

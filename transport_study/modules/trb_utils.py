@@ -25,7 +25,6 @@ from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import config
 from transport_study.orchestration.organize_data import (
     TrainingData,
-    concat_with_nan_padding,
     get_ds,
     get_train_test_datasets,
     get_train_val_datasets,
@@ -68,9 +67,6 @@ CHI_ERROR_VARS = {
     "n_e_1e20": ("n_e_1e20_error", "n_e_1e20_gradient_error"),
     "t_e_keV": ("t_e_keV_error", "t_e_keV_gradient_error"),
 }
-
-# Shot number of the room-keeper episode segmented_train_dataloader adds to each training part, below every real shot
-ROOM_KEEPER_SHOT = -1
 
 # Signals of the equilibrium reconstruction, which the stores hold between reconstructions,
 # so their losses count only the timeslices a reconstruction landed on (fresh_equilibrium).
@@ -885,68 +881,45 @@ def time_dep_train_loader_kwargs(dataloader_config: dict, input_vars: list[str])
 
 
 def segmented_train_dataloader(train_parts: list[xr.Dataset | None], loader_kwargs: dict) -> DataLoader:
-    """The training dataloader popsim builds on the parts merged into one dataset, without ever merging them.
+    """Build the training dataloader popsim builds on the parts merged into one dataset, without ever merging them.
 
     Merged, every shot is NaN-padded to the longest shot of any part (a DIII-D shot is 20x a MAST one).
-    Instead each part is segmented on its own, and the segments are merged and put back in popsim's order.
+    Instead each part is segmented alone, and the segments are merged and put back in popsim's order.
     popsim segments every episode alone:
     windows start every segment_length - segment_overlap steps from the first all-finite slice of an episode to its last,
     a window reaching past the last all-finite slice is forward-filled and kept, and a window holding that slice alone is dropped.
-    So a shot of trimmed length L gets the same windows in its part as in the merged dataset, whatever the time axis length.
-    Merged, ds_source_idx (broadcast over the whole time axis) keeps every column up to the merged length less the smallest shift.
-    A room-keeper episode, finite over min(that length, the longest L of the part + segment_length - 1) steps,
-    is segmented with every part, and its segments are dropped.
+    So a shot gets the same windows in its part as in the merged dataset, whatever the length of the time axis.
+    A part that gives no sample raises, where the merged dataset would silently hold none of its shots.
     The samples are then concatenated in popsim's window-major order (window, then episode in part order),
     so the shuffled batches are the merged ones too (see tests/modules/test_segmented_dataloader.py).
     The list is consumed: each part is released (set to None) once segmented,
     so the raw parts and the segments never all sit in memory at once.
     """
-    segment_length = loader_kwargs["segment_length"]
-    training_vars = sorted(
-        {
-            *loader_kwargs["input_vars"],
-            *loader_kwargs["target_vars"],
-            *loader_kwargs["state_init_vars"],
-            *(loader_kwargs["extra_vars"] or []),
-        }
-    )
-    if "ds_source_idx" not in training_vars:
-        raise ValueError("segmented_train_dataloader relies on the time-broadcast ds_source_idx being a training variable")
-    shot_lengths = [_trimmed_shot_lengths(part, training_vars) for part in train_parts]
-    merged_length = max(part.sizes[TIME_DIM] for part in train_parts)
-    smallest_shift = min(int(shifts.min()) for shifts, _ in shot_lengths if shifts.size)
-    merged_time_length = merged_length - smallest_shift
-
     part_samples = []
-    for part_idx, (_, lengths) in enumerate(shot_lengths):
-        part = train_parts[part_idx]
+    for part_idx, part in enumerate(train_parts):
         train_parts[part_idx] = None
-        if ROOM_KEEPER_SHOT in part[EPISODE_DIM].values:
-            raise ValueError(f"Shot {ROOM_KEEPER_SHOT} is reserved for the room-keeper episode")
-        if not lengths.size:
-            continue
-        keeper_length = min(merged_time_length, int(lengths.max()) + segment_length - 1)
-        part_kept = concat_with_nan_padding([part[training_vars], _room_keeper(part, training_vars, keeper_length)], concat_dim=EPISODE_DIM)
+        part_shots = part[EPISODE_DIM].values.tolist()
+        no_samples_message = f"No training samples from training part {part_idx} of {len(part_shots)} shots, the first {part_shots[:10]}"
+        try:
+            (part_dl,) = make_dataloaders(datasets=(part,), **loader_kwargs)
+        except ValueError as error:
+            raise ValueError(no_samples_message) from error
+        if part_dl.ds.sizes["sample"] == 0:
+            raise ValueError(no_samples_message)
         del part
-        (part_dl,) = make_dataloaders(datasets=(part_kept.drop_vars(TIME_DIM),), **loader_kwargs)
-        del part_kept
         part_samples.append(part_dl.ds)
         training_metadata = part_dl.metadata
 
-    # Each part's samples are window-major already, its shots in part order with the room-keeper last in every window,
-    # so popsim's merged order is one slice per (window, part), each cut short of the room-keeper
+    # The samples of each part are window-major already, its shots in part order,
+    # so popsim's merged order is one slice per (window, part)
     windows = np.unique(np.concatenate([samples["input_batch"].values for samples in part_samples]))
     blocks = []
     for window in windows:
         for samples in part_samples:
             window_idxs = samples["input_batch"].values
             start, stop = np.searchsorted(window_idxs, window, side="left"), np.searchsorted(window_idxs, window, side="right")
-            if stop > start and samples[EPISODE_DIM].values[stop - 1] == ROOM_KEEPER_SHOT:
-                stop -= 1
             if stop > start:
                 blocks.append(samples.isel(sample=slice(start, stop)))
-    if not blocks:
-        raise ValueError("All samples were dropped due to NaN values. Cannot create DataLoader.")
     merged_samples = xr.concat(blocks, dim="sample", coords="different", compat="equals")
     del blocks, part_samples
     return DataLoader(
@@ -955,34 +928,3 @@ def segmented_train_dataloader(train_parts: list[xr.Dataset | None], loader_kwar
         shuffle=loader_kwargs["shuffle"],
         fill_last=loader_kwargs["fill_last"],
     )
-
-
-def _trimmed_shot_lengths(part: xr.Dataset, training_vars: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    """Per shot with an all-finite slice: popsim's leading shift, and the trimmed length from it to the last all-finite slice."""
-    mask_all_finite = np.ones((part.sizes[EPISODE_DIM], part.sizes[TIME_DIM]), dtype=bool)
-    for name in training_vars:
-        da = part[name]
-        if TIME_DIM not in da.dims:
-            da = da.broadcast_like(part[TIME_COORD])
-        finite = np.isfinite(da.transpose(EPISODE_DIM, TIME_DIM, ...).values)
-        mask_all_finite &= finite.reshape(finite.shape[0], finite.shape[1], -1).all(axis=-1)
-    mask_valid_shot = mask_all_finite.any(axis=1)
-    mask_all_finite = mask_all_finite[mask_valid_shot]
-    first = np.argmax(mask_all_finite, axis=1)
-    last = mask_all_finite.shape[1] - 1 - np.argmax(mask_all_finite[:, ::-1], axis=1)
-    return first, last + 1 - first
-
-
-def _room_keeper(part: xr.Dataset, training_vars: list[str], length: int) -> xr.Dataset:
-    """One episode of zeros in every training variable over length steps, on the part's other dims and shot-free coords."""
-    data_vars = {}
-    for name in training_vars:
-        other_dims = [dim for dim in part[name].dims if dim not in (EPISODE_DIM, TIME_DIM)]
-        shape = (1, length, *(part.sizes[dim] for dim in other_dims))
-        data_vars[name] = ((EPISODE_DIM, TIME_DIM, *other_dims), np.zeros(shape, dtype=part[name].dtype))
-    time = np.nanmin(part[TIME_COORD].values) + UNIFORM_TIMEBASE_DT * np.arange(length)
-    coords = {EPISODE_DIM: [ROOM_KEEPER_SHOT], TIME_COORD: ((EPISODE_DIM, TIME_DIM), time[np.newaxis, :])}
-    for coord_name, coord in part.coords.items():
-        if coord_name not in coords and EPISODE_DIM not in coord.dims and TIME_DIM not in coord.dims:
-            coords[coord_name] = coord
-    return xr.Dataset(data_vars, coords=coords)

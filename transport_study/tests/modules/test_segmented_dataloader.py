@@ -19,7 +19,6 @@ from popsim.ml.dataloading import HISTORY_VALID_VAR, make_dataloaders
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import load_config, reset_config
 from transport_study.modules.trb_utils import (
-    ROOM_KEEPER_SHOT,
     prepared_for_dataloader,
     segmented_train_dataloader,
     time_dep_train_loader_kwargs,
@@ -92,7 +91,6 @@ def assert_identical_to_merged(raw_parts: list[xr.Dataset], dataloader_config: d
     if loader_kwargs["history_vars"]:
         # assert_identical compares values, not dtypes, and the merge of the parts must keep the mask a bool
         assert segmented_dl.ds[HISTORY_VALID_VAR].dtype == bool
-    assert ROOM_KEEPER_SHOT not in segmented_dl.ds[EPISODE_DIM].values
     batches_reference, batches_segmented = list(reference_dl), list(segmented_dl)
     assert len(batches_reference) == len(batches_segmented)
     for batch_reference, batch_segmented in zip(batches_reference, batches_segmented, strict=True):
@@ -145,11 +143,20 @@ def test_segments_match_merged_dataloader(case):
     assert reference_dl.ds.sizes["sample"] > 0
 
 
-def test_reserved_room_keeper_shot_is_refused():
+@pytest.mark.parametrize("case", ["every_window_touches_gap", "no_finite_slice", "single_step_shots"])
+def test_part_without_training_sample_raises(case):
+    """A part that gives no sample beside a part that does: merged, popsim would train on the other part alone."""
     rng = np.random.default_rng(1)
-    part = make_part(0, [300, 250], rng, shot0=ROOM_KEEPER_SHOT)
-    with pytest.raises(ValueError, match="reserved"):
-        segmented_train_dataloader([prepared_for_dataloader(part)], time_dep_train_loader_kwargs(DATALOADER_CONFIG, INPUT_VARS))
+    part_with_samples = make_part(0, [300, 250], rng, shot0=100)
+    part_without_samples = {
+        "every_window_touches_gap": make_part(1, [110], rng, shot0=200, gaps={0: (55, 105)}),
+        "no_finite_slice": make_part(1, [200], rng, shot0=200, lead={0: 200}),
+        "single_step_shots": make_part(1, [1, 1], rng, shot0=200),
+    }[case]
+    parts = [prepared_for_dataloader(part_with_samples), prepared_for_dataloader(part_without_samples)]
+    loader_kwargs = time_dep_train_loader_kwargs(DATALOADER_CONFIG, INPUT_VARS)
+    with pytest.raises(ValueError, match="No training samples from training part 1 "):
+        segmented_train_dataloader(parts, loader_kwargs)
 
 
 @pytest.mark.parametrize("domain_adaptation", ["addition", "weighted"])
