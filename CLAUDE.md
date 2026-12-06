@@ -65,6 +65,9 @@ Device sources
           popsim starts a window at every stride up to the last step of each shot, so the windows of a shot do not depend on the other shots
           and the result equals the merged run (tests/modules/test_segmented_dataloader.py asserts identical samples, order and shuffled batches).
           The one difference: a part that gives no sample raises, where the merged run would silently train without its shots
+        - A training segment that reaches past the end of its shot is forward-filled and kept while at most `MAX_PADDING_FRACTION_TRAIN` (0.5) of its steps are padding
+          (the `max_padding_fraction_train` key of the dataloader config, beside the segment length and overlap, so it is in the hash of `batches_per_epoch`).
+          Padding costs compute alone: the steppers hold the state over it and the time integral of the loss gives it no weight
     -> POPSIM module training (submodules/popsim-public/)
         - Input normalization happens INSIDE the modules (see below)
     -> study.py orchestration (cases, W&B sweeps, SLURM)

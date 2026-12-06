@@ -19,6 +19,7 @@ from transport_study.modules.power_balance.module import (
     MULTIOBJECTIVE_MODEL_TYPES,
     SUBMODULE_MODEL_TYPES,
 )
+from transport_study.modules.trb_utils import MAX_PADDING_FRACTION_TRAIN
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
@@ -294,6 +295,7 @@ class PowerBalanceStudy(Study):
             # Fixed loader settings, no sweep changes them (test_sweep_configs)
             "segment_length_train": 100,
             "segment_overlap_train": 50,
+            "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
             # Memory scales linearly with batch and segment_length_train, see POWER_BALANCE_BATCH_SIZE
             "batch_size": POWER_BALANCE_BATCH_SIZE,
             # Validation scores whole episodes

@@ -761,6 +761,10 @@ def normalizer_fit_dataset(train_dl: CaseTrainDataLoader, build_config: dict) ->
 # No sweep changes a dataloader, so it is at least the largest history_len of every sweep grid (test_sweep_configs)
 HISTORY_LENGTH = 50
 
+# Largest padded fraction of a training segment, one that reaches further past the end of its shot is dropped.
+# Padding costs compute alone: the steppers hold the state over it and the time integral of the loss gives it no weight
+MAX_PADDING_FRACTION_TRAIN = 0.5
+
 
 def get_time_dep_dataloaders(
     dataloader_config: dict,
@@ -860,13 +864,14 @@ def time_dep_train_loader_kwargs(dataloader_config: dict, input_vars: list[str])
         "batch_size": dataloader_config["batch_size"],
         "segment_length": dataloader_config["segment_length_train"],
         "segment_overlap": dataloader_config["segment_overlap_train"],
+        "max_padding_fraction": dataloader_config["max_padding_fraction_train"],
         "shuffle": True,
         "convert_xr_to_jnp": False,  # Needed to keep the coords for calculating loss
         # Every shot is one contiguous 1 kHz segment (organize_data.check_uniform_timebase),
         # so NaN only marks the trailing padding and the profile slices beyond the store's forward-fill hold.
         # drop_segment discards the segments touching an interior NaN,
         # while the partial segments at the end of a shot are forward-filled with epsilon-padded times and kept,
-        # except a segment holding the last step of the shot alone
+        # except those padded beyond max_padding_fraction and a segment holding the last step of the shot alone
         "nan_handling": "drop_segment",
         # Keep every batch the same shape so the jitted train step never
         # retraces on a ragged final batch (whose static xr metadata is not comparable across calls).

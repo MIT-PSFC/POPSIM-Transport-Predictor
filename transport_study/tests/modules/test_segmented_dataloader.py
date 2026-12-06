@@ -19,6 +19,7 @@ from popsim.ml.dataloading import HISTORY_VALID_VAR, make_dataloaders
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import load_config, reset_config
 from transport_study.modules.trb_utils import (
+    MAX_PADDING_FRACTION_TRAIN,
     prepared_for_dataloader,
     segmented_train_dataloader,
     time_dep_train_loader_kwargs,
@@ -41,6 +42,7 @@ DATALOADER_CONFIG = {
     "batch_size": 7,
     "segment_length_train": 100,
     "segment_overlap_train": 50,
+    "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
 }
 INPUT_VARS = ["ip_MA", "ds_source_idx"]
 
@@ -98,6 +100,7 @@ def assert_identical_to_merged(raw_parts: list[xr.Dataset], dataloader_config: d
     return reference_dl
 
 
+@pytest.mark.parametrize("max_padding_fraction", [1.0, MAX_PADDING_FRACTION_TRAIN])
 @pytest.mark.parametrize(
     "case",
     [
@@ -108,7 +111,7 @@ def assert_identical_to_merged(raw_parts: list[xr.Dataset], dataloader_config: d
         "shots_near_one_segment",
     ],
 )
-def test_segments_match_merged_dataloader(case):
+def test_segments_match_merged_dataloader(case, max_padding_fraction):
     rng = np.random.default_rng(0)
     parts = {
         # MAST-like, C-Mod-like and DIII-D-like shot lengths, a single-shot part, leading NaN, a gap, a partial tail
@@ -139,7 +142,8 @@ def test_segments_match_merged_dataloader(case):
             make_part(2, [99], rng, shot0=300),
         ],
     }[case]
-    reference_dl = assert_identical_to_merged(parts, DATALOADER_CONFIG, INPUT_VARS)
+    dataloader_config = DATALOADER_CONFIG | {"max_padding_fraction_train": max_padding_fraction}
+    reference_dl = assert_identical_to_merged(parts, dataloader_config, INPUT_VARS)
     assert reference_dl.ds.sizes["sample"] > 0
 
 
@@ -255,7 +259,12 @@ def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
             "history_vars": TRANSPORT_PROFILE_TARGETS,
         }
         input_vars = list(TRANSPORT_INPUT_VARS)
-    dataloader_config |= {"batch_size": 512, "segment_length_train": 100, "segment_overlap_train": 50}
+    dataloader_config |= {
+        "batch_size": 512,
+        "segment_length_train": 100,
+        "segment_overlap_train": 50,
+        "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
+    }
     input_vars = [*input_vars, "ds_source_idx"]
     loader_kwargs = time_dep_train_loader_kwargs(dataloader_config, input_vars)
 

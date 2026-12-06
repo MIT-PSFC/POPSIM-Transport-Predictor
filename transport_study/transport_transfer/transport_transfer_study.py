@@ -27,6 +27,7 @@ from transport_study.modules.transport_predictor.module import (
 from transport_study.modules.transport_predictor.train_configs import (
     make_transport_torax_config,
 )
+from transport_study.modules.trb_utils import MAX_PADDING_FRACTION_TRAIN
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
 from transport_study.orchestration.study import (
@@ -319,6 +320,7 @@ class TransportStudy(Study):
             # Fixed loader settings, no sweep changes them (test_sweep_configs)
             "segment_length_train": 100,
             "segment_overlap_train": 50,
+            "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
             "batch_size": TRANSPORT_BATCH_SIZE,
             # Validation scores whole episodes
             "segment_length_val": None,
