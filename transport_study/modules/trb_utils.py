@@ -209,23 +209,37 @@ def chi_profile_loss(
 # A rollout can blow up to finite but astronomical values, which overflowed to inf in the float32 seed merge
 DIVERGED_PROFILE_LIMIT = 1e3
 
+# A predicted stored energy [MJ] or power [MW] beyond this magnitude diverged, about 100x any measured value
+DIVERGED_SCALAR_LIMIT = 1e3
+
+
+def replace_diverged_values(pred: jnp.ndarray, targ: jnp.ndarray, limit: float) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Replace every diverged value of a prediction by its target, and return it with whether each value diverged.
+
+    A value diverged when it is non-finite or beyond limit in magnitude.
+    For the validation losses, which charge a diverged value divergence_penalty_val instead of passing it through as NaN,
+    so one diverged sample cannot turn val/loss.mean NaN.
+    Training never replaces a value: a non-finite one leaves the loss of its sample non-finite, so popsim masks the sample,
+    where a finite stand-in leaves the gradient NaN and popsim skips the whole step.
+    A finite value beyond limit trains like any other.
+    """
+    # The comparison is False for NaN and inf, so this one check covers them too
+    valid = jnp.abs(pred) <= limit
+    return jnp.where(valid, pred, targ), ~valid
+
 
 def replace_diverged_profiles(
     ne_pred: jnp.ndarray, te_pred: jnp.ndarray, ne_targ: jnp.ndarray, te_targ: jnp.ndarray
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """The predicted (..., rho) profiles with every diverged value replaced by its target, and whether each timeslice diverged.
 
-    A value diverged when it is non-finite or beyond DIVERGED_PROFILE_LIMIT in magnitude.
-    For the validation losses, which charge a diverged timeslice divergence_penalty_val instead of passing it through as NaN,
-    so one diverged sample cannot turn val/loss.mean NaN.
-    Training never replaces them: a non-finite loss lets popsim mask the sample,
-    where a finite stand-in leaves the gradient NaN and popsim skips the whole step.
+    A value diverged as in replace_diverged_values at DIVERGED_PROFILE_LIMIT,
+    and a timeslice diverged when any point of either channel did.
     """
-    # Both comparisons are False for NaN and inf, so this one check covers them too
-    ne_valid = jnp.abs(ne_pred) <= DIVERGED_PROFILE_LIMIT
-    te_valid = jnp.abs(te_pred) <= DIVERGED_PROFILE_LIMIT
-    diverged = ~(jnp.all(ne_valid, axis=-1) & jnp.all(te_valid, axis=-1))
-    return jnp.where(ne_valid, ne_pred, ne_targ), jnp.where(te_valid, te_pred, te_targ), diverged
+    ne_replaced, ne_diverged = replace_diverged_values(ne_pred, ne_targ, DIVERGED_PROFILE_LIMIT)
+    te_replaced, te_diverged = replace_diverged_values(te_pred, te_targ, DIVERGED_PROFILE_LIMIT)
+    diverged = jnp.any(ne_diverged, axis=-1) | jnp.any(te_diverged, axis=-1)
+    return ne_replaced, te_replaced, diverged
 
 
 def chi_sigma_floors_of(datasets: list[xr.Dataset], label: str) -> dict[str, float]:
@@ -363,16 +377,17 @@ def scalar_study_results(eval_data: EvalData, signal: str, pred_var: str) -> xr.
 
     Target vs predicted signal, absolute and relative error per timeslice,
     and their per-shot time integrals (NaN-padded entries ignored).
-    A non-finite prediction diverged: its errors are NaN, never inf,
-    and error_diverged_ts (1 diverged, 0 finite, NaN without a target) counts it instead.
+    A prediction that is non-finite or beyond DIVERGED_SCALAR_LIMIT in magnitude diverged, as in the validation losses.
+    Its errors are NaN, never inf, and error_diverged_ts (1 diverged, 0 not, NaN without a target) counts it instead.
     """
     targ = unstack_samples(eval_data.input_ds[signal])
     pred = unstack_samples(eval_data.output_ds[pred_var])
     time_2d = unstack_samples(eval_data.input_ds[TIME_COORD])
 
-    mask_pred_finite = xr.apply_ufunc(np.isfinite, pred)
-    error_diverged_ts = (~mask_pred_finite).astype(float).where(targ.notnull())
-    error_abs_ts = xr.apply_ufunc(np.abs, pred - targ).where(mask_pred_finite)
+    # False for NaN and inf too
+    mask_pred_valid = xr.apply_ufunc(np.abs, pred) <= DIVERGED_SCALAR_LIMIT
+    error_diverged_ts = (~mask_pred_valid).astype(float).where(targ.notnull())
+    error_abs_ts = xr.apply_ufunc(np.abs, pred - targ).where(mask_pred_valid)
     error_rel_ts = error_abs_ts / (xr.apply_ufunc(np.abs, targ) + SCALAR_REL_ERROR_FLOORS[signal])
     ds = xr.Dataset(
         data_vars={

@@ -504,8 +504,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
 
             # A prediction with any point in either channel non-finite or beyond DIVERGED_PROFILE_LIMIT diverged,
             # as in the validation losses (replace_diverged_profiles), the comparison False for NaN and inf too.
-            # Its errors are NaN, never inf, and error_diverged_ts counts it instead,
-            # outside the freshness mask like the validation divergence penalty
+            # Its errors are NaN, never inf, and error_diverged_ts counts it instead, outside the freshness mask
             ne_pred_valid = (xr.apply_ufunc(np.abs, ne_pred) <= DIVERGED_PROFILE_LIMIT).all(RADIAL_DIM)
             te_pred_valid = (xr.apply_ufunc(np.abs, te_pred) <= DIVERGED_PROFILE_LIMIT).all(RADIAL_DIM)
             mask_pred_valid = ne_pred_valid & te_pred_valid

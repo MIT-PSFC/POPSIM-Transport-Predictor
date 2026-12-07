@@ -5,8 +5,8 @@ and the diverged flag (error_diverged_ts) of every seed,
 not where in the discharge each timeslice sits.
 Each result timeslice is joined back to its device dataset by (shot, nearest time)
 to pick up ip_MA and the auxiliary power for the shot-stage labels.
-The diverged metric's stage means are the fraction of timeslices whose prediction went non-finite,
-which the error metrics skip.
+The stage means of the diverged metric are the fraction of timeslices whose prediction diverged
+(non-finite or beyond trb_utils.DIVERGED_SCALAR_LIMIT), which the error metrics skip.
 
 The per-shot errors in the result files are raw time integrals, so longer shots score worse at equal instantaneous error.
 shot_time_averaged removes that duration confound and is what the case reports rank shots by.

@@ -28,6 +28,7 @@ from transport_study.modules.power_balance.p_rad.module import RadiatedPower
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
+    DIVERGED_SCALAR_LIMIT,
     make_grouped_exponential_adamw,
 )
 
@@ -44,6 +45,7 @@ BASE_LOSS_CONFIG = {
     "anchor_huber_deltas": {"power_ohm_MW": 0.5, "power_radiated_MW": 0.5},
     "residual_scales": UNIT_RESIDUAL_SCALES,
     "device_weights": {},
+    "divergence_penalty_val": 1e4,
 }
 
 
@@ -135,6 +137,23 @@ def test_anchor_terms_absent_from_val_loss():
     loss_drift = inst(_make_output(4, p_oh=5.0, p_rad=4.0), targ)
 
     assert np.isclose(float(loss_match), float(loss_drift))
+
+
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf, 10.0 * DIVERGED_SCALAR_LIMIT])
+def test_val_loss_charges_diverged_wtot_penalty(bad_value):
+    """One diverged sample of four adds a quarter of the penalty to the error of the rest, at a fresh timeslice alone"""
+    inst = PowerBalanceTRB.get_val_loss_fn(BASE_LOSS_CONFIG).instantaneous_loss
+    energy_pred = jnp.array([1.2, bad_value, 1.0, 1.0])
+    pred = eqx.tree_at(lambda output: output.energy_mhd_MJ_pred, _make_output(4), energy_pred)
+    targ = _make_targets(4, with_powers=False)
+
+    loss_fresh = float(inst(pred, targ))
+    assert loss_fresh == pytest.approx((0.2 + BASE_LOSS_CONFIG["divergence_penalty_val"]) / 4, rel=1e-6)
+
+    # The reconstruction is held over the diverged timeslice, so nothing of it counts
+    targ["fresh_equilibrium"] = xr.DataArray(np.array([1.0, 0.0, 1.0, 1.0], dtype=np.float32))
+    loss_stale = float(inst(pred, targ))
+    assert loss_stale == pytest.approx(0.2 / 4, rel=1e-6)
 
 
 def test_anchor_terms_noop_without_power_targets(loaded_config):

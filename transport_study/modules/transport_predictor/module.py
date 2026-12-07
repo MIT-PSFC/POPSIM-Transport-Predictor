@@ -325,8 +325,8 @@ class TransportPredictor(TimeDepModule):
     Subclasses define their own State: (stored energy, profile history buffer, TORAX internals).
     """
 
-    # Class attribute aliases satisfy the TimeDepModule required-inner-class
-    # check while keeping the shared dataclasses at module level
+    # A TimeDepModule exposes its State, Inputs, and Output classes as class attributes.
+    # Inputs and Output are shared by every subclass and defined at module level, so the class points at them
     Inputs = Inputs
     Output = Output
 

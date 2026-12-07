@@ -42,7 +42,7 @@ TIME_JOIN_TOLERANCE_S = 6e-4
 
 CASE_METRICS_FILENAME = "case_metrics.nc"
 
-# Result variable every test suite writes, 1 diverged, 0 finite and NaN without a target
+# Result variable every test suite writes, 1 diverged, 0 not, and NaN without a target
 DIVERGED_VAR = "error_diverged_ts"
 
 # The StagedTimesliceMetrics fields every staged_result_records call fills

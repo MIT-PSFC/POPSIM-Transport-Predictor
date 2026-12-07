@@ -24,6 +24,7 @@ from transport_study.modules.power_balance.module import (
 from transport_study.modules.power_balance.p_oh.trb import OhmicPowerTRB
 from transport_study.modules.power_balance.p_rad.trb import RadiatedPowerTRB
 from transport_study.modules.trb_utils import (
+    DIVERGED_SCALAR_LIMIT,
     TimeAveragedLoss,
     freshness_weight,
     get_time_dep_dataloaders,
@@ -33,6 +34,7 @@ from transport_study.modules.trb_utils import (
     normalizer_fit_dataset,
     per_sample_device_values,
     per_sample_residual_scale,
+    replace_diverged_values,
     restore_from_checkpoint,
     scalar_study_results,
     submodule_config_dict,
@@ -174,22 +176,34 @@ class PowerBalanceTRB(TrainRunBuilder):
         Validation stays pure Wtot so the sweep metric is comparable across model types.
         The terms drop out at trace time for cases whose target_vars do not
         carry the measured signals (mlp, the plain transformer).
+
+        A non-finite rollout leaves the training loss non-finite, so popsim masks its sample.
+        Validation replaces a diverged Wtot (non-finite or beyond DIVERGED_SCALAR_LIMIT, trb_utils.replace_diverged_values)
+        by the target and charges divergence_penalty_val [MJ] at the fresh timeslices instead,
+        so a fully diverged episode scores the penalty itself and the validation loss is non-finite only when the data is.
         """
         device_weights = loss_config.get("device_weights", {})
         residual_scales = loss_config["residual_scales"] if training else {}
+        divergence_penalty_val = None if training else loss_config["divergence_penalty_val"]
         anchor_signals = PowerBalanceTRB.ANCHOR_SIGNALS if training else {}
         anchor_weights = {signal: loss_config[weight_key] for signal, (_, weight_key) in anchor_signals.items()}
 
         def loss_fn(pred, targ):
             ds_source_idx = targ["ds_source_idx"].data
             sample_weights = per_sample_device_values(ds_source_idx, device_weights, 1.0)
-            residual = pred.energy_mhd_MJ_pred - targ["energy_mhd_MJ"].data
-            if training:
-                energy_scale = per_sample_residual_scale(ds_source_idx, residual_scales, "energy_mhd_MJ")
-                errors = optax.huber_loss(residual / energy_scale, delta=loss_config["huber_delta"])
-            else:
-                errors = jnp.abs(residual)
             wtot_weights = sample_weights * freshness_weight("energy_mhd_MJ", targ)
+            energy_targ = targ["energy_mhd_MJ"].data
+            if not training:
+                # A diverged rollout is a failure of the model, not a missing measurement,
+                # so validation charges it the penalty instead of passing it through as NaN
+                energy_pred, diverged = replace_diverged_values(pred.energy_mhd_MJ_pred, energy_targ, DIVERGED_SCALAR_LIMIT)
+                errors = jnp.abs(energy_pred - energy_targ)
+                diverged_weights = wtot_weights * diverged.astype(errors.dtype)
+                return jnp.mean(wtot_weights * errors) + divergence_penalty_val * jnp.mean(diverged_weights)
+
+            residual = pred.energy_mhd_MJ_pred - energy_targ
+            energy_scale = per_sample_residual_scale(ds_source_idx, residual_scales, "energy_mhd_MJ")
+            errors = optax.huber_loss(residual / energy_scale, delta=loss_config["huber_delta"])
             loss = jnp.mean(wtot_weights * errors)
 
             for signal, anchor_weight in anchor_weights.items():

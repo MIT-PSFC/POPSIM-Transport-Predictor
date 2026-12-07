@@ -11,12 +11,14 @@ from popsim.ml.eval import EvaluationSuite
 from transport_study.config import config
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.trb_utils import (
+    DIVERGED_SCALAR_LIMIT,
     make_exponential_adamw,
     make_loss_eval_suite,
     module_build_config,
     normalizer_fit_dataset,
     per_sample_device_values,
     per_sample_residual_scale,
+    replace_diverged_values,
     restore_from_checkpoint,
     scalar_study_results,
     target_device_idx,
@@ -72,20 +74,29 @@ class ScalarPowerTRB(TrainRunBuilder):
         so every device weighs alike whatever its scale and the swept huber_delta reads as a fraction of the typical value.
         Validation: the plain absolute residual [MW], which reads no delta,
         so the sweep metric val/loss.mean cannot be gamed by shrinking it.
+        A non-finite prediction leaves the training loss non-finite, so popsim masks its sample.
+        Validation replaces a diverged prediction (non-finite or beyond DIVERGED_SCALAR_LIMIT, trb_utils.replace_diverged_values)
+        by the target and charges divergence_penalty_val [MW] instead,
+        so the validation loss is non-finite only when the data is.
         """
         device_weights = loss_config.get("device_weights", {})
         residual_scales = loss_config["residual_scales"] if training else {}
+        divergence_penalty_val = None if training else loss_config["divergence_penalty_val"]
         signal = cls.SIGNAL
 
         def loss_fn(pred, targ):
             ds_source_idx = targ["ds_source_idx"].data
-            residual = getattr(pred, f"{signal}_pred") - targ[signal].data
-            if training:
-                power_scale = per_sample_residual_scale(ds_source_idx, residual_scales, signal)
-                errors = optax.huber_loss(residual / power_scale, delta=loss_config["huber_delta"])
-            else:
-                errors = jnp.abs(residual)
             sample_weights = per_sample_device_values(ds_source_idx, device_weights, 1.0)
+            power_targ = targ[signal].data
+            power_pred = getattr(pred, f"{signal}_pred")
+            if not training:
+                power_pred, diverged = replace_diverged_values(power_pred, power_targ, DIVERGED_SCALAR_LIMIT)
+                errors = jnp.abs(power_pred - power_targ)
+                diverged_weights = sample_weights * diverged.astype(errors.dtype)
+                return jnp.mean(sample_weights * errors) + divergence_penalty_val * jnp.mean(diverged_weights)
+
+            power_scale = per_sample_residual_scale(ds_source_idx, residual_scales, signal)
+            errors = optax.huber_loss((power_pred - power_targ) / power_scale, delta=loss_config["huber_delta"])
             return jnp.mean(sample_weights * errors)
 
         return loss_fn

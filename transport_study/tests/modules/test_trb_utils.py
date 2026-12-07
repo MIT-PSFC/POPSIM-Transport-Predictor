@@ -12,6 +12,7 @@ from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.modules.trb_utils import (
     DIVERGED_PROFILE_LIMIT,
+    DIVERGED_SCALAR_LIMIT,
     TimeAveragedLoss,
     mask_to_largest_contiguous_segment,
     replace_diverged_profiles,
@@ -94,9 +95,9 @@ def test_validation_replaces_profiles_beyond_the_limit():
     np.testing.assert_array_equal(np.asarray(te_valid), np.asarray(te_pred))
 
 
-@pytest.mark.parametrize("bad_value", [np.nan, np.inf])
-def test_scalar_results_flag_non_finite_predictions(bad_value):
-    """A non-finite prediction is flagged diverged with NaN errors, never inf, and a missing target is neither."""
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf, 10.0 * DIVERGED_SCALAR_LIMIT])
+def test_scalar_results_flag_diverged_predictions(bad_value):
+    """A non-finite or astronomical prediction is flagged diverged with NaN errors, never inf, and a missing target is neither"""
     targ = np.array([[1.0, 1.0, 1.0, nan]])
     pred = np.array([[1.5, bad_value, 1.0, nan]])
     coords = {EPISODE_DIM: [7], TIME_DIM: np.arange(4), TIME_COORD: ((EPISODE_DIM, TIME_DIM), 1e-3 * np.arange(4)[None, :])}

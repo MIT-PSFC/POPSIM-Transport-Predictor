@@ -99,6 +99,11 @@ POWER_BALANCE_LOSS_DEFAULTS = {
     # A relative P_oh or P_rad miss weighs a tenth of the same relative Wtot miss, an untuned prior
     "anchor_weight_power_ohm": 0.1,
     "anchor_weight_power_radiated": 0.1,
+    # Charged per diverged timeslice in validation (trb_utils.replace_diverged_values), in the unit of the validation loss:
+    # [MJ] for Wtot and [MW] for the p_oh / p_rad cases, above any error a kept prediction can score (DIVERGED_SCALAR_LIMIT),
+    # so a diverged trial cannot win the sweep.
+    # Training has no penalty, popsim masks a sample with a non-finite loss out of its step
+    "divergence_penalty_val": 1e4,
 }
 
 

@@ -12,11 +12,8 @@ the best seed's (lowest validation loss), the mean over the seeds and the std ov
 the run-to-run spread a difference between cases has to beat.
 """
 
-import math
-
 import numpy as np
 import xarray as xr
-from loguru import logger
 from popsim.ml import Trainer
 
 # The seeds of a case result, its coordinate holds the seed numbers
@@ -48,15 +45,11 @@ def seed_result(trainer: Trainer, result_dict: dict) -> xr.Dataset:
 def lowest_val_loss_seed(per_seed: dict[int, xr.Dataset]) -> int:
     """The seed whose best checkpoint has the lowest validation loss.
 
-    A NaN loss never wins, and with no finite loss at all the lowest seed number stands in.
+    Every loss is finite: popsim ranks a checkpoint only by a finite validation loss,
+    and a seed without a ranked checkpoint raises before it writes a result.
     """
     val_losses = {seed: float(seed_ds.attrs[SEED_VAL_LOSS_ATTR]) for seed, seed_ds in per_seed.items()}
-    finite_seeds = [seed for seed, val_loss in val_losses.items() if math.isfinite(val_loss)]
-    if not finite_seeds:
-        fallback_seed = min(per_seed)
-        logger.warning(f"No seed has a finite validation loss ({val_losses}), seed {fallback_seed} stands in as the best")
-        return fallback_seed
-    return min(finite_seeds, key=val_losses.__getitem__)
+    return min(val_losses, key=val_losses.__getitem__)
 
 
 def aggregate_seed_results(per_seed: dict[int, xr.Dataset]) -> xr.Dataset:
