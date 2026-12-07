@@ -328,7 +328,8 @@ def job_end_states(job_ids: Collection[int]) -> dict[int, JobEnd] | None:
     return end_states
 
 
-# Result files can lag job exit by ~1 min on NFS, so the work of a job waits this long after the job ended before it is relaunched
+# Result files can lag job exit by ~1 min on NFS, so the work of a job waits this long after the job ended before it is relaunched,
+# and a seed checkpoint counts as lost only once its seed result is this old (Study.merge_seed_results)
 RELAUNCH_GRACE_S = 180
 
 # sacct records a job seconds after its submission, a submitted job it still has no record of this long after counts as gone

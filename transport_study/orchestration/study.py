@@ -84,6 +84,7 @@ from transport_study.orchestration.seed_results import (
     seed_statistics,
 )
 from transport_study.orchestration.slurm_utils import (
+    RELAUNCH_GRACE_S,
     LaunchSlots,
     SubmittedJob,
     TrainingDevices,
@@ -2090,6 +2091,11 @@ class Study:
         Only the resume checkpoints go.
         Every step is skipped once done, so a merge short circuits reruns cleanly at the next pass.
         The result file is written last, it marks the case finished.
+
+        A seed job on another node writes its checkpoint, and this node may not see the file yet when the seed result is there.
+        So a merge that has not moved or copied a checkpoint yet first looks for the best checkpoint of every seed:
+        while one is not visible and its seed result is younger than RELAUNCH_GRACE_S, nothing is merged and the next pass looks again.
+        Past that age the checkpoint is lost, and the merge raises FileNotFoundError.
         """
         self._require_local(case)
         per_seed = {}
@@ -2100,22 +2106,42 @@ class Study:
         best_seed = int(case_ds.attrs[BEST_SEED_ATTR])
         best_epoch = int(per_seed[best_seed].attrs[SEED_BEST_EPOCH_ATTR])
         best_checkpoint_path = checkpoint_step_path(self.trained_model_dir(case), best_epoch, CHECKPOINT_FORMAT)
-        if not best_checkpoint_path.exists():
-            best_seed_model_dir = self.seed_model_dir(case, best_seed)
-            seed_checkpoint_path = checkpoint_step_path(best_seed_model_dir, best_epoch, CHECKPOINT_FORMAT)
-            if case.keeps_seed_checkpoints:
-                _copy_path_atomic(seed_checkpoint_path, best_checkpoint_path)
-            else:
-                os.rename(seed_checkpoint_path, best_checkpoint_path)
+        seed_best_checkpoint_paths = {}
         for seed, seed_ds in per_seed.items():
+            seed_model_dir = self.seed_model_dir(case, seed)
+            seed_best_epoch = int(seed_ds.attrs[SEED_BEST_EPOCH_ATTR])
+            seed_best_checkpoint_paths[seed] = checkpoint_step_path(seed_model_dir, seed_best_epoch, CHECKPOINT_FORMAT)
+        # A merge cut short after it moved the best checkpoint up has deleted seed dirs, so their checkpoints are gone by design.
+        # A case that keeps its seed checkpoints deletes none of them
+        seed_dirs_whole = case.keeps_seed_checkpoints or not best_checkpoint_path.exists()
+        expected_seeds = list(per_seed) if seed_dirs_whole else []
+        unseen_seeds = [seed for seed in expected_seeds if not seed_best_checkpoint_paths[seed].exists()]
+        time_now = time.time()
+        for seed in unseen_seeds:
+            seed_result_path = self.seed_result_path(case, seed)
+            seed_result_stat = seed_result_path.stat()
+            seed_result_age_s = time_now - seed_result_stat.st_mtime
+            if seed_result_age_s >= RELAUNCH_GRACE_S:
+                raise FileNotFoundError(
+                    f"Seed {seed} of case {case} has a result written {seed_result_age_s:.0f} s ago, "
+                    f"but its best checkpoint {seed_best_checkpoint_paths[seed]} does not exist"
+                )
+        if len(unseen_seeds) > 0:
+            unseen_checkpoint_paths = [str(seed_best_checkpoint_paths[seed]) for seed in unseen_seeds]
+            logger.info(f"Holding the merge of case {case} until the next pass, not visible yet: {unseen_checkpoint_paths}")
+            return
+        if not best_checkpoint_path.exists():
+            if case.keeps_seed_checkpoints:
+                _copy_path_atomic(seed_best_checkpoint_paths[best_seed], best_checkpoint_path)
+            else:
+                os.rename(seed_best_checkpoint_paths[best_seed], best_checkpoint_path)
+        for seed in per_seed:
             seed_model_dir = self.seed_model_dir(case, seed)
             if not case.keeps_seed_checkpoints:
                 shutil.rmtree(seed_model_dir, ignore_errors=True)
                 continue
-            seed_best_epoch = int(seed_ds.attrs[SEED_BEST_EPOCH_ATTR])
-            seed_best_checkpoint_path = checkpoint_step_path(seed_model_dir, seed_best_epoch, CHECKPOINT_FORMAT)
             for checkpoint_path in seed_model_dir.iterdir():
-                if checkpoint_path != seed_best_checkpoint_path:
+                if checkpoint_path != seed_best_checkpoint_paths[seed]:
                     _remove_path(checkpoint_path)
         write_netcdf_atomic(case_ds, self.result_path(case))
         for seed in per_seed:

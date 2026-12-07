@@ -7,12 +7,15 @@ The merge tests save real checkpoints in the study's CHECKPOINT_FORMAT on tmp_pa
 """
 
 import os
+import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
+import pytest
 import xarray as xr
 from popsim.ml import TrainConfig
 from popsim.ml.checkpointing import (
@@ -33,6 +36,7 @@ from transport_study.orchestration.seed_results import (
     seed_result,
     seed_statistics,
 )
+from transport_study.orchestration.slurm_utils import RELAUNCH_GRACE_S
 from transport_study.orchestration.study import write_netcdf_atomic
 from transport_study.tests.stubs import StubCase, with_seed_attrs
 
@@ -196,7 +200,7 @@ def test_merge_keeps_only_the_best_seeds_best_checkpoint(make_stub_study):
 
 
 def test_interrupted_merge_reruns_cleanly(make_stub_study):
-    """A merge cut short after moving the best checkpoint up finishes on the next pass."""
+    """A merge cut short after moving the best checkpoint up and deleting a seed dir finishes on the next pass."""
     case = StubCase("case.rerun")
     study = make_stub_study([case], num_seeds=2)
     best_epoch = _train_seed(study, case, 0, {1: 0.2, 2: 0.7})
@@ -204,11 +208,61 @@ def test_interrupted_merge_reruns_cleanly(make_stub_study):
     seed_checkpoint_path = checkpoint_step_path(study.seed_model_dir(case, 0), best_epoch, CHECKPOINT_FORMAT)
     best_checkpoint_path = checkpoint_step_path(study.trained_model_dir(case), best_epoch, CHECKPOINT_FORMAT)
     os.rename(seed_checkpoint_path, best_checkpoint_path)
+    deleted_seed_model_dir = study.seed_model_dir(case, 1)
+    shutil.rmtree(deleted_seed_model_dir)
 
     study.merge_seed_results(case)
 
     assert study.result_path(case).exists()
     assert list(study.trained_model_dir(case).iterdir()) == [best_checkpoint_path]
+
+
+@pytest.mark.parametrize(("keeps_seed_checkpoints", "unseen_seed"), [(False, 1), (False, 0), (True, 0)])
+def test_merge_waits_for_unseen_seed_checkpoint_until_grace_passes(make_stub_study, tmp_path, keeps_seed_checkpoints, unseen_seed):
+    """A seed result whose checkpoint this node does not see yet holds the merge, which changes nothing until the file appears.
+
+    Seed 1 is the best seed, whose checkpoint a plain case moves up.
+    The checkpoint of seed 0 is the one a case that keeps its seed checkpoints needs too,
+    and the one a plain case deletes with its seed dir, which it cannot do whole while the file is not visible.
+    Once the seed result is older than RELAUNCH_GRACE_S the checkpoint is lost and the merge raises.
+    """
+    case = StubCase("case.unseen", keeps_seed_checkpoints=keeps_seed_checkpoints)
+    study = make_stub_study([case], num_seeds=2)
+    seed_best_epochs = {
+        0: _train_seed(study, case, 0, {1: 0.9, 2: 0.4, 3: 0.6}),
+        1: _train_seed(study, case, 1, {1: 0.8, 2: 0.3, 3: 0.5}),
+    }
+    unseen_seed_model_dir = study.seed_model_dir(case, unseen_seed)
+    unseen_checkpoint_path = checkpoint_step_path(unseen_seed_model_dir, seed_best_epochs[unseen_seed], CHECKPOINT_FORMAT)
+    hidden_checkpoint_path = tmp_path / "hidden_checkpoint"
+    os.rename(unseen_checkpoint_path, hidden_checkpoint_path)
+    model_dir = study.trained_model_dir(case)
+    model_paths_before = set(model_dir.rglob("*"))
+
+    study.merge_seed_results(case)
+
+    model_paths_held = set(model_dir.rglob("*"))
+    assert not study.result_path(case).exists()
+    assert model_paths_held == model_paths_before
+    assert study.pending_seeds(case) == []
+
+    unseen_seed_result_path = study.seed_result_path(case, unseen_seed)
+    time_now = time.time()
+    time_written = time_now - 2 * RELAUNCH_GRACE_S
+    os.utime(unseen_seed_result_path, (time_written, time_written))
+    with pytest.raises(FileNotFoundError, match=unseen_checkpoint_path.name):
+        study.merge_seed_results(case)
+    model_paths_raised = set(model_dir.rglob("*"))
+    assert model_paths_raised == model_paths_before
+
+    os.rename(hidden_checkpoint_path, unseen_checkpoint_path)
+    study.merge_seed_results(case)
+
+    result_path = study.result_path(case)
+    result_ds = xr.load_dataset(result_path)
+    assert result_ds.attrs[BEST_SEED_ATTR] == 1
+    best_checkpoint_path = checkpoint_step_path(model_dir, seed_best_epochs[1], CHECKPOINT_FORMAT)
+    assert best_checkpoint_path.exists()
 
 
 def test_restored_case_merge_keeps_each_seeds_best_checkpoint(make_stub_study):
