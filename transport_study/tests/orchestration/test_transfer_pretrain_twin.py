@@ -138,8 +138,7 @@ def test_finetune_restores_twin_and_scales_lr0_by_historic_batches(synthetic_dev
     The finetune trains at lr0 / sqrt(the batches per epoch of the historic training set, its twin's) on the tuned schedule,
     the twin and the exnihilo case at the tuned lr0.
     """
-    # The batch count builds the dataloaders, and popsim rejects a single-shot whole-episode test set
-    study = _study(synthetic_device_stores, tmp_path, target_test_set_size=2, num_target_shots_options=(1,))
+    study = _study(synthetic_device_stores, tmp_path, target_test_set_size=1, num_target_shots_options=(1,))
     # The synthetic shots are shorter than the study's training segments, and a batch of 2 gives the historic set more than one batch
     base_dataloader_config = study.base_dataloader_config
     monkeypatch.setattr(

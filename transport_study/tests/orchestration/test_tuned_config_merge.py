@@ -24,8 +24,7 @@ def study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            # Two target test shots, popsim rejects a single-shot whole-episode test set
-            target_test_set_size=2,
+            target_test_set_size=1,
             training_datasets=("cmod",),
             model_types=("mlp",),
             data_normalization_methods=("physics",),

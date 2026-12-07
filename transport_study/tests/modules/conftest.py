@@ -18,13 +18,12 @@ def make_synthetic_study(tmp_path, monkeypatch):
     def make_study(
         study_cls, dataset_paths, model_type: str, domain_adaptation: str, segment_length: int, segment_overlap: int, **config_fields
     ):
-        # Two target test shots, popsim rejects a single-shot whole-episode test set
         study_config = study_cls.Config(
             study_name=f"test-synthetic-{model_type}",
             working_dir_base=tmp_path,
             dataset_paths=dataset_paths,
             target_device="mast",
-            target_test_set_size=2,
+            target_test_set_size=1,
             training_datasets=("cmod",),
             model_types=(model_type,),
             domain_adaptation_methods=(domain_adaptation,),

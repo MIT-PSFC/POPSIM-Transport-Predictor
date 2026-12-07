@@ -18,8 +18,7 @@ def _config(synthetic_device_stores, working_dir_base, **overrides) -> PowerBala
             "working_dir_base": working_dir_base,
             "dataset_paths": synthetic_device_stores,
             "target_device": "mast",
-            # Two of the three target shots are the test set, popsim rejects a single-shot whole-episode test set
-            "target_test_set_size": 2,
+            "target_test_set_size": 1,
             "training_datasets": ("cmod",),
             "model_types": ("mlp",),
             "data_normalization_methods": ("physics",),

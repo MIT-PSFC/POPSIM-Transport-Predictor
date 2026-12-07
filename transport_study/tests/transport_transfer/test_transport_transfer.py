@@ -74,8 +74,7 @@ def grid_study(synthetic_device_stores, tmp_path, monkeypatch) -> TransportStudy
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            # Two target test shots, popsim rejects a single-shot whole-episode test set
-            target_test_set_size=2,
+            target_test_set_size=1,
             training_datasets=("cmod",),
             model_types=("sciml", "transformer", "torax-gyrobohm"),
             freeze_submodules_options=(True, False),

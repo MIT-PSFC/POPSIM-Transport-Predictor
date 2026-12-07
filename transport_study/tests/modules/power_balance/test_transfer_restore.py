@@ -39,14 +39,13 @@ def _float_leaves(model) -> list[np.ndarray]:
 
 
 def test_transfer_restores_pretrain_then_its_own_submodules(synthetic_device_stores, tmp_path, monkeypatch):
-    # Two target test shots, popsim rejects a single-shot whole-episode test set
     study = PowerBalanceStudy(
         PowerBalanceStudy.Config(
             study_name="test-transfer-restore",
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=2,
+            target_test_set_size=1,
             training_datasets=("cmod",),
             model_types=("sciml-taue-nn",),
             data_normalization_methods=("physics",),

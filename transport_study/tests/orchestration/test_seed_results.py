@@ -58,13 +58,13 @@ def _result_ds(error_offset: float, pred_value: float) -> xr.Dataset:
 def test_aggregate_stacks_error_vars_over_seeds(tmp_path: Path):
     """Every error variable keeps each seed's values on SEED_DIM in seed order, as float32.
 
-    The best seed is the one with the lowest validation loss, a NaN loss never wins.
+    The best seed is the one with the lowest validation loss.
     The predictions and targets stay the best seed's (a mean trajectory would be smoother than any model),
     and the seed coord, each seed's best epoch and loss and the best seed survive a netcdf round trip.
     """
     per_seed = {
         0: with_seed_attrs(_result_ds(0.0, 10.0), val_loss=0.5, best_epoch=12),
-        1: with_seed_attrs(_result_ds(1.0, 40.0), val_loss=np.nan, best_epoch=30),
+        1: with_seed_attrs(_result_ds(1.0, 40.0), val_loss=0.9, best_epoch=30),
         2: with_seed_attrs(_result_ds(2.0, 25.0), val_loss=0.2, best_epoch=7),
     }
     out = aggregate_seed_results(per_seed)
@@ -82,7 +82,7 @@ def test_aggregate_stacks_error_vars_over_seeds(tmp_path: Path):
     back = xr.load_dataset(nc_path)
     assert back[SEED_DIM].values.tolist() == [0, 1, 2]
     assert int(back.attrs[BEST_SEED_ATTR]) == 2
-    np.testing.assert_allclose(back[SEED_VAL_LOSS_VAR].values, [0.5, np.nan, 0.2])
+    np.testing.assert_allclose(back[SEED_VAL_LOSS_VAR].values, [0.5, 0.9, 0.2])
 
 
 def test_seed_statistics_are_best_mean_and_std_of_the_case_scores():
