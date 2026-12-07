@@ -108,6 +108,7 @@ from transport_study.orchestration.target_shots import (
 )
 from transport_study.orchestration.wandb_utils import (
     WANDB_READ_ERRORS,
+    SweepHistoryPendingError,
     SweepReadError,
     get_best_train_config,
     get_completed_runs,
@@ -1859,7 +1860,12 @@ class Study:
         final_runs = get_completed_runs(self.wandb_project_name(case))
         # The train config launch_sweep builds the trials from, which holds the types wandb drops
         reference_train_config = self.make_train_config(case)
-        best_train_config = get_best_train_config(final_runs, reference_train_config)
+        try:
+            best_train_config = get_best_train_config(final_runs, reference_train_config)
+        except SweepHistoryPendingError as e:
+            # The trials that ended last are often the best ones, so none is ranked without its history
+            logger.info(f"Holding the sweep finalization of case {case} until the next poll: {e}")
+            return False
         if best_train_config is None:
             raise RuntimeError(
                 f"Hyperparameter sweep for case {case} reports {len(completed_runs)} completed runs "

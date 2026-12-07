@@ -1,43 +1,16 @@
 """The tuned config comes from the sweep trial with the lowest val loss it ever logged, among trials trained to completion."""
 
-import json
-
-from popsim.ml import TrainConfig
-from popsim.ml.loggers import STOP_REQUESTED_SUMMARY_KEY
+import pytest
 
 from transport_study.orchestration.wandb_utils import (
-    SWEEP_METRIC,
+    HISTORY_SERVE_WAIT_S,
+    SweepHistoryPendingError,
     get_best_train_config,
 )
-
-# The int keys of a TORAX config are what JSON cannot hold
-REFERENCE_TRAIN_CONFIG = TrainConfig(
-    project="test-wandb-utils",
-    train_run_builder="some_module.SomeTrainRunBuilder",
-    max_epochs=4,
-    epochs_per_val=1,
-    dataloader_config={"target_vars": ["n_e_1e20", "t_e_keV"]},
-    model_init_config={"nn_width": 8, "torax_config": {"profile_conditions": {"T_e": {0: {0: 0.3, 1: 0.2}}}}},
-    loss_config={"huber_delta": 0.5},
-    optimizer_config={"lr0": 1e-3, "submodule_lr_factors": {"p_oh_predictor": 0.1}},
+from transport_study.tests.orchestration.fake_wandb import (
+    REFERENCE_TRAIN_CONFIG,
+    FakeRun,
 )
-
-
-class FakeRun:
-    """A wandb run whose summary holds the last logged val loss and whose config is JSON, as wandb's are."""
-
-    def __init__(self, run_id: str, history: list, state: str = "finished", pruned: bool = False):
-        self.id = run_id
-        self.name = run_id
-        self.state = state
-        config_trial = REFERENCE_TRAIN_CONFIG.model_dump() | {"project": run_id}
-        config_json = json.dumps(config_trial)
-        self.config = json.loads(config_json)
-        self.summary = {SWEEP_METRIC: history[-1], STOP_REQUESTED_SUMMARY_KEY: pruned}
-        self.history = history
-
-    def scan_history(self, keys: list[str]) -> list[dict]:
-        return [{SWEEP_METRIC: value} for value in self.history]
 
 
 def test_best_trial_ranks_by_history_minimum():
@@ -58,3 +31,31 @@ def test_only_finite_trials_trained_to_completion_rank():
     best_config = get_best_train_config([run_pruned, run_crashed, run_diverged, run_eligible], REFERENCE_TRAIN_CONFIG)
     assert best_config.project == "eligible"
     assert get_best_train_config([run_pruned, run_crashed, run_diverged], REFERENCE_TRAIN_CONFIG) is None
+
+
+def test_unserved_history_holds_ranking_until_wait_passes():
+    waited_s = 2 * HISTORY_SERVE_WAIT_S
+    run_ranked = FakeRun("ranked", [0.5], ended_s_ago=waited_s)
+    # A trial trained to completion validated at least once, so its empty history is one wandb does not serve yet
+    run_unserved = FakeRun("unserved", [0.2], served_rows=0)
+    with pytest.raises(SweepHistoryPendingError, match="unserved"):
+        get_best_train_config([run_unserved], REFERENCE_TRAIN_CONFIG)
+    # It may be the best trial, so an older ranked trial does not stand in for it
+    with pytest.raises(SweepHistoryPendingError, match="unserved"):
+        get_best_train_config([run_ranked, run_unserved], REFERENCE_TRAIN_CONFIG)
+    # A history that stops short of the last logged value may miss the minimum
+    run_served_in_part = FakeRun("served_in_part", [0.6, 0.55, 0.2], served_rows=2)
+    with pytest.raises(SweepHistoryPendingError, match="served_in_part"):
+        get_best_train_config([run_ranked, run_served_in_part], REFERENCE_TRAIN_CONFIG)
+    # A pruned trial is never ranked, so its history is not waited for
+    run_pruned_unserved = FakeRun("pruned", [0.2], pruned=True, served_rows=0)
+    best_config = get_best_train_config([run_ranked, run_pruned_unserved], REFERENCE_TRAIN_CONFIG)
+    assert best_config.project == "ranked"
+    # Past the wait a trial ranks by the values wandb serves, and one without a served value has no metric
+    run_never_served = FakeRun("never_served", [0.2], served_rows=0, ended_s_ago=waited_s)
+    run_stuck_in_part = FakeRun("stuck_in_part", [0.6, 0.55, 0.2], served_rows=2, ended_s_ago=waited_s)
+    assert get_best_train_config([run_never_served], REFERENCE_TRAIN_CONFIG) is None
+    best_config = get_best_train_config([run_never_served, run_stuck_in_part, run_ranked], REFERENCE_TRAIN_CONFIG)
+    assert best_config.project == "ranked"
+    best_config = get_best_train_config([run_stuck_in_part], REFERENCE_TRAIN_CONFIG)
+    assert best_config.project == "stuck_in_part"

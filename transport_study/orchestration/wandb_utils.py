@@ -32,9 +32,18 @@ SWEEP_METRIC = "val/loss.mean"
 # CommError from every call wandb wraps in normalize_exceptions (a 429 among them, in its exc)
 WANDB_READ_ERRORS = (RequestException, CommError)
 
+# wandb serves the last logged values of a run up to some minutes after the run ended.
+# A sweep is not ranked while the served history of a trial trained to completion stops short of its last value,
+# unless the trial ended longer ago than this
+HISTORY_SERVE_WAIT_S = 600
+
 
 class SweepReadError(RuntimeError):
     """A project's sweeps could not be read, so whether it has an active sweep is unknown."""
+
+
+class SweepHistoryPendingError(RuntimeError):
+    """wandb does not serve the whole sweep metric history of a trial trained to completion yet, so the best trial is unknown"""
 
 
 def _is_rate_limit(error: Exception) -> bool:
@@ -127,16 +136,59 @@ def is_trained_to_completion(run) -> bool:
     return run.state == "finished" and not run.summary.get(STOP_REQUESTED_SUMMARY_KEY, False)
 
 
-def _history_min(run) -> float:
-    """The lowest finite sweep metric a run logged, NaN when it logged none.
+def _heartbeat_age_s(run, now: datetime) -> float:
+    """Seconds from the last heartbeat of a run to now, infinity for a run without a heartbeat
+
+    The last heartbeat of a run that ended is the time it ended, to within the heartbeat interval.
+    """
+    heartbeat_at = run.heartbeat_at
+    if heartbeat_at is None:
+        return math.inf
+    heartbeat_dt = datetime.fromisoformat(heartbeat_at)
+    # wandb timestamps are UTC, with or without the Z suffix
+    if heartbeat_dt.tzinfo is None:
+        heartbeat_dt = heartbeat_dt.replace(tzinfo=UTC)
+    heartbeat_age = now - heartbeat_dt
+    return heartbeat_age.total_seconds()
+
+
+def _logged_value(value) -> float:
+    """A value of the sweep metric as a float, NaN for a non-finite one
+
+    wandb returns a logged NaN or infinity as a float or as a string, depending on the client.
+    """
+    is_finite = isinstance(value, int | float) and math.isfinite(value)
+    return float(value) if is_finite else math.nan
+
+
+def _logged_sweep_metric(run) -> list[float]:
+    """Every value of the sweep metric in the history wandb serves for a run, in logged order, NaN for a non-finite one"""
+    history_rows = run.scan_history(keys=[SWEEP_METRIC])
+    return [_logged_value(row[SWEEP_METRIC]) for row in history_rows]
+
+
+def _history_served_whole(run, logged_values: list[float]) -> bool:
+    """Whether the history wandb serves for a run ends at the last value of the sweep metric the run logged
+
+    A trial trained to completion validated at least once, so a history without a row is not served yet.
+    The run summary holds the last logged value, and a history that ends at another value is served in part.
+    wandb fills both after the run ended, so a history and a summary that are equally far behind read as whole.
+    """
+    if len(logged_values) == 0 or SWEEP_METRIC not in run.summary:
+        return False
+    summary_value = _logged_value(run.summary[SWEEP_METRIC])
+    last_served_value = logged_values[-1]
+    both_non_finite = math.isnan(summary_value) and math.isnan(last_served_value)
+    return both_non_finite or summary_value == last_served_value
+
+
+def _lowest_finite_value(logged_values: list[float]) -> float:
+    """Lowest finite value of the sweep metric a run logged, NaN when none is finite
 
     The run summary holds the last logged value instead,
     which for an early-stopped trial is patience validations past its best.
     """
-    history_rows = run.scan_history(keys=[SWEEP_METRIC])
-    history_values = [row[SWEEP_METRIC] for row in history_rows]
-    # wandb returns a logged NaN or infinity as a float or as a string, depending on the client
-    finite_values = [float(value) for value in history_values if isinstance(value, int | float) and math.isfinite(value)]
+    finite_values = [value for value in logged_values if math.isfinite(value)]
     return min(finite_values, default=math.nan)
 
 
@@ -151,9 +203,34 @@ def get_best_train_config(completed_runs: list, reference_train_config: TrainCon
     wandb returns a run config as JSON, where every dict key is a string.
     reference_train_config is the train config of the case, which launch_sweep derives the trial config from:
     the trial values are returned with its types (popsim restore_config_types), a swept value always the one of the trial.
+    Raises SweepHistoryPendingError while wandb does not serve the whole history of a trial trained to completion
+    (_history_served_whole) that ended less than HISTORY_SERVE_WAIT_S ago: it may be the best trial.
+    Past the wait such a trial ranks by the values wandb does serve, and is not eligible without a finite one.
     """
     trained_runs = [run for run in completed_runs if is_trained_to_completion(run)]
-    run_minima = {run.id: _history_min(run) for run in trained_runs}
+    run_logged_values = {run.id: _logged_sweep_metric(run) for run in trained_runs}
+    now = datetime.now(UTC)
+    awaited_run_names = []
+    overdue_run_names = []
+    for run in trained_runs:
+        if _history_served_whole(run, run_logged_values[run.id]):
+            continue
+        heartbeat_age_s = _heartbeat_age_s(run, now)
+        if heartbeat_age_s < HISTORY_SERVE_WAIT_S:
+            awaited_run_names.append(run.name)
+        else:
+            overdue_run_names.append(run.name)
+    if len(awaited_run_names) > 0:
+        raise SweepHistoryPendingError(
+            f"wandb does not serve the whole {SWEEP_METRIC} history yet of the trials {awaited_run_names}, "
+            f"which ended less than {HISTORY_SERVE_WAIT_S} s ago"
+        )
+    if len(overdue_run_names) > 0:
+        logger.warning(
+            f"wandb still does not serve the whole {SWEEP_METRIC} history of the trials {overdue_run_names}, "
+            f"{HISTORY_SERVE_WAIT_S} s after they ended. Ranking them by the values it serves"
+        )
+    run_minima = {run.id: _lowest_finite_value(run_logged_values[run.id]) for run in trained_runs}
     ranked_runs = [run for run in trained_runs if math.isfinite(run_minima[run.id])]
     if len(ranked_runs) == 0:
         return None
@@ -203,15 +280,8 @@ def has_live_agent_run(project: str, stall_s: float) -> bool:
     """
     now = datetime.now(UTC)
     for run in _project_runs(project):
-        heartbeat_at = run.heartbeat_at
-        if run.state != "running" or heartbeat_at is None:
-            continue
-        heartbeat_dt = datetime.fromisoformat(heartbeat_at)
-        # wandb timestamps are UTC, with or without the Z suffix
-        if heartbeat_dt.tzinfo is None:
-            heartbeat_dt = heartbeat_dt.replace(tzinfo=UTC)
-        heartbeat_age_s = (now - heartbeat_dt).total_seconds()
-        if heartbeat_age_s < stall_s:
+        heartbeat_age_s = _heartbeat_age_s(run, now)
+        if run.state == "running" and heartbeat_age_s < stall_s:
             return True
     return False
 

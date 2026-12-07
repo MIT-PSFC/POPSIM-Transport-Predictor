@@ -26,6 +26,11 @@ from transport_study.orchestration.slurm_utils import (
     TrainingDevices,
 )
 from transport_study.orchestration.study import Study, write_netcdf_atomic
+from transport_study.orchestration.wandb_utils import HISTORY_SERVE_WAIT_S
+from transport_study.tests.orchestration.fake_wandb import (
+    REFERENCE_TRAIN_CONFIG,
+    FakeRun,
+)
 from transport_study.tests.stubs import StubCase, open_launch_slots, with_seed_attrs
 
 
@@ -204,6 +209,26 @@ def test_tuning_case_reads_its_sweep_once_per_poll_interval(make_stub_study, mon
     assert len(read_times) == 3
     read_gaps = np.diff(read_times)
     assert (read_gaps >= config.sweep_poll_interval_s).all()
+
+
+def test_sweep_finalization_waits_for_unserved_trial_history(make_stub_study, monkeypatch):
+    """A finished trial whose val loss history wandb does not serve yet holds the finalization, and is ranked once it is served"""
+    case_a = StubCase(name="case.a", hyperparam=True)
+    study = make_stub_study([case_a])
+    monkeypatch.setattr(study, "make_train_config", lambda _case: REFERENCE_TRAIN_CONFIG)
+    run_older = FakeRun("older", [0.5], ended_s_ago=2 * HISTORY_SERVE_WAIT_S)
+    run_last_unserved = FakeRun("last", [0.2], served_rows=0)
+    sweep_runs = [run_older, run_last_unserved]
+    monkeypatch.setattr(study_module, "get_completed_runs", lambda project: sweep_runs)
+
+    assert not study._finalize_sweep(case_a, enable_parallelism=False, completed_runs=sweep_runs)
+    assert not study.tuned_config_path(case_a).exists()
+
+    sweep_runs[1] = FakeRun("last", [0.2])
+    assert study._finalize_sweep(case_a, enable_parallelism=False, completed_runs=sweep_runs)
+    tuned_config_path = study.tuned_config_path(case_a)
+    tuned_config = TrainConfig.load(str(tuned_config_path))
+    assert tuned_config.project == "last"
 
 
 def test_scheduler_failure_launches_nothing(make_stub_study, monkeypatch, quiet_scheduler):
