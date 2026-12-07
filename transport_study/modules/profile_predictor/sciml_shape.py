@@ -1,17 +1,20 @@
 from enum import IntEnum
+from typing import ClassVar
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
-from jaxtyping import Array
+from jaxtyping import Array, ArrayLike
 from loguru import logger
 from popsim import TimeIndepModule
 from popsim.basis import Basis1DProtocol, BSplineBasis, InterpedLinearBasis
+from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 
 from transport_study import RADIAL_DIM
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
     Inputs,
@@ -187,39 +190,92 @@ def pca_initial_guess(n_shapes: int, te_data: xr.DataArray, ne_data: xr.DataArra
 
 
 class ProfilePredictorSciMLShape(ProfilePredictor):
+    PARADIGM: ClassVar[str] = "sciml"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"shape-init-pca": "SciML shape (PCA)", "shape-init-kmeans": "SciML shape (k-means)"}
+    HAS_SHAPES: ClassVar[bool] = True
+    # How the network outputs combine the shapes of each model type, which also names the fit of its shape basis
+    SHAPE_TYPES: ClassVar[dict[str, ShapeType]] = {
+        "shape-init-pca": ShapeType.PCA_LIKE,
+        "shape-init-kmeans": ShapeType.CONVEX_COMBINATION,
+    }
+
+    nn: RtdMLP
     te_shapes: list[ProfileShape]
     ne_shapes: list[ProfileShape]
 
     shape_type: ShapeType = eqx.field(static=True)
 
-    def __init__(
-        self,
-        te_shapes: list[ProfileShape],
-        ne_shapes: list[ProfileShape],
-        nn_width: int,
-        nn_depth: int,
-        in_size: int,
-        shape_type: ShapeType,
-        rhogrid: tuple,
-        key: jax.random.PRNGKey,
-        normalizer: FeatureNormalizer,
-    ):
-        self.te_shapes = te_shapes
-        self.ne_shapes = ne_shapes
-        self.normalizer = normalizer
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        return {
+            **NN_INIT_DEFAULTS,
+            # The unit-integral training profiles the shape basis is fitted on
+            "te_shape_var": "t_e_shape",
+            "ne_shape_var": "n_e_shape",
+            "n_shapes": 3,
+        }
 
-        key, subkey = jax.random.split(key)
-        self.nn = RtdMLP(
-            in_size=in_size,
+    @classmethod
+    def init(
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+    ) -> "ProfilePredictorSciMLShape":
+        """Build the model with its shape basis fitted on the training shapes of fit_dl
+
+        Without fit_dl the shapes are zeros, a skeleton of the same structure for a restore to fill:
+        a transfer finetune dataset can also hold fewer samples than shapes.
+        """
+        n_shapes = model_init_config["n_shapes"]
+        shape_type = cls.SHAPE_TYPES[model_type]
+        if fit_dl is None:
+            rhogrid_jax = jnp.array(rhogrid)
+            te_shapes = [
+                ProfileShape.make_points(points=jnp.zeros_like(rhogrid_jax), grid=rhogrid_jax, normalize=False) for _ in range(n_shapes)
+            ]
+            ne_shapes = [
+                ProfileShape.make_points(points=jnp.zeros_like(rhogrid_jax), grid=rhogrid_jax, normalize=False) for _ in range(n_shapes)
+            ]
+        else:
+            te_data = fit_dl.ds[model_init_config["te_shape_var"]]
+            ne_data = fit_dl.ds[model_init_config["ne_shape_var"]]
+            sample_dim = fit_dl.dataset.training_metadata.sample_dim
+            if shape_type == ShapeType.PCA_LIKE:
+                te_shapes, ne_shapes = pca_initial_guess(n_shapes, te_data, ne_data, sample_dim)
+            else:
+                te_shapes, ne_shapes = kmeans_initial_guess(n_shapes, te_data, ne_data, sample_dim, seed=model_init_config["prng_seed"])
+
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        _key, subkey = jax.random.split(prng_key)
+        nn = RtdMLP(
+            in_size=model_init_config["in_size"],
             out_size=len(te_shapes) + len(ne_shapes) + 2,
-            width_size=nn_width,
-            depth=nn_depth,
+            width_size=model_init_config["nn_width"],
+            depth=model_init_config["nn_depth"],
             activation=Activation.RELU,
             final_activation=Activation.IDENTITY,
             key=subkey,
         )
-        self.shape_type = shape_type
-        self.rhogrid = rhogrid
+        return cls(
+            model_type=model_type,
+            rhogrid=static_rhogrid(rhogrid),
+            normalizer=normalizer,
+            nn=nn,
+            te_shapes=te_shapes,
+            ne_shapes=ne_shapes,
+            shape_type=shape_type,
+        )
+
+    def networks(self) -> tuple:
+        return (self.nn,)
+
+    def trainable_leaves(self, transfer: bool, model_init_config: dict) -> list:
+        """Network leaves, plus the shape points of a case that does not freeze them and is no transfer finetune
+
+        Never the rho grid of a shape (InterpedLinearBasis.grid).
+        """
+        if transfer or model_init_config["freeze_shapes"]:
+            return super().trainable_leaves(transfer, model_init_config)
+        shape_points = [shape.coeffs for shape in (*self.te_shapes, *self.ne_shapes)]
+        return self.leaves_of([self.nn, *shape_points])
 
     def __call__(self, inputs: Inputs | xr.Dataset, debug: bool = False) -> Outputs:
         if isinstance(inputs, xr.Dataset):
@@ -266,35 +322,3 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
 
         output_vector = jnp.concatenate([ne_points, te_points, corrections])
         return self.assemble_profile_outputs(output_vector, debug_info)
-
-    @classmethod
-    def init(
-        cls,
-        n_shapes: int,
-        rhogrid: Array,
-        nn_width: int,
-        nn_depth: int,
-        in_size: int,
-        shape_type: ShapeType,
-        prng_seed: int,
-        normalizer: FeatureNormalizer,
-    ) -> "ProfilePredictor":
-        rhogrid_jax = jnp.array(rhogrid)
-        rhogrid_tuple = static_rhogrid(rhogrid)
-        te_shapes = [
-            ProfileShape.make_points(points=jnp.zeros_like(rhogrid_jax), grid=rhogrid_jax, normalize=False) for _ in range(n_shapes)
-        ]
-        ne_shapes = [
-            ProfileShape.make_points(points=jnp.zeros_like(rhogrid_jax), grid=rhogrid_jax, normalize=False) for _ in range(n_shapes)
-        ]
-        return cls(
-            te_shapes=te_shapes,
-            ne_shapes=ne_shapes,
-            nn_width=nn_width,
-            nn_depth=nn_depth,
-            in_size=in_size,
-            shape_type=shape_type,
-            rhogrid=rhogrid_tuple,
-            key=jax.random.PRNGKey(prng_seed),
-            normalizer=normalizer,
-        )

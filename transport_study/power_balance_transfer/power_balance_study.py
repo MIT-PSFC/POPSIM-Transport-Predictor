@@ -13,11 +13,14 @@ from pydantic import Field
 
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import INPUT_NORMALIZATIONS, NORM_INPUT_VARS
-from transport_study.modules.power_balance.module import (
+from transport_study.modules.power_balance.models import (
+    COMPONENT_MODEL_TYPES,
+    MODEL_CLASS_BY_TYPE,
+    MODEL_TYPES,
     MODEL_TYPES_WITH_SUBMODULES,
     MULTIOBJECTIVE_MODEL_TYPES,
-    SUBMODULE_MODEL_TYPES,
 )
 from transport_study.modules.trb_utils import (
     MAX_PADDING_FRACTION_TRAIN,
@@ -27,7 +30,6 @@ from transport_study.modules.trb_utils import (
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
-    NN_INIT_DEFAULTS,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -43,11 +45,9 @@ from transport_study.power_balance_transfer.tables import SPEC as TABLE_SPEC
 # dataloader always pulls exactly these (the TRB adds ds_source_idx itself)
 POWER_BALANCE_INPUT_VARS = list(NORM_INPUT_VARS)
 
-# Purely data-driven model types, no submodules so nothing to freeze
-MODEL_TYPES_WITHOUT_SUBMODULES = ("mlp", "transformer")
-# Every model type a case of this study can have, the prereq submodules included
-STUDY_MODEL_TYPES = (*MODEL_TYPES_WITH_SUBMODULES, *MODEL_TYPES_WITHOUT_SUBMODULES, *SUBMODULE_MODEL_TYPES)
-# The measured powers, targets of the anchor terms in the training loss
+# Every model type a case of this study can have, the prereq components included
+STUDY_MODEL_TYPES = (*MODEL_TYPES, *COMPONENT_MODEL_TYPES)
+# The measured powers every case loads, targets of the anchor terms in the training loss of the models that predict them
 POWER_TARGET_VARS = ["power_ohm_MW", "power_radiated_MW"]
 
 
@@ -87,10 +87,6 @@ POWER_BALANCE_BATCH_SIZE = 512
 SCALAR_SUBMODULE_BATCH_SIZE = 2048
 
 POWER_BALANCE_TRB = "transport_study.modules.power_balance.trb.PowerBalanceTRB"
-# The stored energy and its freshness flag the Wtot loss reads, with the device label
-WTOT_TARGET_VARS = ["energy_mhd_MJ", "fresh_equilibrium", "ds_source_idx"]
-# The structured models add the measured powers, so the training loss anchors their submodule predictions to them
-STRUCTURED_TARGET_VARS = ["energy_mhd_MJ", "fresh_equilibrium", *POWER_TARGET_VARS, "ds_source_idx"]
 
 # Fallback loss hyperparameters of every power balance case run without a tuned config,
 # also those of the transport study's power balance pseudo-types (p_oh, p_rad, power_balance)
@@ -128,35 +124,59 @@ def scalar_submodule_train_spec(
             **dataloader_config_base,
             "batch_size": SCALAR_SUBMODULE_BATCH_SIZE,
         },
-        model_init_config={**NN_INIT_DEFAULTS, "data_normalization": data_normalization, "domain_adaptation": domain_adaptation},
+        model_init_config={
+            "model_type": submodule_type,
+            **NN_INIT_DEFAULTS,
+            "data_normalization": data_normalization,
+            "domain_adaptation": domain_adaptation,
+        },
     )
 
 
-def structured_power_balance_train_spec(
+def power_balance_train_spec(
     model_type: str,
     dataloader_config_base: dict,
     data_normalization: str,
     domain_adaptation: str | None,
     freeze_submodules: bool,
-    submodule_configs: dict[str, TrainConfig],
+    multiobjective: bool,
+    submodule_configs: dict[str, TrainConfig] | None,
 ) -> ModelTrainSpec:
-    """The spec of a sciml-taue-nn or sciml-taue-scalinglaw case over its restored p_oh / p_rad configs, for both studies."""
+    """Spec of a power balance model type, read from the declarations of its class, for both studies
+
+    submodule_configs: the restored p_oh / p_rad train configs of a model type that takes submodules, None for every other
+    """
+    model_class = MODEL_CLASS_BY_TYPE[model_type]
+    anchored_signals = list(model_class.ANCHORED_SIGNALS)
+    if multiobjective:
+        anchored_signals.extend(model_class.MULTIOBJECTIVE_SIGNALS)
+    dataloader_config = {
+        "input_vars": POWER_BALANCE_INPUT_VARS,
+        # The stored energy and its freshness flag the Wtot loss reads, the anchored signals, and the device label
+        "target_vars": ["energy_mhd_MJ", "fresh_equilibrium", *anchored_signals, "ds_source_idx"],
+        "state_vars": ["energy_mhd_MJ"],
+    }
+    # The dataloader drops the NaN slices of every loaded variable,
+    # so the measured powers a model does not anchor are loaded too and every model trains on the same segments
+    unanchored_power_vars = [power_var for power_var in POWER_TARGET_VARS if power_var not in anchored_signals]
+    if unanchored_power_vars:
+        dataloader_config["extra_vars"] = unanchored_power_vars
+    if model_class.HISTORY_VARS:
+        dataloader_config["history_vars"] = list(model_class.HISTORY_VARS)
+    model_init_config = {
+        "model_type": model_type,
+        "data_normalization": data_normalization,
+        "domain_adaptation": domain_adaptation,
+        **model_class.model_init_defaults(model_type),
+    }
+    if model_class.TAKES_SUBMODULES:
+        model_init_config |= {"freeze_submodules": freeze_submodules, "submodules": submodule_configs}
+    if model_class.MULTIOBJECTIVE_SIGNALS:
+        model_init_config["multiobjective"] = multiobjective
     return ModelTrainSpec(
         train_run_builder=POWER_BALANCE_TRB,
-        dataloader_config={
-            "input_vars": POWER_BALANCE_INPUT_VARS,
-            "target_vars": STRUCTURED_TARGET_VARS,
-            "state_vars": ["energy_mhd_MJ"],
-            **dataloader_config_base,
-        },
-        model_init_config={
-            "model_type": model_type,
-            "data_normalization": data_normalization,
-            "domain_adaptation": domain_adaptation,
-            "freeze_submodules": freeze_submodules,
-            **NN_INIT_DEFAULTS,
-            "submodules": submodule_configs,
-        },
+        dataloader_config={**dataloader_config, **dataloader_config_base},
+        model_init_config=model_init_config,
     )
 
 
@@ -175,9 +195,7 @@ class PowerBalanceStudy(Study):
     ##################
     class Config(CaseGridConfig):
         # The different cases being compared in this study
-        model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(
-            default_factory=lambda: ("sciml-taue-scalinglaw", "sciml-taue-nn", "mlp", "transformer")
-        )
+        model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: MODEL_TYPES)
         data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = Field(
             default_factory=lambda: INPUT_NORMALIZATIONS
         )
@@ -231,7 +249,7 @@ class PowerBalanceStudy(Study):
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
         # The p_oh / p_rad predictors the sciml types restore
-        RESTORED_MODEL_TYPES = SUBMODULE_MODEL_TYPES
+        RESTORED_MODEL_TYPES = COMPONENT_MODEL_TYPES
         # Unfrozen submodules and single-objective training are the defaults, so only the others show in the name
         STR_TOKEN_FIELDS = (
             ("norm_", "data_normalization"),
@@ -285,14 +303,14 @@ class PowerBalanceStudy(Study):
             # A multiobjective case's anchors take the huber deltas the hyperparam p_oh / p_rad cases were tuned with.
             # The model type guard matters when the hyperparam value is True, which pins the submodules' own flag True
             if self.model_type in MULTIOBJECTIVE_MODEL_TYPES and self.multiobjective:
-                return [self.hyperparam_case_of(submodule_type) for submodule_type in SUBMODULE_MODEL_TYPES]
+                return [self.hyperparam_case_of(submodule_type) for submodule_type in COMPONENT_MODEL_TYPES]
             return []
 
         def submodule_prereqs(self) -> list[Study.Case]:
             # The structured models restore pre-trained p_oh/p_rad submodules at the case's own model size,
             # so a sized case sizes the whole model
             if self.model_type in MODEL_TYPES_WITH_SUBMODULES:
-                return [self.replace_pinned(model_type=submodule_type) for submodule_type in SUBMODULE_MODEL_TYPES]
+                return [self.replace_pinned(model_type=submodule_type) for submodule_type in COMPONENT_MODEL_TYPES]
             return []
 
     #############
@@ -331,69 +349,23 @@ class PowerBalanceStudy(Study):
         return dict(POWER_BALANCE_LOSS_DEFAULTS)
 
     def model_train_spec(self, case: Case, dataloader_config_base: dict) -> ModelTrainSpec:
-        if case.model_type in SUBMODULE_MODEL_TYPES:
+        if case.model_type in COMPONENT_MODEL_TYPES:
             return scalar_submodule_train_spec(case.model_type, dataloader_config_base, case.data_normalization, case.domain_adaptation)
+        submodule_configs = None
         if case.model_type in MODEL_TYPES_WITH_SUBMODULES:
             submodule_configs = {
                 "p_oh_predictor": self.make_submodule_config(case, "p_oh"),
                 "p_rad_predictor": self.make_submodule_config(case, "p_rad"),
             }
-            return structured_power_balance_train_spec(
-                case.model_type,
-                dataloader_config_base,
-                case.data_normalization,
-                case.domain_adaptation,
-                case.freeze_submodules,
-                submodule_configs,
-            )
-        if case.model_type == "mlp":
-            return ModelTrainSpec(
-                train_run_builder=POWER_BALANCE_TRB,
-                dataloader_config={
-                    "input_vars": POWER_BALANCE_INPUT_VARS,
-                    "target_vars": WTOT_TARGET_VARS,
-                    "state_vars": ["energy_mhd_MJ"],
-                    # Unused by the model, but the dataloader drops the NaN slices of every loaded variable,
-                    # so the measured powers keep the training segments identical to the structured models'
-                    "extra_vars": POWER_TARGET_VARS,
-                    **dataloader_config_base,
-                },
-                model_init_config={
-                    "model_type": case.model_type,
-                    "data_normalization": case.data_normalization,
-                    "domain_adaptation": case.domain_adaptation,
-                    **NN_INIT_DEFAULTS,
-                },
-            )
-        if case.model_type == "transformer":
-            # The multiobjective head predicts the measured powers, so they are targets its training loss anchors.
-            # For the plain transformer they only keep the training segments identical to the structured models', see mlp
-            if case.multiobjective:
-                power_vars = {"target_vars": STRUCTURED_TARGET_VARS}
-            else:
-                power_vars = {"target_vars": WTOT_TARGET_VARS, "extra_vars": POWER_TARGET_VARS}
-            return ModelTrainSpec(
-                train_run_builder=POWER_BALANCE_TRB,
-                dataloader_config={
-                    "input_vars": POWER_BALANCE_INPUT_VARS,
-                    "state_vars": ["energy_mhd_MJ"],
-                    # The Wtot buffer starts as the measured Wtot of the steps before each sample
-                    "history_vars": ["energy_mhd_MJ"],
-                    **power_vars,
-                    **dataloader_config_base,
-                },
-                model_init_config={
-                    "model_type": case.model_type,
-                    "data_normalization": case.data_normalization,
-                    "domain_adaptation": case.domain_adaptation,
-                    "d_model": 16,  # Token embedding width
-                    "num_heads": 2,
-                    "history_len": 20,  # Attention window over past timesteps
-                    **NN_INIT_DEFAULTS,
-                    "multiobjective": case.multiobjective,
-                },
-            )
-        raise ValueError(f"Unknown model type: {case.model_type}")
+        return power_balance_train_spec(
+            case.model_type,
+            dataloader_config_base,
+            case.data_normalization,
+            case.domain_adaptation,
+            case.freeze_submodules,
+            case.multiobjective,
+            submodule_configs,
+        )
 
     ############
     # ANALYSIS #

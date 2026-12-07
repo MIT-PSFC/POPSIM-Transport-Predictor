@@ -17,18 +17,11 @@ from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
 )
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
-from transport_study.modules.transport_predictor.dd_transformer import (
-    TransportPredictorTransformer,
-)
+from transport_study.modules.transport_predictor.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.transport_predictor.module import (
+    TransportPredictor,
     TransportPredictorEnv,
     make_transport_nn_input_normalizer,
-)
-from transport_study.modules.transport_predictor.sciml_taue_shape import (
-    TransportPredictorSciMLTaueShape,
-)
-from transport_study.modules.transport_predictor.sciml_torax import (
-    TransportPredictorSciMLTorax,
 )
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
@@ -94,47 +87,22 @@ class TransportPredictorTRB(TrainRunBuilder):
         return get_time_dep_dataloaders(dataloader_config, TransportPredictorTRB.STUDY_TYPE)
 
     @staticmethod
-    def _build_module(train_dl: DataLoader, build_config: dict) -> Any:
+    def _build_module(train_dl: DataLoader, build_config: dict) -> TransportPredictor:
         """The transport predictor of build_config["model_type"] (see trb_utils.module_build_config)."""
         model_type = build_config["model_type"]
-        if model_type == "sciml":
-            power_balance, profile_predictor = _sciml_submodules(train_dl, build_config)
-            return TransportPredictorSciMLTaueShape.init(power_balance=power_balance, profile_predictor=profile_predictor)
-
-        # Stat stage (CORAL or z-score) on the 11 transport features, sciml has none of its own
-        normalizer = make_transport_nn_input_normalizer(
-            build_config["data_normalization"],
-            normalizer_fit_dataset(train_dl, build_config),
-            len(config.ds_source_to_idx),
-            target_device_idx(),
-        )
+        model_class = MODEL_CLASS_BY_TYPE[model_type]
+        normalizer = None
+        if model_class.NORMALIZES_INPUTS:
+            # Stat stage (CORAL or z-score) on the 11 transport features
+            normalizer = make_transport_nn_input_normalizer(
+                build_config["data_normalization"],
+                normalizer_fit_dataset(train_dl, build_config),
+                len(config.ds_source_to_idx),
+                target_device_idx(),
+            )
+        submodules = _sciml_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
-        if model_type == "transformer":
-            return TransportPredictorTransformer.init(
-                d_model=build_config["d_model"],
-                num_heads=build_config["num_heads"],
-                history_len=build_config["history_len"],
-                nn_width=build_config["nn_width"],
-                nn_depth=build_config["nn_depth"],
-                rhogrid=rhogrid,
-                normalizer=normalizer,
-                multiobjective=build_config["multiobjective"],
-                prng_seed=build_config["prng_seed"],
-            )
-        if model_type.startswith("torax-"):
-            return TransportPredictorSciMLTorax.init(
-                rhogrid=rhogrid,
-                torax_config=build_config["torax_config"],
-                nn_width=build_config["nn_width"],
-                nn_depth=build_config["nn_depth"],
-                prng_seed=build_config["prng_seed"],
-                normalizer=normalizer,
-                sim_dt=build_config["sim_dt"],
-                transport_model=model_type.removeprefix("torax-"),
-                geometry_builder=build_config["geometry_builder"],
-                delta_exponent=build_config["delta_exponent"],
-            )
-        raise ValueError(f"Invalid model type: {model_type}")
+        return model_class.init(model_type, build_config, rhogrid, normalizer, submodules)
 
     @staticmethod
     def model_init(train_dl: DataLoader, model_init_config: dict) -> TransportPredictorEnv:
@@ -157,7 +125,7 @@ class TransportPredictorTRB(TrainRunBuilder):
         transfer_checkpoint = transfer_checkpoint_to_restore(model_init_config)
         if transfer_checkpoint:
             env = restore_from_checkpoint(env, transfer_checkpoint)
-            if model_init_config["model_type"] == "sciml":
+            if env.module.TAKES_SUBMODULES:
                 env = eqx.tree_at(
                     lambda e: (e.module.power_balance, e.module.profile_predictor),
                     env,

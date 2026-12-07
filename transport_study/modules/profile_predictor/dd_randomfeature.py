@@ -1,11 +1,15 @@
+from typing import ClassVar
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
-from jaxtyping import Array
+from jaxtyping import Array, ArrayLike
+from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
@@ -33,45 +37,55 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
     The reservoir state is iterated to a washed-out state with a leaky tanh update,
     and only the linear readout (self.nn, an RtdMLP with depth=0) is trained.
     The reservoir weights (w_in, w_res, res_bias) are drawn once at init
-    and kept frozen by the trainable getter, which only exposes self.nn leaves.
+    and stay frozen: networks holds the readout alone, so trainable_leaves never selects them.
     So a sample's state never changes during training:
     model_init caches every sample's state on the loaders (RESERVOIR_STATE_VAR),
     and a batch carrying it skips the reservoir, which dominated the cost of every step.
     """
 
+    PARADIGM: ClassVar[str] = "dd"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"reservoir": "Data-driven random features"}
+
+    nn: RtdMLP  # Trainable linear readout
     w_in: Array  # Fixed random input weights (reservoir_size, 10)
     w_res: Array  # Fixed random recurrent weights (reservoir_size, reservoir_size)
     res_bias: Array  # Fixed random bias (reservoir_size,)
     n_steps: int = eqx.field(static=True)  # Reservoir update iterations before readout
     leak_rate: float = eqx.field(static=True)  # Leaky integration rate in (0, 1]
 
-    def __init__(
-        self,
-        reservoir_size: int,
-        rhogrid: tuple,
-        key: jax.random.PRNGKey,
-        normalizer: FeatureNormalizer,
-        spectral_radius: float = 0.9,
-        input_scaling: float = 0.5,
-        leak_rate: float = 1.0,
-        n_steps: int = 20,
-    ):
-        rhogrid_tuple = static_rhogrid(rhogrid)
-        self.normalizer = normalizer
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        return {
+            "prng_seed": NN_INIT_DEFAULTS["prng_seed"],
+            "reservoir_size": 128,  # Fixed random reservoir state dimension
+            "spectral_radius": 0.9,  # Contraction factor of the recurrent weights
+            "input_scaling": 0.5,  # Scale of the random input weights and bias
+            "leak_rate": 1.0,  # Leaky integration rate of the state update
+            "n_steps": 20,  # Reservoir iterations before readout
+        }
 
-        key_in, key_res, key_bias, key_out = jax.random.split(key, 4)
-        self.w_in = input_scaling * jax.random.uniform(key_in, (reservoir_size, N_NN_INPUTS), minval=-1.0, maxval=1.0)
-        w_res = jax.random.normal(key_res, (reservoir_size, reservoir_size))
+    @classmethod
+    def init(
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+    ) -> "ProfilePredictorRandomFeature":
+        rhogrid_tuple = static_rhogrid(rhogrid)
+        reservoir_size = model_init_config["reservoir_size"]
+        input_scaling = model_init_config["input_scaling"]
+
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        key_in, key_res, key_bias, key_out = jax.random.split(prng_key, 4)
+        w_in = input_scaling * jax.random.uniform(key_in, (reservoir_size, N_NN_INPUTS), minval=-1.0, maxval=1.0)
+        w_res_unscaled = jax.random.normal(key_res, (reservoir_size, reservoir_size))
         # Rescale the recurrent weights to the requested spectral radius (max |eigenvalue|).
         # A radius below 1 is the standard echo state heuristic for fading memory of the initial state,
         # though only a largest singular value below 1 guarantees a contracting update.
         # numpy at init time, general eigvals is host-side anyway.
-        eig_max = float(np.max(np.abs(np.linalg.eigvals(np.asarray(w_res)))))
-        self.w_res = w_res * (spectral_radius / eig_max)
-        self.res_bias = input_scaling * jax.random.uniform(key_bias, (reservoir_size,), minval=-1.0, maxval=1.0)
+        eig_max = float(np.max(np.abs(np.linalg.eigvals(np.asarray(w_res_unscaled)))))
+        w_res = w_res_unscaled * (model_init_config["spectral_radius"] / eig_max)
+        res_bias = input_scaling * jax.random.uniform(key_bias, (reservoir_size,), minval=-1.0, maxval=1.0)
 
-        # Trainable linear readout, depth=0 makes RtdMLP a single Linear layer
-        self.nn = RtdMLP(
+        # depth=0 makes RtdMLP a single Linear layer
+        nn = RtdMLP(
             in_size=reservoir_size,
             out_size=(len(rhogrid_tuple) * 2) + 2,  # +2 for the correction factors
             width_size=reservoir_size,
@@ -80,9 +94,20 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
             final_activation=Activation.IDENTITY,
             key=key_out,
         )
-        self.n_steps = n_steps
-        self.leak_rate = leak_rate
-        self.rhogrid = rhogrid_tuple
+        return cls(
+            model_type=model_type,
+            rhogrid=rhogrid_tuple,
+            normalizer=normalizer,
+            nn=nn,
+            w_in=w_in,
+            w_res=w_res,
+            res_bias=res_bias,
+            n_steps=model_init_config["n_steps"],
+            leak_rate=model_init_config["leak_rate"],
+        )
+
+    def networks(self) -> tuple:
+        return (self.nn,)
 
     def reservoir_state(self, nn_inputs: Array) -> Array:
         """Iterate the leaky tanh reservoir update to a washed-out state."""

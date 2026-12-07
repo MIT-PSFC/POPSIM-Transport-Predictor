@@ -3,19 +3,31 @@ from typing import Any
 
 from transport_study.modules.profile_predictor.module import NN_INPUT_SOURCE_VARS
 from transport_study.modules.profile_predictor.sciml_shape import ShapeType
-from transport_study.modules.profile_predictor.trb import (
-    ProfilePredictorTRB,
-    relaxation_time_step_calculator,
-)
 from transport_study.modules.trb_utils import ADAMW_DEFAULTS
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
+
+# Named by its path, the TrainRunBuilder imports the model classes, which read their defaults from this file
+PROFILE_PREDICTOR_TRB = "transport_study.modules.profile_predictor.trb.ProfilePredictorTRB"
 
 # Solver steps of the profile relaxation without a tuned config
 DEFAULT_N_SOLVER_STEPS = 8
 
+# Profile relaxation solver step [s].
+# The Pereverzev linear step makes the same progress per step at any dt,
+# so the step count alone sets how far the relaxation gets:
+# the output is n_solver_steps damped steps from the parabolic initial profiles, never a steady state.
+# 25 ms is the step the production relaxation was benchmarked at (8 steps, 0.2 s).
+RELAXATION_DT_S = 0.025
+
+
+def relaxation_time_step_calculator(n_solver_steps: int) -> dict:
+    """TORAX time_step_calculator entries of an n_solver_steps relaxation at the fixed RELAXATION_DT_S step"""
+    return {"t_final": n_solver_steps * RELAXATION_DT_S, "dt": RELAXATION_DT_S}
+
+
 PROFILE_PREDICTOR_SHAPE_INIT_CONFIG = {
     "project": "profile_predictor_shape_init",
-    "train_run_builder": ProfilePredictorTRB,
+    "train_run_builder": PROFILE_PREDICTOR_TRB,
     "max_epochs": 2,
     "epochs_per_val": 2,
     "checkpoint_dir": None,
@@ -217,7 +229,7 @@ TORAX_CONFIG_BASE: dict[str, Any] = {
         "t_initial": 0.0,
         # With the Pereverzev linear step above, every step makes the same progress at any dt,
         # so the relaxation is a fixed number of damped steps from the initial profiles rather than a steady state.
-        # The TRB sets the window from n_solver_steps at the fixed RELAXATION_DT_S (trb.relaxation_time_step_calculator)
+        # ProfilePredictorSciMLTorax.init sets the window from n_solver_steps at the fixed RELAXATION_DT_S
         **relaxation_time_step_calculator(DEFAULT_N_SOLVER_STEPS),
         "min_dt": 1e-3,
         # The linear solver never reports a failed step, so backtracking would only add its retry loop
@@ -231,7 +243,7 @@ TORAX_CONFIG_BASE: dict[str, Any] = {
 
 _PROFILE_PREDICTOR_TORAX_CONFIG_BASE: dict[str, Any] = {
     "project": "profile_predictor_torax",
-    "train_run_builder": ProfilePredictorTRB,
+    "train_run_builder": PROFILE_PREDICTOR_TRB,
     "max_epochs": 10,
     "epochs_per_val": 2,
     "checkpoint_dir": None,

@@ -24,6 +24,9 @@ from loguru import logger
 from PIL import Image
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
+from transport_study.modules.profile_predictor.sciml_torax import (
+    ProfilePredictorSciMLTorax,
+)
 from transport_study.modules.trb_utils import GRAD_RHO_MAX
 from transport_study.orchestration.case_reports import (
     TITLE_FONTSIZE,
@@ -289,7 +292,8 @@ def torax_relaxation_report(study, metrics_ds: xr.Dataset, figure_dir: Path):
         return
 
     model_types = np.atleast_1d(metrics_ds["model_type"].values).astype(str)
-    torax_mask = np.char.startswith(model_types, "torax-")
+    torax_model_types = list(ProfilePredictorSciMLTorax.MODEL_TYPES)
+    torax_mask = np.isin(model_types, torax_model_types)
     if not torax_mask.any():
         logger.info("No finished torax cases, skipping TORAX relaxation report")
         return
@@ -318,7 +322,7 @@ def torax_relaxation_report(study, metrics_ds: xr.Dataset, figure_dir: Path):
     time_s = float(ts_metrics.time[best_record])
     eval_time_idx = int(ts_metrics.eval_time_idx[best_record])
 
-    transport_model = case.model_type.removeprefix("torax-")
+    transport_model = ProfilePredictorSciMLTorax.TRANSPORT_MODELS[case.model_type]
     plot_path = Path(figure_dir) / "torax" / f"relaxation_{case}_shot{shot}_t{time_s:.3f}.png"
     # Skip the module restore and TORAX solve when the figure for this exact
     # case and timeslice is already on disk. If new results shift the best

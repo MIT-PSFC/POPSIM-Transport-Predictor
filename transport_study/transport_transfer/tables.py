@@ -13,7 +13,7 @@ A flat case_stats.csv with one row per case and every column is written next to 
 The frame, table and csv writing is the shared orchestration.tables machinery, this module only declares the spec.
 """
 
-from transport_study.modules.transport_predictor.module import SUBMODULE_MODEL_TYPES
+from transport_study.modules.transport_predictor.models import SUBMODULE_MODEL_TYPES
 from transport_study.orchestration.tables import ComparisonTableSpec
 from transport_study.transport_transfer.study_metrics import METRIC_NAMES
 

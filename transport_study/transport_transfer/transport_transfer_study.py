@@ -7,7 +7,6 @@ from typing import Annotated, ClassVar
 import fire
 import netCDF4  # noqa: F401
 from pydantic import Field
-from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
@@ -15,17 +14,16 @@ from transport_study.modules.normalization import (
     FEATURE_NORMALIZATIONS,
     INPUT_NORMALIZATIONS,
 )
-from transport_study.modules.profile_predictor.module import MODEL_TYPES_WITH_SHAPES
-from transport_study.modules.torax_common import (
-    TORAX_MODEL_TYPES,
-    VALID_GEOMETRY_BUILDERS,
-)
-from transport_study.modules.transport_predictor.module import (
+from transport_study.modules.power_balance import models as power_balance_models
+from transport_study.modules.profile_predictor import models as profile_models
+from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
+from transport_study.modules.transport_predictor.models import (
+    MODEL_CLASS_BY_TYPE,
+    MODEL_TYPES,
+    MODEL_TYPES_WITH_GEOMETRY,
+    MODEL_TYPES_WITH_SUBMODULES,
     MULTIOBJECTIVE_MODEL_TYPES,
     SUBMODULE_MODEL_TYPES,
-)
-from transport_study.modules.transport_predictor.train_configs import (
-    make_transport_torax_config,
 )
 from transport_study.modules.trb_utils import (
     MAX_PADDING_FRACTION_TRAIN,
@@ -36,7 +34,6 @@ from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
-    NN_INIT_DEFAULTS,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -48,8 +45,8 @@ from transport_study.power_balance_transfer.power_balance_study import (
     POWER_BALANCE_LOSS_DEFAULTS,
     SCALAR_SUBMODULE_SETTINGS,
     PowerBalanceStudy,
+    power_balance_train_spec,
     scalar_submodule_train_spec,
-    structured_power_balance_train_spec,
 )
 from transport_study.profile_transfer.profile_study import (
     PROFILE_BATCH_SIZE,
@@ -78,6 +75,7 @@ TRANSPORT_INPUT_VARS = [
 
 # Predicted profile channels (the loss and test eval compare against these)
 TRANSPORT_PROFILE_TARGETS = ["n_e_1e20", "t_e_keV"]
+TRANSPORT_TRB = "transport_study.modules.transport_predictor.trb.TransportPredictorTRB"
 
 # Everything the transport loss reads from the target side:
 # the profiles, their GP-fit gradients and every error bar (the chi validation loss divides by them),
@@ -89,9 +87,6 @@ TRANSPORT_TARGET_VARS = [*PROFILE_TARGET_VARS, "fresh_profile", "fresh_equilibri
 # The measured powers every top-level case loads (the stored energy is a state var of every case),
 # so the training segments are the same whatever a case anchors (a NaN in any loaded variable drops a segment)
 MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
-# The signals a multiobjective case anchors, the ones TORAX infers from its state.
-# No P_rad: the core radiation TORAX models is a few percent of the measured total, which the divertor and the edge dominate
-MULTIOBJECTIVE_TARGET_VARS = ["energy_mhd_MJ", "power_ohm_MW"]
 
 # Segment batch of the top-level cases, 22 batches per epoch on the hyperparam case.
 # No transport model's critical batch size was measured,
@@ -106,21 +101,19 @@ TRANSPORT_BATCH_SIZE = 1024
 # measured profiles (last transformer buffer row / torax initial condition), the stored
 # energy (sciml power balance state), and every scalar input plus the device
 # index (the torax sim-state variant builds a full TORAX initial state, which
-# needs the t0 inputs, see TransportPredictorEnv.create_state)
+# needs the t0 inputs, see TransportPredictorSciMLTorax.initial_state)
 TRANSPORT_STATE_VARS = ["energy_mhd_MJ", *TRANSPORT_PROFILE_TARGETS, *TRANSPORT_INPUT_VARS, "ds_source_idx"]
 
-# Model types that appear on the study's case grid
-TOP_LEVEL_MODEL_TYPES = ("transformer", "sciml", *TORAX_MODEL_TYPES)
-# Every model type a case of this study can have, the prereq pseudo types included
-STUDY_MODEL_TYPES = (*TOP_LEVEL_MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
+# Every model type a case of this study can have: the model types of the case grid (MODEL_TYPES), then the prereq pseudo types
+STUDY_MODEL_TYPES = (*MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
 # The submodule cases that train with power_balance_data_normalization instead of the study-wide data_normalization
 POWER_BALANCE_SUBMODULE_TYPES = ("power_balance", "p_oh", "p_rad")
 
 # Power balance variants allowed as the sciml stored-energy submodule (the
 # structured ones, so profile-loss gradients flow into physical parameters)
-VALID_POWER_BALANCE_MODEL_TYPES = ("sciml-taue-nn", "sciml-taue-scalinglaw")
+VALID_POWER_BALANCE_MODEL_TYPES = power_balance_models.MODEL_TYPES_WITH_SUBMODULES
 # Profile predictor variants allowed as the sciml profile submodule
-VALID_PROFILE_MODEL_TYPES = (*MODEL_TYPES_WITH_SHAPES, "mlp")
+VALID_PROFILE_MODEL_TYPES = (*profile_models.MODEL_TYPES_WITH_SHAPES, "mlp")
 # The shapes of a shape-init profile submodule are an initial-guess basis, not physics the sciml fine-tunes, so they stay frozen
 PROFILE_SUBMODULE_FREEZE_SHAPES = True
 
@@ -147,7 +140,7 @@ class TransportStudy(Study):
     ##################
     class Config(CaseGridConfig):
         # The different cases being compared in this study
-        model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: TOP_LEVEL_MODEL_TYPES)
+        model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: MODEL_TYPES)
         freeze_submodules_options: Annotated[tuple[bool, ...], CaseAxis("freeze_submodules")] = Field(default_factory=lambda: (False,))
         # Per-sample geometry builders to compare for torax-* model types,
         # ignored by every other model type (see VALID_GEOMETRY_BUILDERS)
@@ -269,11 +262,11 @@ class TransportStudy(Study):
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:
             pinned = super().pin_inapplicable_axes(fields)
-            # Only sciml has submodules to freeze
-            if fields["model_type"] != "sciml":
+            # Only the model types with submodules have any to freeze
+            if fields["model_type"] not in MODEL_TYPES_WITH_SUBMODULES:
                 pinned["freeze_submodules"] = config.hyperparam_freeze_submodules
-            # The geometry only enters the TORAX families
-            if fields["model_type"] not in TORAX_MODEL_TYPES:
+            # The geometry only enters the model types that build one
+            if fields["model_type"] not in MODEL_TYPES_WITH_GEOMETRY:
                 pinned["geometry_builder"] = "circular"
             if fields["model_type"] not in MULTIOBJECTIVE_MODEL_TYPES:
                 pinned["multiobjective"] = config.hyperparam_multiobjective
@@ -293,7 +286,7 @@ class TransportStudy(Study):
             # sciml restores a pre-trained power balance and profile predictor.
             # The power balance itself restores pre-trained p_oh/p_rad.
             # Every prereq is built at the case's own model size, so a sized case sizes the whole model.
-            if self.model_type == "sciml":
+            if self.model_type in MODEL_TYPES_WITH_SUBMODULES:
                 submodule_types = ("power_balance", "profile")
             elif self.model_type == "power_balance":
                 submodule_types = ("p_oh", "p_rad")
@@ -380,23 +373,7 @@ class TransportStudy(Study):
             },
         }
 
-    def _transport_dataloader_config(self, case: Case, dataloader_config_base: dict) -> dict:
-        """Dataloader config shared by every top-level transport model type.
-
-        A multiobjective case's anchored signals are targets, so the training loss anchors them.
-        The other measured powers ride along as extra_vars only to keep the segments of every case identical.
-        """
-        target_vars = [*TRANSPORT_TARGET_VARS, *(MULTIOBJECTIVE_TARGET_VARS if case.multiobjective else [])]
-        return {
-            "input_vars": TRANSPORT_INPUT_VARS,
-            "target_vars": target_vars,
-            "state_vars": TRANSPORT_STATE_VARS,
-            "extra_vars": [name for name in MEASURED_POWER_VARS if name not in target_vars],
-            **dataloader_config_base,
-        }
-
     def model_train_spec(self, case: Case, dataloader_config_base: dict) -> ModelTrainSpec:
-        trb = "transport_study.modules.transport_predictor.trb.TransportPredictorTRB"
         # The pseudo-types are built by the owning studies' builders, so they train exactly as those studies' cases do
         if case.model_type in SCALAR_SUBMODULE_SETTINGS:
             return scalar_submodule_train_spec(
@@ -407,13 +384,14 @@ class TransportStudy(Study):
                 "p_oh_predictor": self.make_submodule_config(case, "p_oh"),
                 "p_rad_predictor": self.make_submodule_config(case, "p_rad"),
             }
-            return structured_power_balance_train_spec(
+            return power_balance_train_spec(
                 config.power_balance_model_type,
                 {**dataloader_config_base, "batch_size": POWER_BALANCE_BATCH_SIZE},
                 config.power_balance_data_normalization,
                 case.domain_adaptation,
                 config.power_balance_freeze_submodules,
-                submodule_configs,
+                multiobjective=False,
+                submodule_configs=submodule_configs,
             )
         if case.model_type == "profile":
             return profile_train_spec(
@@ -424,66 +402,44 @@ class TransportStudy(Study):
                 freeze_shapes=PROFILE_SUBMODULE_FREEZE_SHAPES,
                 geometry_builder="circular",
             )
-        if case.model_type == "sciml":
-            return ModelTrainSpec(
-                train_run_builder=trb,
-                dataloader_config={
-                    **self._transport_dataloader_config(case, dataloader_config_base),
-                    # The measured stored energy and powers are extra targets
-                    # so the training loss can anchor the submodule
-                    # predictions to them (anchor_weight_* in the loss config)
-                    "target_vars": [*TRANSPORT_TARGET_VARS, "energy_mhd_MJ", *MEASURED_POWER_VARS],
-                    "extra_vars": [],
-                },
-                model_init_config={
-                    "model_type": case.model_type,
-                    "data_normalization": config.data_normalization,
-                    "domain_adaptation": case.domain_adaptation,
-                    "freeze_submodules": case.freeze_submodules,
-                    "prng_seed": NN_INIT_DEFAULTS["prng_seed"],
-                    "submodules": {
-                        "power_balance": self.make_submodule_config(case, "power_balance"),
-                        "profile_predictor": self.make_submodule_config(case, "profile"),
-                    },
-                },
-            )
-        if case.model_type == "transformer":
-            return ModelTrainSpec(
-                train_run_builder=trb,
-                dataloader_config={
-                    **self._transport_dataloader_config(case, dataloader_config_base),
-                    # The profile buffer starts as the measured profiles of the steps before each sample
-                    "history_vars": TRANSPORT_PROFILE_TARGETS,
-                },
-                model_init_config={
-                    "model_type": case.model_type,
-                    "data_normalization": config.data_normalization,
-                    "domain_adaptation": case.domain_adaptation,
-                    "d_model": 16,  # Token embedding width
-                    "num_heads": 2,
-                    "history_len": 20,  # Attention window over past profiles
-                    **NN_INIT_DEFAULTS,
-                    "multiobjective": case.multiobjective,
-                },
-            )
-        if case.model_type.startswith("torax-"):
-            transport_model = case.model_type.removeprefix("torax-")
-            return ModelTrainSpec(
-                train_run_builder=trb,
-                dataloader_config=self._transport_dataloader_config(case, dataloader_config_base),
-                model_init_config={
-                    "model_type": case.model_type,
-                    "data_normalization": config.data_normalization,
-                    "domain_adaptation": case.domain_adaptation,
-                    **NN_INIT_DEFAULTS,
-                    "torax_config": make_transport_torax_config(transport_model),
-                    "geometry_builder": case.geometry_builder,
-                    "delta_exponent": 2.0,
-                    # One TORAX solver step per dataset timestep
-                    "sim_dt": UNIFORM_TIMEBASE_DT,
-                },
-            )
-        raise ValueError(f"Unknown model type: {case.model_type}")
+
+        # A top-level model type, read from the declarations of its class
+        model_class = MODEL_CLASS_BY_TYPE[case.model_type]
+        anchored_signals = list(model_class.ANCHORED_SIGNALS)
+        if case.multiobjective:
+            anchored_signals.extend(model_class.MULTIOBJECTIVE_SIGNALS)
+        # The anchored signals are targets, so the training loss anchors the predictions of the model to them
+        target_vars = [*TRANSPORT_TARGET_VARS, *anchored_signals]
+        dataloader_config = {
+            "input_vars": TRANSPORT_INPUT_VARS,
+            "target_vars": target_vars,
+            "state_vars": TRANSPORT_STATE_VARS,
+            # The measured powers a case does not anchor are loaded too, only to keep the segments of every case identical
+            "extra_vars": [power_var for power_var in MEASURED_POWER_VARS if power_var not in target_vars],
+        }
+        if model_class.HISTORY_VARS:
+            dataloader_config["history_vars"] = list(model_class.HISTORY_VARS)
+        model_init_config = {
+            "model_type": case.model_type,
+            "data_normalization": config.data_normalization,
+            "domain_adaptation": case.domain_adaptation,
+            **model_class.model_init_defaults(case.model_type),
+        }
+        if model_class.TAKES_SUBMODULES:
+            model_init_config["freeze_submodules"] = case.freeze_submodules
+            model_init_config["submodules"] = {
+                "power_balance": self.make_submodule_config(case, "power_balance"),
+                "profile_predictor": self.make_submodule_config(case, "profile"),
+            }
+        if model_class.BUILDS_GEOMETRY:
+            model_init_config["geometry_builder"] = case.geometry_builder
+        if model_class.MULTIOBJECTIVE_SIGNALS:
+            model_init_config["multiobjective"] = case.multiobjective
+        return ModelTrainSpec(
+            train_run_builder=TRANSPORT_TRB,
+            dataloader_config={**dataloader_config, **dataloader_config_base},
+            model_init_config=model_init_config,
+        )
 
     ############
     # ANALYSIS #

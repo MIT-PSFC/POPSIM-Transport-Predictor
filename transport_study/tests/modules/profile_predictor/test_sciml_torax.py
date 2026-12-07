@@ -14,9 +14,6 @@ from torax import experimental as torax_experimental
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
 from transport_study.modules.profile_predictor.module import Inputs
-from transport_study.modules.profile_predictor.trb import (
-    relaxation_time_step_calculator,
-)
 from transport_study.modules.torax_common import (
     clamp_core_profiles,
 )
@@ -169,11 +166,12 @@ def test_clamp_core_profiles_is_identity_in_range(make_torax_module):
 
 
 def test_torax_n_solver_steps_from_time_step_window(make_torax_module):
-    """The relaxation scans exactly the steps of the time step window, and refuses a window that is not whole steps"""
-    module = make_torax_module("gyrobohm", time_step_overrides=relaxation_time_step_calculator(10))
+    """Relaxation scans exactly n_solver_steps, and refuses a window that is not whole steps"""
+    module = make_torax_module("gyrobohm", n_solver_steps=10)
     assert module.n_solver_steps == 10
+    # A window that starts off 0 is no longer n_solver_steps of the fixed step
     with pytest.raises(ValueError, match="whole number"):
-        make_torax_module("gyrobohm", time_step_overrides={"t_final": 0.19})
+        make_torax_module("gyrobohm", time_step_overrides={"t_initial": 0.01})
     with pytest.raises(ValueError, match="allow_backtracking"):
         make_torax_module("gyrobohm", time_step_overrides={"allow_backtracking": True})
 

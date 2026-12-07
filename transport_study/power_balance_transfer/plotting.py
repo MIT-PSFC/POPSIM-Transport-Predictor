@@ -10,12 +10,17 @@ dims case_idx, the case-grid coords and the err_E_D_S data vars.
 import numpy as np
 import xarray as xr
 
-from transport_study.modules.power_balance.module import SUBMODULE_MODEL_TYPES
+from transport_study.modules.model_types import model_labels
+from transport_study.modules.power_balance.models import (
+    COMPONENT_MODEL_TYPES,
+    MODEL_CLASSES,
+)
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,
     FREEZE_COLORS,
     FREEZE_LABELS,
+    MODEL_COLORS,
     MODEL_SIZE_COLORS,
     MODEL_SIZE_LABELS,
     MULTIOBJECTIVE_COLORS,
@@ -42,19 +47,8 @@ DOMAIN_LABELS = {
     "ts": "Per timeslice",
 }
 
-MODEL_COLORS = {
-    "sciml-taue-scalinglaw": "#8dff36",
-    "sciml-taue-nn": "#0095ff",
-    "mlp": "#ff4d4d",
-    "transformer": "#ffb347",
-}
-
-MODEL_LABELS = {
-    "sciml-taue-scalinglaw": "SciML (tau_e scaling law)",
-    "sciml-taue-nn": "SciML (tau_e NN)",
-    "mlp": "MLP",
-    "transformer": "Transformer",
-}
+# Label of every model type, as its class declares it
+MODEL_LABELS = model_labels(MODEL_CLASSES)
 
 
 def summary_series_stats(ds: xr.Dataset, metric: str, domain: str) -> tuple[np.ndarray, np.ndarray]:
@@ -97,7 +91,7 @@ LAYOUT = ComparisonLayout(
         "target_shot_order": ORDER_LABELS,
         "model_size": MODEL_SIZE_LABELS,
     },
-    excluded_model_types=SUBMODULE_MODEL_TYPES,
+    excluded_model_types=COMPONENT_MODEL_TYPES,
 )
 
 COMPARISON_FAMILIES = (

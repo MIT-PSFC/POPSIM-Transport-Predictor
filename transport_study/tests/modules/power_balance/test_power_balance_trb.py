@@ -210,9 +210,14 @@ def _scalar_inputs() -> InputNormalizer.Inputs:
     )
 
 
+# Model init config of a small network
+SMALL_NN_CONFIG = {"nn_width": 4, "nn_depth": 1, "prng_seed": 42}
+
+
 def _make_submodules() -> tuple[OhmicPower, RadiatedPower]:
-    p_oh = OhmicPower.init(nn_width=4, nn_depth=1, prng_seed=1, normalizer=make_normalizer("raw", None, 1, target_idx=0))
-    p_rad = RadiatedPower.init(nn_width=4, nn_depth=1, prng_seed=2, normalizer=make_normalizer("raw", None, 1, target_idx=0))
+    raw_normalizer = make_normalizer("raw", None, 1, target_idx=0)
+    p_oh = OhmicPower.init("p_oh", {**SMALL_NN_CONFIG, "prng_seed": 1}, raw_normalizer)
+    p_rad = RadiatedPower.init("p_rad", {**SMALL_NN_CONFIG, "prng_seed": 2}, raw_normalizer)
     return p_oh, p_rad
 
 
@@ -224,15 +229,9 @@ def test_structured_outputs_carry_submodule_predictions():
     expected_p_oh = p_oh(inputs).power_ohm_MW_pred
     expected_p_rad = p_rad(inputs).power_radiated_MW_pred
 
-    sciml = PowerBalanceSciMLTaueNN.init(
-        nn_width=4,
-        nn_depth=1,
-        p_oh_predictor=p_oh,
-        p_rad_predictor=p_rad,
-        normalizer=make_normalizer("raw", None, 1, target_idx=0),
-        prng_seed=42,
-    )
-    scalinglaw = PowerBalanceSciMLTaueScalingLaw.init(p_oh_predictor=p_oh, p_rad_predictor=p_rad)
+    raw_normalizer = make_normalizer("raw", None, 1, target_idx=0)
+    sciml = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, raw_normalizer, (p_oh, p_rad))
+    scalinglaw = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, (p_oh, p_rad))
     for module in (sciml, scalinglaw):
         _, output = module(state, inputs)
         assert np.isclose(float(output.power_ohm_MW_pred), float(expected_p_oh))
@@ -240,16 +239,15 @@ def test_structured_outputs_carry_submodule_predictions():
 
     # The models fed their own Wtot take a normalizer built with_energy
     energy_normalizer = make_normalizer("zscore", None, 1, target_idx=0, with_energy=True)
-    mlp = PowerBalanceMLP.init(nn_width=4, nn_depth=1, normalizer=energy_normalizer)
+    mlp = PowerBalanceMLP.init("mlp", SMALL_NN_CONFIG, energy_normalizer, None)
     _, output = mlp(state, inputs)
     assert np.isnan(float(output.power_ohm_MW_pred))
     assert np.isnan(float(output.power_radiated_MW_pred))
 
     transformer_state = PowerBalanceTransformer.State(energy_mhd_MJ=jnp.asarray(0.1), history=jnp.full((4,), 0.1))
     for predicts_powers in (False, True):
-        transformer = PowerBalanceTransformer.init(
-            d_model=8, num_heads=2, history_len=4, nn_width=4, nn_depth=1, normalizer=energy_normalizer, predicts_powers=predicts_powers
-        )
+        transformer_config = {"d_model": 8, "num_heads": 2, "history_len": 4, **SMALL_NN_CONFIG, "multiobjective": predicts_powers}
+        transformer = PowerBalanceTransformer.init("transformer", transformer_config, energy_normalizer, None)
         _, output = transformer(transformer_state, inputs)
         # Only the multiobjective head predicts the powers the training loss anchors
         assert np.isfinite(float(output.power_ohm_MW_pred)) == predicts_powers
@@ -258,7 +256,7 @@ def test_structured_outputs_carry_submodule_predictions():
 
 def test_mlp_feeds_back_its_predicted_wtot():
     """The mlp's dW/dt depends on its own state, without that feedback a rollout is an open-loop integrator."""
-    mlp = PowerBalanceMLP.init(nn_width=4, nn_depth=1, normalizer=make_normalizer("raw", None, 1, target_idx=0))
+    mlp = PowerBalanceMLP.init("mlp", SMALL_NN_CONFIG, make_normalizer("raw", None, 1, target_idx=0), None)
     inputs = _scalar_inputs()
 
     state_dot_low, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.05)), inputs)
@@ -360,7 +358,7 @@ def test_grouped_adamw_labels_transfer_partition():
 def test_scaling_law_coefficients_skip_weight_decay():
     """With zero gradients the AdamW step is pure weight decay, which the submodule NNs take and the scaling law does not."""
     p_oh, p_rad = _make_submodules()
-    model = PowerBalanceSciMLTaueScalingLaw.init(p_oh_predictor=p_oh, p_rad_predictor=p_rad)
+    model = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, (p_oh, p_rad))
     trainable, _ = make_partition_by_members(lambda m: m)(model)
     optimizer = PowerBalanceTRB.get_optimizer({**OPTIMIZER_CONFIG, "weight_decay": 0.1})
     opt_state = optimizer.init(trainable)

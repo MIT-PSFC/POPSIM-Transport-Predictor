@@ -12,31 +12,22 @@ from transport_study.modules.profile_predictor.dd_randomfeature import (
 from transport_study.modules.profile_predictor.module import N_NN_INPUTS
 from transport_study.modules.profile_predictor.sciml_shape import (
     ProfilePredictorSciMLShape,
-    ShapeType,
 )
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 
-MODULE_BUILDERS = {
-    "mlp": lambda: ProfilePredictorMLP(
-        nn_width=4,
-        nn_depth=2,
-        rhogrid=tuple(RHO_GRID.tolist()),
-        key=jax.random.PRNGKey(0),
-        normalizer=CoralFeatureNormalizer.identity(2, N_NN_INPUTS),
-    ),
-    "reservoir": lambda: ProfilePredictorRandomFeature(
-        reservoir_size=16,
-        rhogrid=tuple(RHO_GRID.tolist()),
-        key=jax.random.PRNGKey(0),
-        normalizer=CoralFeatureNormalizer.identity(2, N_NN_INPUTS),
-    ),
+# The model classes with one network and their model init configs, small
+MODEL_CLASSES = {"mlp": ProfilePredictorMLP, "reservoir": ProfilePredictorRandomFeature}
+MODEL_INIT_CONFIGS = {
+    "mlp": {"nn_width": 4, "nn_depth": 2, "prng_seed": 0},
+    "reservoir": {**ProfilePredictorRandomFeature.model_init_defaults("reservoir"), "reservoir_size": 16, "prng_seed": 0},
 }
 
 
-@pytest.mark.parametrize("model_type", list(MODULE_BUILDERS))
+@pytest.mark.parametrize("model_type", list(MODEL_CLASSES))
 def test_transfer_trains_only_the_last_layer(model_type):
     """The reservoir weights and the normalizer statistics restored from the pretrain stay frozen, as do the earlier layers."""
-    module = MODULE_BUILDERS[model_type]()
+    normalizer = CoralFeatureNormalizer.identity(2, N_NN_INPUTS)
+    module = MODEL_CLASSES[model_type].init(model_type, MODEL_INIT_CONFIGS[model_type], RHO_GRID, normalizer, None)
     get_trainable = ProfilePredictorTRB.get_trainable_getter({"model_type": model_type, "domain_adaptation": "transfer"})
 
     trainable = get_trainable(module)
@@ -49,16 +40,9 @@ def test_transfer_trains_only_the_last_layer(model_type):
 def test_shape_init_trains_the_network_and_unfrozen_shape_points(freeze_shapes):
     """The network always trains and the shape points only with freeze_shapes off,
     never the rho grid a shape is interpolated on or the normalizer statistics."""
-    module = ProfilePredictorSciMLShape.init(
-        n_shapes=2,
-        rhogrid=RHO_GRID,
-        nn_width=4,
-        nn_depth=2,
-        in_size=N_NN_INPUTS,
-        shape_type=ShapeType.CONVEX_COMBINATION,
-        prng_seed=0,
-        normalizer=CoralFeatureNormalizer.identity(2, N_NN_INPUTS),
-    )
+    model_init_config = {"n_shapes": 2, "nn_width": 4, "nn_depth": 2, "in_size": N_NN_INPUTS, "prng_seed": 0}
+    normalizer = CoralFeatureNormalizer.identity(2, N_NN_INPUTS)
+    module = ProfilePredictorSciMLShape.init("shape-init-kmeans", model_init_config, RHO_GRID, normalizer, None)
     get_trainable = ProfilePredictorTRB.get_trainable_getter(
         {"model_type": "shape-init-kmeans", "domain_adaptation": None, "freeze_shapes": freeze_shapes}
     )

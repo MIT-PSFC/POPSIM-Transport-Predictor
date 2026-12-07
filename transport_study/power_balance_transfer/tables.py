@@ -14,7 +14,7 @@ A flat case_stats.csv with one row per case and every column is written next to 
 The frame, table and csv writing is the shared orchestration.tables machinery, this module only declares the spec.
 """
 
-from transport_study.modules.power_balance.module import SUBMODULE_MODEL_TYPES
+from transport_study.modules.power_balance.models import COMPONENT_MODEL_TYPES
 from transport_study.orchestration.tables import ComparisonTableSpec
 from transport_study.power_balance_transfer.study_metrics import METRIC_NAMES
 
@@ -71,5 +71,5 @@ SPEC = ComparisonTableSpec(
     ),
     stage_metrics=METRIC_NAMES,
     # Submodule prereq cases predict other signals, their errors are not comparable to the main models
-    excluded_model_types=SUBMODULE_MODEL_TYPES,
+    excluded_model_types=COMPONENT_MODEL_TYPES,
 )

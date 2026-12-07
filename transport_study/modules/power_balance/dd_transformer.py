@@ -1,11 +1,14 @@
+from typing import ClassVar
+
 import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array
+from jaxtyping import Array, ArrayLike
 from popsim import discrete_no_save_field
 from popsim.ml.dataloading import HISTORY_VAR_SUFFIX
 
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import N_FEATURES, InputNormalizer
 from transport_study.modules.power_balance.module import (
     PowerBalance,
@@ -42,6 +45,14 @@ class PowerBalanceTransformer(PowerBalance):
     P_oh and P_rad on the same normalized power scale as dW/dt.
     They do not enter the Wtot update, they only give the training loss extra targets to anchor.
     """
+
+    PARADIGM: ClassVar[str] = "dd"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"transformer": "Data-driven transformer"}
+    TAKES_ENERGY_INPUT: ClassVar[bool] = True
+    # The measured powers the two extra head outputs of a multiobjective case predict
+    MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("power_ohm_MW", "power_radiated_MW")
+    # The Wtot buffer starts as the measured Wtot of the steps before each sample
+    HISTORY_VARS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ",)
 
     normalizer: InputNormalizer
     feature_embed: eqx.nn.Linear
@@ -91,32 +102,38 @@ class PowerBalanceTransformer(PowerBalance):
         return state_out, output
 
     @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        return {
+            "d_model": 16,  # Token embedding width
+            "num_heads": 2,
+            "history_len": 20,  # Attention window over past timesteps
+            **NN_INIT_DEFAULTS,
+        }
+
+    @classmethod
     def init(
-        cls,
-        d_model: int,
-        num_heads: int,
-        history_len: int,
-        nn_width: int,
-        nn_depth: int,
-        normalizer: InputNormalizer,
-        predicts_powers: bool,
-        prng_seed: int = 42,
+        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
     ) -> "PowerBalanceTransformer":
-        key_embed, key_wtot, key_pos, key_attn, key_head = jax.random.split(jax.random.PRNGKey(prng_seed), 5)
+        d_model = model_init_config["d_model"]
+        history_len = model_init_config["history_len"]
+        predicts_powers = model_init_config["multiobjective"]
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        key_embed, key_wtot, key_pos, key_attn, key_head = jax.random.split(prng_key, 5)
         feature_embed = eqx.nn.Linear(N_FEATURES, d_model, key=key_embed)
         wtot_embed = eqx.nn.Linear(1, d_model, key=key_wtot)
         # Small random init breaks slot symmetry when the buffer holds a constant history
         # (a sample at the start of a shot)
         pos_embed = 0.02 * jax.random.normal(key_pos, (history_len, d_model))
-        attention = eqx.nn.MultiheadAttention(num_heads=num_heads, query_size=d_model, key=key_attn)
+        attention = eqx.nn.MultiheadAttention(num_heads=model_init_config["num_heads"], query_size=d_model, key=key_attn)
         head = eqx.nn.MLP(
             in_size=d_model,
             out_size=3 if predicts_powers else 1,
-            width_size=nn_width,
-            depth=nn_depth,
+            width_size=model_init_config["nn_width"],
+            depth=model_init_config["nn_depth"],
             key=key_head,
         )
         return cls(
+            model_type=model_type,
             normalizer=normalizer,
             feature_embed=feature_embed,
             wtot_embed=wtot_embed,
@@ -127,3 +144,25 @@ class PowerBalanceTransformer(PowerBalance):
             d_model=d_model,
             predicts_powers=predicts_powers,
         )
+
+    def initial_state(self, observations: dict[str, ArrayLike]) -> "PowerBalanceTransformer.State":
+        # Seed the Wtot history with the measured Wtot of the steps before the sample, most recent last.
+        # The dataloader repeats the first step of a shot where the shot has no earlier step
+        history_measured = jnp.asarray(observations[WTOT_HISTORY_VAR].data)
+        if history_measured.shape[-1] < self.history_len:
+            num_steps_held = history_measured.shape[-1]
+            raise ValueError(f"The dataloader holds {num_steps_held} steps of Wtot history, the transformer needs {self.history_len}.")
+        history = history_measured[..., -self.history_len :]
+        energy_mhd_MJ = jnp.asarray(observations["energy_mhd_MJ"].data)
+        return PowerBalanceTransformer.State(energy_mhd_MJ=energy_mhd_MJ, history=history)
+
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        if transfer:
+            return [self.head.layers[-1].weight, self.head.layers[-1].bias]
+        return {
+            "feature_embed": eqx.filter(self.feature_embed, eqx.is_inexact_array),
+            "wtot_embed": eqx.filter(self.wtot_embed, eqx.is_inexact_array),
+            "pos_embed": self.pos_embed,
+            "attention": eqx.filter(self.attention, eqx.is_inexact_array),
+            "head": eqx.filter(self.head, eqx.is_inexact_array),
+        }

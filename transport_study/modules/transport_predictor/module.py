@@ -1,3 +1,4 @@
+import abc
 from typing import ClassVar
 
 import chex
@@ -13,6 +14,7 @@ from popsim.simulate import StepperType
 from scipy.constants import eV
 
 from transport_study.modules import plasma_parameters
+from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
     FeatureNormalizer,
     InputNormalizer,
@@ -20,7 +22,7 @@ from transport_study.modules.normalization import (
     flat_columns,
     make_feature_normalizer,
 )
-from transport_study.modules.power_balance.module import PowerBalance, PowerBalanceEnv
+from transport_study.modules.power_balance.module import PowerBalance
 
 # Namespace import: the profile predictor also names its input dataclass
 # Inputs, and a from-import alias makes ruff and isort fight over sorting
@@ -29,15 +31,7 @@ from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
     NN_INPUT_NAMES,
 )
-from transport_study.modules.torax_common import TAU_REF_S, TORAX_MODEL_TYPES
-
-# Submodule pseudo-model-types of the sciml prereq cases:
-# sciml -> power_balance + profile, power_balance -> p_oh + p_rad
-SUBMODULE_MODEL_TYPES = ("power_balance", "profile", "p_oh", "p_rad")
-# Model types the multiobjective case axis applies to, each also outputs the stored energy and the ohmic power:
-# the transformer from two more head outputs, TORAX from its own post-processing of the state
-MULTIOBJECTIVE_MODEL_TYPES = ("transformer", *TORAX_MODEL_TYPES)
-
+from transport_study.modules.torax_common import TAU_REF_S
 
 # Positivity floor for the profile outputs, ne [1e20 m^-3] and te [keV]
 MIN_PROFILE = 1e-3
@@ -262,11 +256,14 @@ class Output:
     debug_info: dict | None = no_save_field(default=None)
 
 
-class TransportPredictor(TimeDepModule):
+class TransportPredictor(TimeDepModule, DeclaresModelTypes):
     """Base for the time-dependent profile predictors.
 
     Inputs are always in physical units plus the device index.
     Subclasses define their own State: (stored energy, profile history buffer, TORAX internals).
+
+    A subclass declares its model types (DeclaresModelTypes) and what the study and the TRB must prepare for it in the ClassVars below,
+    and implements init, initial_state, trainable_leaves, and __call__.
     """
 
     # A TimeDepModule exposes its State, Inputs, and Output classes as class attributes.
@@ -277,6 +274,57 @@ class TransportPredictor(TimeDepModule):
     # Stepper the module runs under.
     # SIMPLE_EULER integrates a continuous state and takes a discrete field as the next state
     STEPPER_TYPE: ClassVar[StepperType] = StepperType.SIMPLE_EULER
+    # Composed of a trained power balance and a trained profile predictor, each a prereq case handed to init
+    TAKES_SUBMODULES: ClassVar[bool] = False
+    # False for a model without a feature normalizer, init is then handed None
+    NORMALIZES_INPUTS: ClassVar[bool] = True
+    # Builds a geometry per step, so the geometry_builder case axis applies
+    BUILDS_GEOMETRY: ClassVar[bool] = False
+    # Measured signals the training loss anchors the predictions of the model to, in every case
+    ANCHORED_SIGNALS: ClassVar[tuple[str, ...]] = ()
+    # Signals anchored in a multiobjective case alone, a model with none ignores the multiobjective case axis
+    MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ()
+    # Signals whose measured values before each sample the dataloader attaches (history_vars)
+    HISTORY_VARS: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        """Model init config entries of model_type that no case axis sets, before any tuned config"""
+        return dict(NN_INIT_DEFAULTS)
+
+    @classmethod
+    @abc.abstractmethod
+    def init(
+        cls,
+        model_type: str,
+        model_init_config: dict,
+        rhogrid: ArrayLike,
+        normalizer: FeatureNormalizer | None,
+        submodules: tuple | None,
+    ) -> "TransportPredictor":
+        """Build the model of model_type from its model init config
+
+        normalizer: fitted stat stage over the transport features, None when NORMALIZES_INPUTS is False
+        submodules: the (power balance, profile predictor) modules, None unless TAKES_SUBMODULES
+        """
+
+    @abc.abstractmethod
+    def initial_state(self, observations: dict[str, ArrayLike]):
+        """State at the start of a sample, from the measured signals the dataloader hands over
+
+        The state_init_vars of the dataloader carry the t0 slice of the profiles, the stored energy, and every scalar input,
+        and the history_vars of a model with HISTORY_VARS the measured steps before the sample.
+        """
+
+    @abc.abstractmethod
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        """Trainable leaves for the optimizer partition, the last layers alone in a transfer finetune
+
+        Selects NN leaves explicitly, never whole modules:
+        normalizer statistics are ordinary array leaves on every module and must stay frozen
+        (a broad eqx.filter over a module would silently train them).
+        freeze_submodules: names of the power balance submodules kept out of the selection (FREEZABLE_SUBMODULES)
+        """
 
     @staticmethod
     def positive_profiles(ne: Array, te: Array):
@@ -299,17 +347,13 @@ class TransportPredictor(TimeDepModule):
 class TransportPredictorEnv(ModuleTrainingEnv):
     """Training environment shared by every transport predictor architecture.
 
-    State seeding uses the measured signals at the segment start,
-    and for the transformer also the measured profiles of the steps before it (the history_vars of its dataloader config):
-    the state_init_vars of the dataloader carry the t0 slice of the profiles, the stored energy,
-    and every scalar input (the TORAX seed needs them),
+    The module seeds its state from the measured signals at the segment start (TransportPredictor.initial_state),
     so create_state never has to slice the time axis itself.
     """
 
     module: TransportPredictor
     domain_adaptation: str | None = eqx.field(static=True, kw_only=True)
-    # The power balance submodules a sciml case keeps out of the trainable selection (FREEZABLE_SUBMODULES),
-    # handed to its PowerBalanceEnv
+    # The power balance submodules a case keeps out of the trainable selection (FREEZABLE_SUBMODULES)
     freeze_submodules: list[str] = eqx.field(static=True, default_factory=list)
     # Always the STEPPER_TYPE of the module, so no caller can pair a module with a stepper it cannot run under
     stepper: StepperType = eqx.field(static=True, init=False)
@@ -318,48 +362,7 @@ class TransportPredictorEnv(ModuleTrainingEnv):
         self.stepper = self.module.STEPPER_TYPE
 
     def create_state(self, observations: dict[str, ArrayLike], inputs: dict[str, ArrayLike]):
-        # The model files import this module, so the env imports them where it branches on the model
-        from transport_study.modules.transport_predictor.dd_transformer import (
-            NE_HISTORY_VAR,
-            TE_HISTORY_VAR,
-            TransportPredictorTransformer,
-        )
-        from transport_study.modules.transport_predictor.sciml_taue_shape import (
-            TransportPredictorSciMLTaueShape,
-        )
-        from transport_study.modules.transport_predictor.sciml_torax import (
-            TransportPredictorSciMLTorax,
-        )
-
-        # asarray: eager callers hand numpy-backed xr data, and the modules
-        # index the carried state with jax-only ops (.at)
-        ne0 = jnp.asarray(observations["n_e_1e20"].data)
-        te0 = jnp.asarray(observations["t_e_keV"].data)
-
-        if isinstance(self.module, TransportPredictorTransformer):
-            # The last buffer row is the profile of the current step, the measured one at the sample start.
-            # The rows before it are the measured profiles of the steps before the sample, most recent last.
-            # The dataloader repeats the first step of a shot where the shot has no earlier step
-            ne_history = jnp.asarray(observations[NE_HISTORY_VAR].data)
-            te_history = jnp.asarray(observations[TE_HISTORY_VAR].data)
-            rows_measured = jnp.concatenate([ne_history, te_history], axis=-1)
-            num_rows_held = rows_measured.shape[0]
-            num_rows_before = self.module.history_len - 1
-            if num_rows_held < num_rows_before:
-                raise ValueError(f"The dataloader holds {num_rows_held} steps of profile history, the transformer needs {num_rows_before}.")
-            rows_before = rows_measured[num_rows_held - num_rows_before :]
-            row_now = jnp.concatenate([ne0, te0])
-            profiles = jnp.concatenate([rows_before, row_now[jnp.newaxis, :]], axis=0)
-            return TransportPredictorTransformer.State(profiles=profiles)
-
-        if isinstance(self.module, TransportPredictorSciMLTaueShape):
-            return PowerBalance.State(energy_mhd_MJ=observations["energy_mhd_MJ"].data)
-
-        if isinstance(self.module, TransportPredictorSciMLTorax):
-            inputs_initial = self.create_inputs(observations)
-            return self.module.seed_state(inputs_initial, ne0, te0)
-
-        raise ValueError(f"Unknown transport predictor module type: {type(self.module)}")
+        return self.module.initial_state(observations)
 
     @staticmethod
     def create_inputs(inputs: dict[str, ArrayLike]):
@@ -382,59 +385,4 @@ class TransportPredictorEnv(ModuleTrainingEnv):
         )
 
     def get_trainable(self):
-        """Trainable leaves for the optimizer partition.
-
-        Selects NN leaves explicitly, never whole modules: normalizer
-        statistics are ordinary array leaves on every module and must stay
-        frozen (a broad eqx.filter over a module would silently train them).
-        The sciml power balance selection is delegated to PowerBalanceEnv so
-        the two studies can never drift apart on what counts as trainable.
-        """
-        from transport_study.modules.transport_predictor.dd_transformer import (
-            TransportPredictorTransformer,
-        )
-        from transport_study.modules.transport_predictor.sciml_taue_shape import (
-            TransportPredictorSciMLTaueShape,
-        )
-        from transport_study.modules.transport_predictor.sciml_torax import (
-            TransportPredictorSciMLTorax,
-        )
-
-        if self.domain_adaptation == "transfer":
-            last_layer_leaves = []
-            if isinstance(self.module, TransportPredictorTransformer):
-                last_layer_leaves += [
-                    self.module.head.layers[-1].weight,
-                    self.module.head.layers[-1].bias,
-                ]
-            if isinstance(self.module, TransportPredictorSciMLTorax):
-                for nn in (self.module.nn_transport, self.module.nn_sources, self.module.nn_edge):
-                    last_layer_leaves += [nn.layers[-1].weight, nn.layers[-1].bias]
-            if isinstance(self.module, TransportPredictorSciMLTaueShape):
-                pb_env = PowerBalanceEnv(
-                    module=self.module.power_balance,
-                    domain_adaptation="transfer",
-                    freeze_submodules=self.freeze_submodules,
-                )
-                last_layer_leaves += pb_env.get_trainable()
-                nn = self.module.profile_predictor.nn
-                last_layer_leaves += [nn.layers[-1].weight, nn.layers[-1].bias]
-            return last_layer_leaves
-
-        trainable_leaves = {}
-        if isinstance(self.module, TransportPredictorTransformer):
-            for name in ("feature_embed", "profile_embed", "pos_embed", "attention", "head"):
-                trainable_leaves[name] = eqx.filter(getattr(self.module, name), eqx.is_inexact_array)
-        elif isinstance(self.module, TransportPredictorSciMLTorax):
-            for name in ("nn_transport", "nn_sources", "nn_edge"):
-                trainable_leaves[name] = eqx.filter(getattr(self.module, name), eqx.is_inexact_array)
-        elif isinstance(self.module, TransportPredictorSciMLTaueShape):
-            pb_env = PowerBalanceEnv(
-                module=self.module.power_balance,
-                domain_adaptation=self.domain_adaptation,
-                freeze_submodules=self.freeze_submodules,
-            )
-            trainable_leaves["power_balance"] = pb_env.get_trainable()
-            trainable_leaves["profile_predictor"] = eqx.filter(self.module.profile_predictor.nn, eqx.is_inexact_array)
-
-        return trainable_leaves
+        return self.module.trainable_leaves(self.domain_adaptation == "transfer", self.freeze_submodules)

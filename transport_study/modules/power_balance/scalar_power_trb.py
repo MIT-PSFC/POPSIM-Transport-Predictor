@@ -54,12 +54,7 @@ class ScalarPowerTRB(TrainRunBuilder):
             len(config.ds_source_to_idx),
             target_device_idx(),
         )
-        module = cls.MODULE_CLS.init(
-            nn_width=model_init_config["nn_width"],
-            nn_depth=model_init_config["nn_depth"],
-            prng_seed=model_init_config["prng_seed"],
-            normalizer=normalizer,
-        )
+        module = cls.MODULE_CLS.init(model_init_config["model_type"], model_init_config, normalizer)
         transfer_checkpoint = transfer_checkpoint_to_restore(model_init_config)
         if transfer_checkpoint:
             module = restore_from_checkpoint(module, transfer_checkpoint)

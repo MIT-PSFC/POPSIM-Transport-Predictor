@@ -15,12 +15,17 @@ import numpy as np
 import xarray as xr
 from loguru import logger
 
-from transport_study.modules.profile_predictor.module import MODEL_TYPES_WITH_SHAPES
-from transport_study.modules.torax_common import TORAX_MODEL_TYPES
+from transport_study.modules.model_types import model_labels
+from transport_study.modules.profile_predictor.models import (
+    MODEL_CLASSES,
+    MODEL_TYPES_WITH_GEOMETRY,
+    MODEL_TYPES_WITH_SHAPES,
+)
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,
     DIVERGED_THRESHOLD,
+    MODEL_COLORS,
     MODEL_SIZE_COLORS,
     MODEL_SIZE_LABELS,
     NORM_COLORS,
@@ -42,25 +47,8 @@ from transport_study.orchestration.comparison_figures import (
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.plot_style import LABEL_FONTSIZE, TEXT_COLOR
 
-MODEL_COLORS = {
-    "shape-init-pca": "#0095ff",
-    "shape-init-kmeans": "#00d5ff",
-    "mlp": "#ff4d4d",
-    "reservoir": "#ffb347",
-    "torax-constant": "#8dff36",
-    "torax-gyrobohm": "#b4ff9e",
-    "torax-qlknn": "#0e8a5f",
-}
-
-MODEL_LABELS = {
-    "shape-init-pca": "Shape init (PCA)",
-    "shape-init-kmeans": "Shape init (k-means)",
-    "mlp": "MLP",
-    "reservoir": "Reservoir",
-    "torax-constant": "TORAX constant",
-    "torax-gyrobohm": "TORAX GyroBohm",
-    "torax-qlknn": "TORAX QLKNN",
-}
+# Label of every model type, as its class declares it
+MODEL_LABELS = model_labels(MODEL_CLASSES)
 
 GEOM_COLORS = {
     "circular": "#0095ff",
@@ -122,9 +110,14 @@ COMPARISON_FAMILIES = (
     # so it typically shows up as a single point rather than a trend
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
     ComparisonFamily("data_normalization_comparison", "data_normalization", "Data normalization comparison", NORM_COLORS),
-    # Only the torax model types carry the geometry_builder axis, the others are pinned to circular
+    # Only the model types that build a geometry carry the geometry_builder axis, the others are pinned to circular
     ComparisonFamily(
-        "geometry_builder_comparison", "geometry_builder", "Geometry builder comparison", GEOM_COLORS, TORAX_MODEL_TYPES, min_series=2
+        "geometry_builder_comparison",
+        "geometry_builder",
+        "Geometry builder comparison",
+        GEOM_COLORS,
+        MODEL_TYPES_WITH_GEOMETRY,
+        min_series=2,
     ),
     # Without target shots every case takes the base order, so the other orders start at 1 target shot
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
@@ -231,7 +224,7 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
                 color=TEXT_COLOR,
                 fontsize=LABEL_FONTSIZE - 1,
             )
-        model_label = MODEL_LABELS.get(model_type, model_type)
+        model_label = MODEL_LABELS[model_type]
         title = f"Shape freezing effect - {model_label} (positive: unfrozen better)"
         finalize_grid(fig, axes, model_sub, title, out_dir / f"{model_type}.png")
     logger.info(f"Saved freeze shapes comparison figures to {out_dir}")

@@ -16,16 +16,16 @@ DEAD_NN_OUT = -50.0
 
 
 @pytest.mark.parametrize(
-    ("module_cls", "output_name", "scale_name"),
+    ("module_cls", "model_type", "output_name", "scale_name"),
     [
-        (OhmicPower, "power_ohm_MW_pred", "ip_MA"),
-        (RadiatedPower, "power_radiated_MW_pred", "n_e_line_average_1e20"),
+        (OhmicPower, "p_oh", "power_ohm_MW_pred", "ip_MA"),
+        (RadiatedPower, "p_rad", "power_radiated_MW_pred", "n_e_line_average_1e20"),
     ],
 )
-def test_very_negative_network_keeps_its_gradient(module_cls, output_name, scale_name):
+def test_very_negative_network_keeps_its_gradient(module_cls, model_type, output_name, scale_name):
     """With the network output at -50 a plain softplus would leave no gradient.
     The leak keeps d(power) / d(last bias) at POWER_LEAK_SLOPE times the scale (|Ip| or the line density)."""
-    module = module_cls.init(nn_width=4, nn_depth=1, prng_seed=0, normalizer=RawNormalizer())
+    module = module_cls.init(model_type, {"nn_width": 4, "nn_depth": 1, "prng_seed": 0}, RawNormalizer())
     last_layer = module.nn.layers[-1]
     zero_weights = jnp.zeros_like(last_layer.weight)
     dead_bias = jnp.full_like(last_layer.bias, DEAD_NN_OUT)

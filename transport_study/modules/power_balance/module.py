@@ -1,3 +1,6 @@
+import abc
+from typing import ClassVar
+
 import chex
 import equinox as eqx
 import jax.numpy as jnp
@@ -7,17 +10,8 @@ from popsim.math_utils import smooth_clamp
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
 
+from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import InputNormalizer
-
-# Model types with p_oh / p_rad submodule predictors, each trained as its own prereq case
-MODEL_TYPES_WITH_SUBMODULES = ("sciml-taue-scalinglaw", "sciml-taue-nn")
-# The submodule pseudo-model-types of those prereq cases
-SUBMODULE_MODEL_TYPES = ("p_oh", "p_rad")
-# Model types the multiobjective case axis applies to: the transformer's head also predicts P_oh and P_rad for the loss to anchor
-MULTIOBJECTIVE_MODEL_TYPES = ("transformer",)
-# Model types fed their own predicted Wtot, their normalizer is built with_energy
-MODEL_TYPES_WITH_ENERGY_INPUT = ("mlp", "transformer")
-
 
 MIN_POWER = -40  # Lower bound on the predicted dW/dt [MW]
 MAX_POWER = 40  # Upper bound on the predicted dW/dt [MW]
@@ -35,14 +29,30 @@ class TauePredictorOutputs:
     debug_info: dict | None = None
 
 
-class PowerBalance(TimeDepModule):
+class PowerBalance(TimeDepModule, DeclaresModelTypes):
     """Base for the time-dependent stored-energy models.
 
     Inputs are always in PHYSICAL units plus the device index
     Each concrete model normalizes for its neural networks internally
     (see transport_study.modules.normalization)
     physics pieces like the scaling laws and the Wtot/tau_e power balance consume the physical values.
+
+    A subclass declares its model types (DeclaresModelTypes) and what the study and the TRB must prepare for it in the ClassVars below,
+    and implements init, trainable_leaves, and __call__.
     """
+
+    # Holds p_oh / p_rad submodule predictors, each trained as a prereq case and handed to init
+    TAKES_SUBMODULES: ClassVar[bool] = False
+    # Fed the predicted Wtot, so the normalizer handed to init is built with_energy
+    TAKES_ENERGY_INPUT: ClassVar[bool] = False
+    # False for a model that consumes physical units alone, init is then handed no normalizer
+    NORMALIZES_INPUTS: ClassVar[bool] = True
+    # Measured signals the training loss anchors the predictions of the model to, in every case
+    ANCHORED_SIGNALS: ClassVar[tuple[str, ...]] = ()
+    # Signals anchored in a multiobjective case alone, a model with none ignores the multiobjective case axis
+    MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ()
+    # Signals whose measured values before each sample the dataloader attaches (history_vars)
+    HISTORY_VARS: ClassVar[tuple[str, ...]] = ()
 
     @chex.dataclass
     class State:
@@ -60,6 +70,34 @@ class PowerBalance(TimeDepModule):
         # to the measured signals. NaN for model types without submodules.
         power_ohm_MW_pred: float = float("nan")
         power_radiated_MW_pred: float = float("nan")
+
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        """Model init config entries of model_type that no case axis sets, before any tuned config"""
+        return dict(NN_INIT_DEFAULTS)
+
+    @classmethod
+    @abc.abstractmethod
+    def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None) -> "PowerBalance":
+        """Build the model of model_type from its model init config
+
+        normalizer: fitted input normalizer, None when NORMALIZES_INPUTS is False
+        submodules: the (p_oh, p_rad) predictors, None unless TAKES_SUBMODULES
+        """
+
+    @abc.abstractmethod
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        """Trainable leaves for the optimizer partition, the last layers alone in a transfer finetune
+
+        Selects NN leaves explicitly, never whole modules:
+        normalizer statistics are ordinary array leaves on every module and must stay frozen
+        (a broad eqx.filter over a module would silently train them).
+        freeze_submodules: names of the submodules kept out of the selection (FREEZABLE_SUBMODULES)
+        """
+
+    def initial_state(self, observations: dict[str, ArrayLike]) -> "PowerBalance.State":
+        """State at the start of a sample, from the measured signals the dataloader hands over"""
+        return PowerBalance.State(energy_mhd_MJ=observations["energy_mhd_MJ"].data)
 
     @staticmethod
     def positive_wtot(wtot_mj: ArrayLike) -> ArrayLike:
@@ -100,25 +138,7 @@ class PowerBalanceEnv(ModuleTrainingEnv):
     stepper: StepperType = eqx.field(static=True, default=StepperType.SIMPLE_EULER)
 
     def create_state(self, observations: dict[str, ArrayLike], inputs: dict[str, ArrayLike]):
-        # The model files import this module, so the env imports them where it branches on the model
-        from transport_study.modules.power_balance.dd_transformer import (
-            WTOT_HISTORY_VAR,
-            PowerBalanceTransformer,
-        )
-
-        energy_mhd_MJ = observations["energy_mhd_MJ"].data
-        if isinstance(self.module, PowerBalanceTransformer):
-            # Seed the Wtot history with the measured Wtot of the steps before the sample, most recent last.
-            # The dataloader repeats the first step of a shot where the shot has no earlier step
-            history_measured = jnp.asarray(observations[WTOT_HISTORY_VAR].data)
-            history_len = self.module.history_len
-            if history_measured.shape[-1] < history_len:
-                num_steps_held = history_measured.shape[-1]
-                raise ValueError(f"The dataloader holds {num_steps_held} steps of Wtot history, the transformer needs {history_len}.")
-            history = history_measured[..., -history_len:]
-            energy_mhd_MJ = jnp.asarray(energy_mhd_MJ)
-            return PowerBalanceTransformer.State(energy_mhd_MJ=energy_mhd_MJ, history=history)
-        return PowerBalance.State(energy_mhd_MJ=energy_mhd_MJ)
+        return self.module.initial_state(observations)
 
     @staticmethod
     def create_inputs(inputs: dict[str, ArrayLike]):
@@ -127,80 +147,4 @@ class PowerBalanceEnv(ModuleTrainingEnv):
         return InputNormalizer.inputs_from_dict(inputs)
 
     def get_trainable(self):
-        """Trainable leaves for the optimizer partition.
-
-        Selects NN leaves explicitly, never whole modules
-        normalizer statistics are ordinary array leaves on every module and must stay frozen
-        (a broad eqx.filter over a module would silently train them)
-        """
-        from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
-        from transport_study.modules.power_balance.dd_transformer import (
-            PowerBalanceTransformer,
-        )
-        from transport_study.modules.power_balance.sciml_taue import (
-            PowerBalanceSciMLTaue,
-        )
-        from transport_study.modules.power_balance.sciml_taue_nn import (
-            PowerBalanceSciMLTaueNN,
-        )
-        from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
-            SCALING_LAW_FIELDS,
-            PowerBalanceSciMLTaueScalingLaw,
-        )
-
-        if self.domain_adaptation == "transfer":
-            last_layer_leaves = []
-            if isinstance(self.module, PowerBalanceMLP):
-                last_layer_leaves += [
-                    self.module.nn.layers[-1].weight,
-                    self.module.nn.layers[-1].bias,
-                ]
-            if isinstance(self.module, PowerBalanceTransformer):
-                last_layer_leaves += [
-                    self.module.head.layers[-1].weight,
-                    self.module.head.layers[-1].bias,
-                ]
-            if isinstance(self.module, PowerBalanceSciMLTaueNN):
-                last_layer_leaves += [
-                    self.module.taue_predictor.nn.layers[-1].weight,
-                    self.module.taue_predictor.nn.layers[-1].bias,
-                ]
-            if isinstance(self.module, PowerBalanceSciMLTaueScalingLaw):
-                # No last-layer analog, fine-tune all three coefficient dicts
-                for name in SCALING_LAW_FIELDS:
-                    scaling = getattr(self.module.taue_predictor, name)
-                    last_layer_leaves += list(scaling.values())
-            if isinstance(self.module, PowerBalanceSciMLTaue):
-                if "p_oh_predictor" not in self.freeze_submodules:
-                    last_layer_leaves += [
-                        self.module.p_oh_predictor.nn.layers[-1].weight,
-                        self.module.p_oh_predictor.nn.layers[-1].bias,
-                    ]
-                if "p_rad_predictor" not in self.freeze_submodules:
-                    last_layer_leaves += [
-                        self.module.p_rad_predictor.nn.layers[-1].weight,
-                        self.module.p_rad_predictor.nn.layers[-1].bias,
-                    ]
-            return last_layer_leaves
-
-        trainable_leaves = {}
-        if isinstance(self.module, PowerBalanceSciMLTaue):
-            if "p_oh_predictor" not in self.freeze_submodules:
-                trainable_leaves["p_oh_predictor"] = eqx.filter(self.module.p_oh_predictor.nn, eqx.is_inexact_array)
-            if "p_rad_predictor" not in self.freeze_submodules:
-                trainable_leaves["p_rad_predictor"] = eqx.filter(self.module.p_rad_predictor.nn, eqx.is_inexact_array)
-
-        if isinstance(self.module, PowerBalanceSciMLTaueNN):
-            trainable_leaves["taue_predictor"] = eqx.filter(self.module.taue_predictor.nn, eqx.is_inexact_array)
-        elif isinstance(self.module, PowerBalanceSciMLTaueScalingLaw):
-            trainable_leaves["taue_predictor"] = eqx.filter(self.module.taue_predictor, eqx.is_inexact_array)
-        elif isinstance(self.module, PowerBalanceMLP):
-            trainable_leaves["nn"] = eqx.filter(self.module.nn, eqx.is_inexact_array)
-        elif isinstance(self.module, PowerBalanceTransformer):
-            trainable_leaves["feature_embed"] = eqx.filter(self.module.feature_embed, eqx.is_inexact_array)
-            trainable_leaves["wtot_embed"] = eqx.filter(self.module.wtot_embed, eqx.is_inexact_array)
-            trainable_leaves["pos_embed"] = self.module.pos_embed
-            trainable_leaves["attention"] = eqx.filter(self.module.attention, eqx.is_inexact_array)
-            trainable_leaves["head"] = eqx.filter(self.module.head, eqx.is_inexact_array)
-
-        return trainable_leaves
+        return self.module.trainable_leaves(self.domain_adaptation == "transfer", self.freeze_submodules)

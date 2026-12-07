@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from typing import ClassVar
 
 import chex
 import equinox as eqx
@@ -90,7 +91,7 @@ class TaueScalingLaw(eqx.Module):
     """Predict tau_e with a scaling law"""
 
     # Trainable coefficient leaves, NOT static
-    # get_trainable selects them so the scaling law fits its coefficients to data
+    # trainable_leaves selects them so the scaling law fits its coefficients to data
     scaling_lmode: dict[str, Array]
     scaling_hmode: dict[str, Array]
     scaling_lh_transition: dict[str, Array]
@@ -180,17 +181,36 @@ class TaueScalingLaw(eqx.Module):
 
 
 class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-scalinglaw": "SciML tau_E scaling law"}
+    # The scaling law consumes physical units and holds no normalizer,
+    # data_normalization reaches only its p_oh / p_rad prereq cases
+    NORMALIZES_INPUTS: ClassVar[bool] = False
+
     taue_predictor: TaueScalingLaw
     p_oh_predictor: OhmicPower
     p_rad_predictor: RadiatedPower
 
     @classmethod
-    def init(cls, p_oh_predictor: OhmicPower, p_rad_predictor: RadiatedPower) -> "PowerBalanceSciMLTaueScalingLaw":
+    def init(
+        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
+    ) -> "PowerBalanceSciMLTaueScalingLaw":
+        p_oh_predictor, p_rad_predictor = submodules
         return cls(
+            model_type=model_type,
             taue_predictor=TaueScalingLaw(),
             p_oh_predictor=p_oh_predictor,
             p_rad_predictor=p_rad_predictor,
         )
+
+    def taue_trainable_leaves(self, transfer: bool) -> list | dict:
+        if transfer:
+            # No last-layer analog, fine-tune all three coefficient dicts
+            coefficient_leaves = []
+            for name in SCALING_LAW_FIELDS:
+                scaling = getattr(self.taue_predictor, name)
+                coefficient_leaves += list(scaling.values())
+            return coefficient_leaves
+        return eqx.filter(self.taue_predictor, eqx.is_inexact_array)
 
     def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike) -> TauePredictorOutputs:
         # The scaling law is dimensional physics, it MUST see physical units

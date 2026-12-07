@@ -1,12 +1,15 @@
+from typing import ClassVar
+
 import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jaxtyping import Array
+from jaxtyping import Array, ArrayLike
 from popsim import discrete_no_save_field
 from popsim.ml.dataloading import HISTORY_VAR_SUFFIX
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import TAU_REF_S
@@ -74,8 +77,15 @@ class TransportPredictorTransformer(TransportPredictor):
     The reported Output is the profile currently stored for time t
     """
 
+    PARADIGM: ClassVar[str] = "dd"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"transformer": "Data-driven transformer"}
+    # The stored energy and the ohmic power the two extra head outputs of a multiobjective case predict
+    MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW")
+    # The profile buffer starts as the measured profiles of the steps before each sample
+    HISTORY_VARS: ClassVar[tuple[str, ...]] = ("n_e_1e20", "t_e_keV")
+
     # Per-device stat stage (CORAL or z-score) over the 11 transport_nn_inputs
-    # Frozen like every normalizer, the trainable getters never include it
+    # Frozen like every normalizer, trainable_leaves never includes it
     normalizer: FeatureNormalizer
     feature_embed: eqx.nn.Linear
     profile_embed: eqx.nn.Linear
@@ -144,19 +154,28 @@ class TransportPredictorTransformer(TransportPredictor):
         return state_out, output
 
     @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        return {
+            "d_model": 16,  # Token embedding width
+            "num_heads": 2,
+            "history_len": 20,  # Attention window over past profiles
+            **NN_INIT_DEFAULTS,
+        }
+
+    @classmethod
     def init(
         cls,
-        d_model: int,
-        num_heads: int,
-        history_len: int,
-        nn_width: int,
-        nn_depth: int,
-        rhogrid: Array,
-        normalizer: FeatureNormalizer,
-        multiobjective: bool,
-        prng_seed: int = 42,
+        model_type: str,
+        model_init_config: dict,
+        rhogrid: ArrayLike,
+        normalizer: FeatureNormalizer | None,
+        submodules: tuple | None,
     ) -> "TransportPredictorTransformer":
-        key_feat, key_prof, key_pos, key_attn, key_head = jax.random.split(jax.random.PRNGKey(prng_seed), 5)
+        d_model = model_init_config["d_model"]
+        history_len = model_init_config["history_len"]
+        multiobjective = model_init_config["multiobjective"]
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        key_feat, key_prof, key_pos, key_attn, key_head = jax.random.split(prng_key, 5)
         rhogrid_tuple = static_rhogrid(rhogrid)
         n_rho = len(rhogrid_tuple)
         feature_embed = eqx.nn.Linear(N_TRANSPORT_NN_INPUTS, d_model, key=key_feat)
@@ -165,13 +184,13 @@ class TransportPredictorTransformer(TransportPredictor):
         # Small random init breaks slot symmetry when the buffer holds a
         # constant history (a sample at the start of a shot)
         pos_embed = 0.02 * jax.random.normal(key_pos, (history_len, d_model))
-        attention = eqx.nn.MultiheadAttention(num_heads=num_heads, query_size=d_model, key=key_attn)
+        attention = eqx.nn.MultiheadAttention(num_heads=model_init_config["num_heads"], query_size=d_model, key=key_attn)
         head = eqx.nn.MLP(
             in_size=d_model,
             # +2 for the ne and te time scales, +2 more for the multiobjective stored energy and ohmic power
             out_size=2 * n_rho + 2 + (2 if multiobjective else 0),
-            width_size=nn_width,
-            depth=nn_depth,
+            width_size=model_init_config["nn_width"],
+            depth=model_init_config["nn_depth"],
             key=key_head,
         )
         # A zero last layer changes no profile point and gives both time scales TAU_REF_S, so training starts from persistence
@@ -180,6 +199,7 @@ class TransportPredictorTransformer(TransportPredictor):
         zero_bias = jnp.zeros_like(last_layer.bias)
         head = eqx.tree_at(lambda mlp: (mlp.layers[-1].weight, mlp.layers[-1].bias), head, (zero_weight, zero_bias))
         return cls(
+            model_type=model_type,
             normalizer=normalizer,
             feature_embed=feature_embed,
             profile_embed=profile_embed,
@@ -191,3 +211,28 @@ class TransportPredictorTransformer(TransportPredictor):
             d_model=d_model,
             multiobjective=multiobjective,
         )
+
+    def initial_state(self, observations: dict[str, ArrayLike]) -> "TransportPredictorTransformer.State":
+        # asarray: eager callers hand numpy-backed xr data, and the buffer is indexed with jax-only ops (.at)
+        ne0 = jnp.asarray(observations["n_e_1e20"].data)
+        te0 = jnp.asarray(observations["t_e_keV"].data)
+        # The last buffer row is the profile of the current step, the measured one at the sample start.
+        # The rows before it are the measured profiles of the steps before the sample, most recent last.
+        # The dataloader repeats the first step of a shot where the shot has no earlier step
+        ne_history = jnp.asarray(observations[NE_HISTORY_VAR].data)
+        te_history = jnp.asarray(observations[TE_HISTORY_VAR].data)
+        rows_measured = jnp.concatenate([ne_history, te_history], axis=-1)
+        num_rows_held = rows_measured.shape[0]
+        num_rows_before = self.history_len - 1
+        if num_rows_held < num_rows_before:
+            raise ValueError(f"The dataloader holds {num_rows_held} steps of profile history, the transformer needs {num_rows_before}.")
+        rows_before = rows_measured[num_rows_held - num_rows_before :]
+        row_now = jnp.concatenate([ne0, te0])
+        profiles = jnp.concatenate([rows_before, row_now[jnp.newaxis, :]], axis=0)
+        return TransportPredictorTransformer.State(profiles=profiles)
+
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        if transfer:
+            return [self.head.layers[-1].weight, self.head.layers[-1].bias]
+        trained_parts = ("feature_embed", "profile_embed", "pos_embed", "attention", "head")
+        return {name: eqx.filter(getattr(self, name), eqx.is_inexact_array) for name in trained_parts}

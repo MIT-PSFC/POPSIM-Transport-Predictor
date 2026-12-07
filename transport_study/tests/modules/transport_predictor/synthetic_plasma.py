@@ -1,4 +1,4 @@
-"""Synthetic C-Mod-like plasma and the small transformer the transport predictor tests share"""
+"""Synthetic C-Mod-like plasma and the small models the transport predictor tests share"""
 
 import equinox as eqx
 import jax
@@ -16,6 +16,12 @@ from transport_study.modules.transport_predictor.dd_transformer import (
 from transport_study.modules.transport_predictor.module import (
     Inputs,
     make_transport_nn_input_normalizer,
+)
+from transport_study.modules.transport_predictor.sciml_torax import (
+    TransportPredictorSciMLTorax,
+)
+from transport_study.modules.transport_predictor.train_configs import (
+    make_transport_torax_config,
 )
 
 RHO = np.asarray(RHO_GRID)
@@ -76,17 +82,35 @@ def scalar(value) -> float:
 
 def fresh_transformer(multiobjective: bool = False) -> TransportPredictorTransformer:
     """A small transformer as init builds it, its head's last layer zero."""
-    return TransportPredictorTransformer.init(
-        d_model=D_MODEL,
-        num_heads=2,
-        history_len=HISTORY_LEN,
-        nn_width=8,
-        nn_depth=1,
-        rhogrid=RHO,
-        normalizer=make_transport_nn_input_normalizer("physics", None, 2, target_idx=0),
-        multiobjective=multiobjective,
-        prng_seed=0,
-    )
+    model_init_config = {
+        "d_model": D_MODEL,
+        "num_heads": 2,
+        "history_len": HISTORY_LEN,
+        "nn_width": 8,
+        "nn_depth": 1,
+        "prng_seed": 0,
+        "multiobjective": multiobjective,
+    }
+    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    return TransportPredictorTransformer.init("transformer", model_init_config, RHO, normalizer, None)
+
+
+def small_torax(
+    transport_model: str, geometry_builder: str = "circular", torax_config: dict | None = None, sim_dt: float = 0.001
+) -> TransportPredictorSciMLTorax:
+    """A small TORAX transport predictor, on the transport config of its TORAX transport model unless one is given"""
+    model_types_by_transport_model = {model: model_type for model_type, model in TransportPredictorSciMLTorax.TRANSPORT_MODELS.items()}
+    model_init_config = {
+        "nn_width": 8,
+        "nn_depth": 2,
+        "prng_seed": 0,
+        "torax_config": torax_config or make_transport_torax_config(transport_model),
+        "geometry_builder": geometry_builder,
+        "delta_exponent": 2.0,
+        "sim_dt": sim_dt,
+    }
+    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    return TransportPredictorSciMLTorax.init(model_types_by_transport_model[transport_model], model_init_config, RHO, normalizer, None)
 
 
 def with_random_head(module: TransportPredictorTransformer, seed: int = 0) -> TransportPredictorTransformer:

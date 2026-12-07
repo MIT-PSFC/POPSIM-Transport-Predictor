@@ -1,26 +1,36 @@
+import copy
+from typing import ClassVar
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from jaxtyping import ArrayLike
-from popsim import TimeIndepModule
+from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import RtdMLP
-from torax import ToraxConfig
 from torax import experimental as torax_experimental
 from torax._src.geometry import geometry as torax_geometry
 
 from transport_study import RADIAL_DIM
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
     Inputs,
     Outputs,
+    ProfilePredictor,
     profile_outputs,
     static_rhogrid,
 )
+from transport_study.modules.profile_predictor.train_configs import (
+    PROFILE_PREDICTOR_TORAX_CONFIGS,
+    relaxation_time_step_calculator,
+)
 from transport_study.modules.torax_common import (
     TAU_REF_S,
+    TORAX_MODEL_LABELS,
+    TORAX_TRANSPORT_MODELS,
     advance_clamped_step,
     bound_edge_coefficients,
     bound_source_coefficients,
@@ -45,10 +55,15 @@ SOURCE_COEFFICIENT_NAMES = (
 )
 
 
-class ProfilePredictorSciMLTorax(TimeIndepModule):
+class ProfilePredictorSciMLTorax(ProfilePredictor):
     """Steady-state profile estimate from a differentiable TORAX relaxation with NN-predicted coefficients."""
 
-    rhogrid: tuple = eqx.field(static=True)
+    PARADIGM: ClassVar[str] = "sciml"
+    MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
+    # TORAX transport model of each model type
+    TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
+    BUILDS_GEOMETRY: ClassVar[bool] = True
+
     # TORAX transport model the transport network parameterizes, a TRANSPORT_COEFFICIENT_NAMES key
     transport_model: str = eqx.field(static=True)
     # Per-sample geometry builder, one of VALID_GEOMETRY_BUILDERS
@@ -59,8 +74,6 @@ class ProfilePredictorSciMLTorax(TimeIndepModule):
     nn_transport: RtdMLP
     nn_sources: RtdMLP
     nn_edge: RtdMLP
-    # Per-device stat stage over the 10 nn_inputs
-    normalizer: FeatureNormalizer
 
     step_fn: torax_experimental.SimulationStepFn = eqx.field(static=True)
 
@@ -70,41 +83,68 @@ class ProfilePredictorSciMLTorax(TimeIndepModule):
     # Solver steps of one relaxation, the window of the time step calculator over its fixed dt
     n_solver_steps: int = eqx.field(static=True)
 
-    def __init__(
-        self,
-        nn_width: int,
-        nn_depth: int,
-        rhogrid: tuple,
-        torax_config: ToraxConfig | dict,
-        key: jax.random.PRNGKey,
-        normalizer: FeatureNormalizer,
-        transport_model: str,
-        geometry_builder: str,
-        delta_exponent: float,
-    ):
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        transport_model = cls.TRANSPORT_MODELS[model_type]
+        torax_defaults = PROFILE_PREDICTOR_TORAX_CONFIGS[transport_model]["model_init_config"]
+        return {
+            **NN_INIT_DEFAULTS,
+            "torax_config": torax_defaults["torax_config"],
+            "delta_exponent": torax_defaults["delta_exponent"],
+            "n_solver_steps": torax_defaults["n_solver_steps"],
+        }
+
+    @classmethod
+    def init(
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+    ) -> "ProfilePredictorSciMLTorax":
+        """Build the model, its relaxation window n_solver_steps of the fixed RELAXATION_DT_S"""
+        transport_model = cls.TRANSPORT_MODELS[model_type]
+        geometry_builder = model_init_config["geometry_builder"]
         check_torax_choices(transport_model, geometry_builder)
-        self.transport_model = transport_model
-        self.geometry_builder = geometry_builder
-        self.delta_exponent = float(delta_exponent)
-        self.normalizer = normalizer
-        self.nn_transport, self.nn_sources, self.nn_edge = make_torax_networks(
-            N_NN_INPUTS, transport_model, len(SOURCE_COEFFICIENT_NAMES), nn_width, nn_depth, key
+        torax_config = copy.deepcopy(model_init_config["torax_config"])
+        relaxation_window = relaxation_time_step_calculator(model_init_config["n_solver_steps"])
+        torax_config["time_step_calculator"].update(relaxation_window)
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        nn_transport, nn_sources, nn_edge = make_torax_networks(
+            N_NN_INPUTS,
+            transport_model,
+            len(SOURCE_COEFFICIENT_NAMES),
+            model_init_config["nn_width"],
+            model_init_config["nn_depth"],
+            prng_key,
         )
-        self.step_fn, self._face_centers, self._rho_hires_norm = make_step_fn_and_grid(torax_config, transport_model)
-        # Coerce to tuple: arrays in static fields break pytree metadata
-        # equality (ambiguous truth value) when two module instances coexist
-        self.rhogrid = static_rhogrid(rhogrid)
+        step_fn, face_centers, rho_hires_norm = make_step_fn_and_grid(torax_config, transport_model)
 
         # The relaxation scans a fixed number of steps,
         # so the window must be whole steps of the fixed dt and no step may be cut by backtracking
-        time_steps = self.step_fn.runtime_params_provider.time_step_calculator
+        time_steps = step_fn.runtime_params_provider.time_step_calculator
         if time_steps.allow_backtracking:
             raise ValueError("The relaxation takes a fixed number of steps, time_step_calculator.allow_backtracking must be False")
         dt = float(time_steps.dt.get_value(0.0))
         t_span = float(time_steps.t_final - time_steps.t_initial)
-        self.n_solver_steps = round(t_span / dt)
-        if self.n_solver_steps < 1 or abs(self.n_solver_steps * dt - t_span) > 1e-9:
+        n_solver_steps = round(t_span / dt)
+        if n_solver_steps < 1 or abs(n_solver_steps * dt - t_span) > 1e-9:
             raise ValueError(f"The relaxation window t_final - t_initial = {t_span} s is not a positive whole number of dt = {dt} s steps")
+        return cls(
+            model_type=model_type,
+            # A tuple: arrays in static fields break pytree metadata equality when two module instances coexist
+            rhogrid=static_rhogrid(rhogrid),
+            normalizer=normalizer,
+            transport_model=transport_model,
+            geometry_builder=geometry_builder,
+            delta_exponent=float(model_init_config["delta_exponent"]),
+            nn_transport=nn_transport,
+            nn_sources=nn_sources,
+            nn_edge=nn_edge,
+            step_fn=step_fn,
+            _face_centers=face_centers,
+            _rho_hires_norm=rho_hires_norm,
+            n_solver_steps=n_solver_steps,
+        )
+
+    def networks(self) -> tuple:
+        return (self.nn_transport, self.nn_sources, self.nn_edge)
 
     def _coerce_inputs(self, inputs: Inputs | xr.Dataset) -> Inputs:
         if isinstance(inputs, xr.Dataset):

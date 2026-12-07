@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -19,6 +21,10 @@ class PowerBalanceMLP(PowerBalance):
     and maps the NN output back to dW/dt (normalize_with_energy, energy_rate_scale),
     so both sides sit near 1 whatever the device's energy scale.
     """
+
+    PARADIGM: ClassVar[str] = "dd"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"mlp": "Data-driven MLP"}
+    TAKES_ENERGY_INPUT: ClassVar[bool] = True
 
     nn: eqx.Module
     normalizer: InputNormalizer
@@ -42,17 +48,18 @@ class PowerBalanceMLP(PowerBalance):
 
     @classmethod
     def init(
-        cls,
-        nn_width: int,
-        nn_depth: int,
-        normalizer: InputNormalizer,
-        prng_seed: int = 42,
+        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
     ) -> "PowerBalanceMLP":
         nn = eqx.nn.MLP(
             in_size=N_FEATURES + 1,
             out_size=1,
-            width_size=nn_width,
-            depth=nn_depth,
-            key=jax.random.PRNGKey(prng_seed),
+            width_size=model_init_config["nn_width"],
+            depth=model_init_config["nn_depth"],
+            key=jax.random.PRNGKey(model_init_config["prng_seed"]),
         )
-        return cls(nn=nn, normalizer=normalizer)
+        return cls(model_type=model_type, nn=nn, normalizer=normalizer)
+
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        if transfer:
+            return [self.nn.layers[-1].weight, self.nn.layers[-1].bias]
+        return {"nn": eqx.filter(self.nn, eqx.is_inexact_array)}

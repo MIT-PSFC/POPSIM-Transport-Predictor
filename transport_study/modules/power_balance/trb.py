@@ -10,20 +10,16 @@ from popsim.ml.eval import EvaluationSuite
 
 from transport_study.config import config
 from transport_study.modules.normalization import make_normalizer
-from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
-from transport_study.modules.power_balance.dd_transformer import PowerBalanceTransformer
+from transport_study.modules.power_balance.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.power_balance.module import (
     FREEZABLE_SUBMODULES,
-    MODEL_TYPES_WITH_ENERGY_INPUT,
-    MODEL_TYPES_WITH_SUBMODULES,
+    PowerBalance,
     PowerBalanceEnv,
 )
 from transport_study.modules.power_balance.p_oh.trb import OhmicPowerTRB
 from transport_study.modules.power_balance.p_rad.trb import RadiatedPowerTRB
-from transport_study.modules.power_balance.sciml_taue_nn import PowerBalanceSciMLTaueNN
 from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     SCALING_LAW_FIELDS,
-    PowerBalanceSciMLTaueScalingLaw,
 )
 from transport_study.modules.trb_utils import (
     DIVERGED_SCALAR_LIMIT,
@@ -83,50 +79,21 @@ class PowerBalanceTRB(TrainRunBuilder):
         return get_time_dep_dataloaders(dataloader_config, PowerBalanceTRB.STUDY_TYPE)
 
     @staticmethod
-    def _build_module(train_dl: DataLoader, build_config: dict) -> Any:
+    def _build_module(train_dl: DataLoader, build_config: dict) -> PowerBalance:
         """The power balance module of build_config["model_type"], normalizer fitted on the training data (see module_build_config)."""
         model_type = build_config["model_type"]
-        if model_type == "sciml-taue-scalinglaw":
-            # The scaling law consumes physical units and holds no normalizer,
-            # data_normalization reaches only its p_oh / p_rad prereq cases
-            p_oh_predictor, p_rad_predictor = _prereq_submodules(train_dl, build_config)
-            return PowerBalanceSciMLTaueScalingLaw.init(p_oh_predictor=p_oh_predictor, p_rad_predictor=p_rad_predictor)
-        normalizer = make_normalizer(
-            build_config["data_normalization"],
-            normalizer_fit_dataset(train_dl, build_config),
-            len(config.ds_source_to_idx),
-            target_device_idx(),
-            with_energy=model_type in MODEL_TYPES_WITH_ENERGY_INPUT,
-        )
-        if model_type == "sciml-taue-nn":
-            p_oh_predictor, p_rad_predictor = _prereq_submodules(train_dl, build_config)
-            return PowerBalanceSciMLTaueNN.init(
-                p_oh_predictor=p_oh_predictor,
-                p_rad_predictor=p_rad_predictor,
-                normalizer=normalizer,
-                nn_width=build_config["nn_width"],
-                nn_depth=build_config["nn_depth"],
-                prng_seed=build_config["prng_seed"],
+        model_class = MODEL_CLASS_BY_TYPE[model_type]
+        normalizer = None
+        if model_class.NORMALIZES_INPUTS:
+            normalizer = make_normalizer(
+                build_config["data_normalization"],
+                normalizer_fit_dataset(train_dl, build_config),
+                len(config.ds_source_to_idx),
+                target_device_idx(),
+                with_energy=model_class.TAKES_ENERGY_INPUT,
             )
-        if model_type == "mlp":
-            return PowerBalanceMLP.init(
-                nn_width=build_config["nn_width"],
-                nn_depth=build_config["nn_depth"],
-                normalizer=normalizer,
-                prng_seed=build_config["prng_seed"],
-            )
-        if model_type == "transformer":
-            return PowerBalanceTransformer.init(
-                d_model=build_config["d_model"],
-                num_heads=build_config["num_heads"],
-                history_len=build_config["history_len"],
-                nn_width=build_config["nn_width"],
-                nn_depth=build_config["nn_depth"],
-                normalizer=normalizer,
-                predicts_powers=build_config["multiobjective"],
-                prng_seed=build_config["prng_seed"],
-            )
-        raise ValueError(f"Invalid model type: {model_type}")
+        submodules = _prereq_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
+        return model_class.init(model_type, build_config, normalizer, submodules)
 
     @staticmethod
     def model_init(train_dl: DataLoader, model_init_config: dict) -> PowerBalanceEnv:
@@ -148,7 +115,7 @@ class PowerBalanceTRB(TrainRunBuilder):
         transfer_checkpoint = transfer_checkpoint_to_restore(model_init_config)
         if transfer_checkpoint:
             env = restore_from_checkpoint(env, transfer_checkpoint)
-            if model_init_config["model_type"] in MODEL_TYPES_WITH_SUBMODULES:
+            if env.module.TAKES_SUBMODULES:
                 env = eqx.tree_at(
                     lambda e: (e.module.p_oh_predictor, e.module.p_rad_predictor),
                     env,

@@ -23,8 +23,14 @@ TRANSPORT_COEFFICIENT_NAMES = {
     "qlknn": ("ITG_flux_ratio_correction", "ETG_correction_factor", "collisionality_multiplier"),
 }
 
-# The torax-backed model type of every implemented transport model, torax-<transport_model>
-TORAX_MODEL_TYPES = tuple(f"torax-{transport_model}" for transport_model in TRANSPORT_COEFFICIENT_NAMES)
+# The TORAX transport model of every TORAX model type, and the label of the model type.
+# The profile and transport TORAX classes both declare these as their TRANSPORT_MODELS and MODEL_TYPES
+TORAX_TRANSPORT_MODELS = {"torax-constant": "constant", "torax-gyrobohm": "gyrobohm", "torax-qlknn": "qlknn"}
+TORAX_MODEL_LABELS = {
+    "torax-constant": "SciML TORAX constant",
+    "torax-gyrobohm": "SciML TORAX Bohm-gyroBohm",
+    "torax-qlknn": "SciML TORAX QLKNN",
+}
 
 
 # Reference confinement time [s] anchoring the NN aux-heating and fueling scales

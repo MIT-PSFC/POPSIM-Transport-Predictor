@@ -1,4 +1,3 @@
-import copy
 import time
 from collections.abc import Callable
 from typing import Any, ClassVar
@@ -18,25 +17,16 @@ from popsim.xarray_utils import run_function_with_dim_removed
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD
 from transport_study.config import config
-from transport_study.modules.profile_predictor.dd_mlp import ProfilePredictorMLP
 from transport_study.modules.profile_predictor.dd_randomfeature import (
     RESERVOIR_DIM,
     RESERVOIR_FINGERPRINT_VAR,
     RESERVOIR_STATE_VAR,
     ProfilePredictorRandomFeature,
 )
+from transport_study.modules.profile_predictor.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.profile_predictor.module import (
-    MODEL_TYPES_WITH_SHAPES,
+    ProfilePredictor,
     make_nn_input_normalizer,
-)
-from transport_study.modules.profile_predictor.sciml_shape import (
-    ProfilePredictorSciMLShape,
-    ShapeType,
-    kmeans_initial_guess,
-    pca_initial_guess,
-)
-from transport_study.modules.profile_predictor.sciml_torax import (
-    ProfilePredictorSciMLTorax,
 )
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
@@ -63,18 +53,6 @@ from transport_study.modules.trb_utils import (
     unstack_samples,
 )
 from transport_study.orchestration.organize_data import merge_parts
-
-# Profile relaxation solver step [s].
-# The Pereverzev linear step makes the same progress per step at any dt,
-# so the step count alone sets how far the relaxation gets:
-# the output is n_solver_steps damped steps from the parabolic initial profiles, never a steady state.
-# 25 ms is the step the production relaxation was benchmarked at (8 steps, 0.2 s).
-RELAXATION_DT_S = 0.025
-
-
-def relaxation_time_step_calculator(n_solver_steps: int) -> dict:
-    """TORAX time_step_calculator entries of an n_solver_steps relaxation at the fixed RELAXATION_DT_S step"""
-    return {"t_final": n_solver_steps * RELAXATION_DT_S, "dt": RELAXATION_DT_S}
 
 
 def _per_shot_sigma_floor(
@@ -201,7 +179,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
         return ds_val, train_dl, val_dl, val_dl
 
     @staticmethod
-    def model_init(train_dl: DataLoader, model_init_config: dict) -> Any:
+    def model_init(train_dl: DataLoader, model_init_config: dict) -> ProfilePredictor:
         """The profile predictor of a case, restored from the transfer checkpoint when one is set.
 
         The data-driven init (normalizer statistics, PCA / k-means shape guess) is skipped when a restore will overwrite it
@@ -217,92 +195,18 @@ class ProfilePredictorTRB(TrainRunBuilder):
             len(config.ds_source_to_idx),
             target_device_idx(),
         )
-
-        if model_init_config["model_type"] in MODEL_TYPES_WITH_SHAPES:
-            te_shape_var = model_init_config["te_shape_var"]
-            ne_shape_var = model_init_config["ne_shape_var"]
-            n_shapes = model_init_config["n_shapes"]
-
-            if model_init_config["model_type"] == "shape-init-pca":
-                shape_type = ShapeType.PCA_LIKE
-            elif model_init_config["model_type"] == "shape-init-kmeans":
-                shape_type = ShapeType.CONVEX_COMBINATION
-
-            module = ProfilePredictorSciMLShape.init(
-                n_shapes=model_init_config["n_shapes"],
-                rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
-                nn_width=model_init_config["nn_width"],
-                nn_depth=model_init_config["nn_depth"],
-                in_size=model_init_config["in_size"],
-                shape_type=shape_type,
-                prng_seed=model_init_config["prng_seed"],
-                normalizer=normalizer,
-            )
-
-            # PCA / k-means initial guess for the shapes, unless a restore overwrites them
-            # (a transfer fine-tune dataset can also hold fewer samples than shapes)
-            if not build_config.get("skip_data_init", False):
-                ds = train_dl.ds
-                sample_dim = train_dl.dataset.training_metadata.sample_dim
-
-                if shape_type == ShapeType.PCA_LIKE:
-                    te_shapes, ne_shapes = pca_initial_guess(n_shapes, ds[te_shape_var], ds[ne_shape_var], sample_dim)
-                elif shape_type == ShapeType.CONVEX_COMBINATION:
-                    te_shapes, ne_shapes = kmeans_initial_guess(
-                        n_shapes, ds[te_shape_var], ds[ne_shape_var], sample_dim, seed=model_init_config["prng_seed"]
-                    )
-                else:
-                    raise ValueError(f"Invalid shape type: {shape_type}")
-
-                # Overwrite the initial shapes in the module with the initial guess.
-                module = eqx.tree_at(
-                    lambda m: (m.te_shapes, m.ne_shapes),
-                    module,
-                    (te_shapes, ne_shapes),
-                )
-        elif model_init_config["model_type"] == "mlp":
-            module = ProfilePredictorMLP(
-                nn_width=model_init_config["nn_width"],
-                nn_depth=model_init_config["nn_depth"],
-                rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
-                key=jax.random.PRNGKey(model_init_config["prng_seed"]),
-                normalizer=normalizer,
-            )
-        elif model_init_config["model_type"] == "reservoir":
-            module = ProfilePredictorRandomFeature(
-                reservoir_size=model_init_config["reservoir_size"],
-                spectral_radius=model_init_config["spectral_radius"],
-                input_scaling=model_init_config["input_scaling"],
-                leak_rate=model_init_config["leak_rate"],
-                n_steps=model_init_config["n_steps"],
-                rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
-                key=jax.random.PRNGKey(model_init_config["prng_seed"]),
-                normalizer=normalizer,
-            )
-        elif model_init_config["model_type"].startswith("torax-"):
-            # model_type is "torax-<transport_model>", e.g. "torax-gyrobohm"
-            torax_config = copy.deepcopy(model_init_config["torax_config"])
-            torax_config["time_step_calculator"].update(relaxation_time_step_calculator(model_init_config["n_solver_steps"]))
-            module = ProfilePredictorSciMLTorax(
-                nn_width=model_init_config["nn_width"],
-                nn_depth=model_init_config["nn_depth"],
-                rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
-                torax_config=torax_config,
-                key=jax.random.PRNGKey(model_init_config["prng_seed"]),
-                normalizer=normalizer,
-                transport_model=model_init_config["model_type"].removeprefix("torax-"),
-                geometry_builder=model_init_config["geometry_builder"],
-                delta_exponent=model_init_config["delta_exponent"],
-            )
-        else:
-            raise ValueError(f"Invalid model type {model_init_config['model_type']}")
+        model_type = model_init_config["model_type"]
+        model_class = MODEL_CLASS_BY_TYPE[model_type]
+        rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
+        fit_dl = None if build_config.get("skip_data_init", False) else train_dl
+        module = model_class.init(model_type, model_init_config, rhogrid, normalizer, fit_dl)
 
         transfer_checkpoint = transfer_checkpoint_to_restore(model_init_config)
         if transfer_checkpoint:
             module = restore_from_checkpoint(module, transfer_checkpoint)
         # After the restore, so the cache holds the states of the reservoir that trains.
         # A caller-passed skip_data_init skeleton is restored by its caller, whose leaves would leave the cache stale
-        if model_init_config["model_type"] == "reservoir" and not model_init_config.get("skip_data_init", False):
+        if isinstance(module, ProfilePredictorRandomFeature) and not model_init_config.get("skip_data_init", False):
             _attach_reservoir_states(module, train_dl)
         return module
 
@@ -395,56 +299,10 @@ class ProfilePredictorTRB(TrainRunBuilder):
         return make_exponential_adamw(optimizer_config)
 
     @staticmethod
-    def get_trainable_getter(model_init_config: dict) -> Callable[[Any], Any] | None:
-        """Optionally return a function that takes in the trainable parameters of your model and returns the trainable parameters."""
-
-        def get_trainable_shape_init(module: ProfilePredictorSciMLShape):
-            # The network, plus the shape points when freeze_shapes is off.
-            # Never a shape's rho grid (InterpedLinearBasis.grid) or the normalizer statistics
-            trainable = [module.nn]
-            if not model_init_config["freeze_shapes"]:
-                trainable += [shape.coeffs for shape in (*module.te_shapes, *module.ne_shapes)]
-            ids_of_trainable_leaves = {id(x) for x in jax.tree.leaves(trainable)}
-            return [x for x in jax.tree.leaves(module) if id(x) in ids_of_trainable_leaves]
-
-        def get_trainable_nn(module: ProfilePredictorMLP):
-            ids_of_nn_leaves = [id(x) for x in jax.tree.leaves(module.nn)]
-            return [x for x in jax.tree.leaves(module) if id(x) in ids_of_nn_leaves]
-
-        def get_trainable_torax(module: ProfilePredictorSciMLTorax):
-            ids_of_nn_leaves = [id(x) for x in jax.tree.leaves((module.nn_transport, module.nn_sources, module.nn_edge))]
-            return [x for x in jax.tree.leaves(module) if id(x) in ids_of_nn_leaves]
-
-        def _networks(module) -> tuple:
-            """The module's networks, whatever the family calls them."""
-            if isinstance(module, ProfilePredictorSciMLTorax):
-                return (module.nn_transport, module.nn_sources, module.nn_edge)
-            return (module.nn,)
-
-        def get_trainable_transfer(module):
-            # Transfer fine-tunes the last layer of every network and nothing
-            # else, matching the power balance study (PowerBalanceEnv.get_trainable).
-            # Shapes and reservoir weights stay frozen regardless of
-            # freeze_shapes, and the normalizer statistics restored from the
-            # pretrain checkpoint are never touched.
-            last_layers = tuple(nn.layers[-1] for nn in _networks(module))
-            ids_of_last_layer_leaves = [id(x) for x in jax.tree.leaves(last_layers)]
-            return [x for x in jax.tree.leaves(module) if id(x) in ids_of_last_layer_leaves]
-
-        if model_init_config["model_type"] in MODEL_TYPES_WITH_SHAPES:
-            getter = get_trainable_shape_init
-        elif model_init_config["model_type"] in ["mlp", "reservoir"]:
-            # For the reservoir, only the readout (module.nn) is trainable, the
-            # fixed random reservoir weights stay frozen
-            getter = get_trainable_nn
-        elif model_init_config["model_type"].startswith("torax-"):
-            getter = get_trainable_torax
-        else:
-            raise ValueError(f"Invalid model type {model_init_config['model_type']}")
-
-        if model_init_config["domain_adaptation"] == "transfer":
-            return get_trainable_transfer
-        return getter
+    def get_trainable_getter(model_init_config: dict) -> Callable[[ProfilePredictor], list]:
+        """Getter of the trainable leaves of the model, see ProfilePredictor.trainable_leaves"""
+        transfer = model_init_config["domain_adaptation"] == "transfer"
+        return lambda module: module.trainable_leaves(transfer, model_init_config)
 
     @staticmethod
     def get_val_eval_suite(suite_config) -> EvaluationSuite:

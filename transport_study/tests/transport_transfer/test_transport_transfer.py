@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 
 from transport_study.config import config, load_config
+from transport_study.modules.transport_predictor.models import (
+    MODEL_TYPES_WITH_GEOMETRY,
+)
 from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
@@ -99,10 +102,12 @@ def test_case_grid_axes_apply_only_to_their_model_types(grid_study):
     """freeze_submodules varies only for sciml, geometry_builder only for torax-*,
     and every sciml variant shares one case of each submodule per domain adaptation."""
     cases_by_type = Counter(case.model_type for case in grid_study.cases)
-    torax_axes = {(case.geometry_builder, case.domain_adaptation) for case in grid_study.cases if case.model_type.startswith("torax-")}
+    torax_axes = {
+        (case.geometry_builder, case.domain_adaptation) for case in grid_study.cases if case.model_type in MODEL_TYPES_WITH_GEOMETRY
+    }
 
     for case in grid_study.cases:
-        if not case.model_type.startswith("torax-"):
+        if case.model_type not in MODEL_TYPES_WITH_GEOMETRY:
             assert case.geometry_builder == "circular", case
         if case.model_type != "sciml":
             assert case.freeze_submodules == config.hyperparam_freeze_submodules, case

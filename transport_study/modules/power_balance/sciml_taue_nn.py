@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import equinox as eqx
 import jax
 from jaxtyping import Array, ArrayLike
@@ -40,6 +42,8 @@ class TaueNN(eqx.Module):
 
 
 class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-nn": "SciML tau_E NN"}
+
     taue_predictor: TaueNN
     p_oh_predictor: OhmicPower
     p_rad_predictor: RadiatedPower
@@ -47,31 +51,33 @@ class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
 
     @classmethod
     def init(
-        cls,
-        nn_width: int,
-        nn_depth: int,
-        p_oh_predictor: OhmicPower,
-        p_rad_predictor: RadiatedPower,
-        normalizer: InputNormalizer,
-        prng_seed: int,
+        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
     ) -> "PowerBalanceSciMLTaueNN":
+        p_oh_predictor, p_rad_predictor = submodules
         taue_predictor = TaueNN(
             nn=eqx.nn.MLP(
                 in_size=N_FEATURES,
                 out_size=1,
-                width_size=nn_width,
-                depth=nn_depth,
-                key=jax.random.PRNGKey(prng_seed),
+                width_size=model_init_config["nn_width"],
+                depth=model_init_config["nn_depth"],
+                key=jax.random.PRNGKey(model_init_config["prng_seed"]),
             ),
             min_val=MIN_TAUE,
             max_val=MAX_TAUE,
         )
         return cls(
+            model_type=model_type,
             taue_predictor=taue_predictor,
             p_oh_predictor=p_oh_predictor,
             p_rad_predictor=p_rad_predictor,
             normalizer=normalizer,
         )
+
+    def taue_trainable_leaves(self, transfer: bool) -> list | dict:
+        nn = self.taue_predictor.nn
+        if transfer:
+            return [nn.layers[-1].weight, nn.layers[-1].bias]
+        return eqx.filter(nn, eqx.is_inexact_array)
 
     def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike) -> TauePredictorOutputs:
         # The tau_e NN sees this model's own normalized features

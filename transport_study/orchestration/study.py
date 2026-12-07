@@ -482,11 +482,6 @@ class CaseGridConfig(StudyConfig):
         return ["none" if da is None else da for da in v]
 
 
-# The untuned network size and init seed every model_train_spec starts from.
-# The tuned merge replaces the swept sizes and launch_train the seed, a sweep trial and a skip_tuning config keep them
-NN_INIT_DEFAULTS = {"nn_depth": 2, "nn_width": 16, "prng_seed": 42}
-
-
 @dataclass
 class ModelTrainSpec:
     """The per-model-type pieces of a TrainConfig, returned by Study.model_train_spec."""

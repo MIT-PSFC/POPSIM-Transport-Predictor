@@ -4,8 +4,6 @@ Covers the measured P_aux feed-through, the NN-predicted absorption_fraction, th
 the carried TORAX state under the env, and the gradients through a solver step.
 """
 
-import copy
-
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -27,19 +25,16 @@ from transport_study.modules.profile_predictor.sciml_torax import (
 )
 from transport_study.modules.profile_predictor.train_configs import (
     TORAX_CONFIG_BASE,
-    TORAX_TRANSPORT_BLOCKS,
 )
 from transport_study.modules.transport_predictor.module import (
     TransportPredictorEnv,
     energy_mhd_from_profiles,
-    make_transport_nn_input_normalizer,
 )
 from transport_study.modules.transport_predictor.sciml_torax import (
     ABSORPTION_DEPTH_BIAS,
     NE_SEED_FLOOR_20,
     SOURCE_SHAPE_COEFFICIENT_NAMES,
     TE_SEED_FLOOR_KEV,
-    TransportPredictorSciMLTorax,
 )
 from transport_study.modules.transport_predictor.train_configs import (
     make_transport_torax_config,
@@ -53,6 +48,7 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     make_inputs,
     make_observations,
     scalar,
+    small_torax,
 )
 
 
@@ -185,18 +181,7 @@ def test_torax_p_aux_change_reaches_one_step_output(torax_module):
 @pytest.mark.parametrize("transport_model", ["constant", "gyrobohm"])
 def test_torax_step_gradients_finite(transport_model):
     """One checkpointed solver step from a carried state gives finite, nonzero gradients for every trainable network."""
-    module = TransportPredictorSciMLTorax.init(
-        rhogrid=RHO,
-        torax_config=make_transport_torax_config(transport_model),
-        nn_width=8,
-        nn_depth=2,
-        prng_seed=0,
-        normalizer=make_transport_nn_input_normalizer("physics", None, 2, target_idx=0),
-        sim_dt=0.001,
-        transport_model=transport_model,
-        geometry_builder="miller",
-        delta_exponent=2.0,
-    )
+    module = small_torax(transport_model, geometry_builder="miller")
     obs = make_observations()
     state = TransportPredictorEnv(module=module, domain_adaptation=None).create_state(obs, obs)
     inputs = make_inputs()
@@ -230,18 +215,7 @@ def test_torax_one_ms_step_matches_fine_substeps():
         torax_config = make_transport_torax_config("gyrobohm")
         torax_config["time_step_calculator"].update({"t_final": sim_dt, "dt": sim_dt, "min_dt": sim_dt / 10})
         torax_config["solver"].update(solver_overrides)
-        module = TransportPredictorSciMLTorax.init(
-            rhogrid=jnp.asarray(RHO),
-            torax_config=torax_config,
-            nn_width=8,
-            nn_depth=2,
-            prng_seed=0,
-            normalizer=make_transport_nn_input_normalizer("physics", None, 2, target_idx=0),
-            sim_dt=sim_dt,
-            transport_model="gyrobohm",
-            geometry_builder="circular",
-            delta_exponent=2.0,
-        )
+        module = small_torax("gyrobohm", torax_config=torax_config, sim_dt=sim_dt)
         module = eqx.tree_at(
             lambda m: (m.nn_transport.layers[-1].weight, m.nn_transport.layers[-1].bias),
             module,
@@ -315,19 +289,9 @@ def test_torax_absorption_fraction_nn(torax_module):
     # 0.9 in the shared config skeleton, never overridden by their provider
     assert TORAX_CONFIG_BASE["sources"]["generic_heat"]["absorption_fraction"] == 0.9
     assert make_transport_torax_config("constant")["sources"]["generic_heat"]["absorption_fraction"] == 0.9
-    profile_torax_config = copy.deepcopy(TORAX_CONFIG_BASE)
-    profile_torax_config["transport"] = copy.deepcopy(TORAX_TRANSPORT_BLOCKS["constant"])
-    profile_module = ProfilePredictorSciMLTorax(
-        nn_width=8,
-        nn_depth=2,
-        rhogrid=tuple(RHO.tolist()),
-        torax_config=profile_torax_config,
-        key=jax.random.PRNGKey(0),
-        normalizer=CoralFeatureNormalizer.identity(1, N_NN_INPUTS),
-        transport_model="constant",
-        geometry_builder="circular",
-        delta_exponent=2.0,
-    )
+    profile_config = {**ProfilePredictorSciMLTorax.model_init_defaults("torax-constant"), "geometry_builder": "circular"}
+    profile_normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
+    profile_module = ProfilePredictorSciMLTorax.init("torax-constant", profile_config, RHO, profile_normalizer, None)
     profile_inputs = inputs.to_profile_predictor_inputs(rho=jnp.asarray(RHO), beta_tor_norm=1.5)
     profile_coeffs = profile_module.nn_coefficients(profile_inputs)
     profile_provider = profile_module.build_provider(profile_inputs, profile_coeffs)

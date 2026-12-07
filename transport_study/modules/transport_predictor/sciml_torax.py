@@ -8,12 +8,16 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
 from popsim.ml.rtd_mlp import RtdMLP
 from popsim.simulate import StepperType
-from torax import PostProcessedOutputs, ToraxConfig
+from torax import PostProcessedOutputs
 from torax import experimental as torax_experimental
+from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import (
+    TORAX_MODEL_LABELS,
+    TORAX_TRANSPORT_MODELS,
     advance_clamped_step,
     bound_edge_coefficients,
     bound_source_coefficients,
@@ -33,7 +37,11 @@ from transport_study.modules.transport_predictor.module import (
     Inputs,
     Output,
     TransportPredictor,
+    TransportPredictorEnv,
     energy_mhd_from_profiles,
+)
+from transport_study.modules.transport_predictor.train_configs import (
+    make_transport_torax_config,
 )
 
 # Floors applied to profiles used to seed a TORAX state.
@@ -92,7 +100,14 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     rhogrid must span [0, 1] inclusive, it doubles as the initial-condition grid.
     """
 
+    PARADIGM: ClassVar[str] = "sciml"
+    MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
+    # TORAX transport model of each model type
+    TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     STEPPER_TYPE: ClassVar[StepperType] = StepperType.DISCRETE
+    BUILDS_GEOMETRY: ClassVar[bool] = True
+    # The stored energy and the ohmic power TORAX infers from its state (inferred_outputs)
+    MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW")
 
     rhogrid: tuple = eqx.field(static=True)
     # TORAX transport model the transport network parameterizes, a TRANSPORT_COEFFICIENT_NAMES key
@@ -126,35 +141,43 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         energy_thermal_MJ: Array
         power_ohm_MW: Array
 
-    def __init__(
-        self,
-        nn_width: int,
-        nn_depth: int,
-        rhogrid: tuple,
-        torax_config: ToraxConfig | dict,
-        key: jax.random.PRNGKey,
-        normalizer: FeatureNormalizer,
-        sim_dt: float,
-        transport_model: str,
-        geometry_builder: str,
-        delta_exponent: float,
-    ):
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        return {
+            **NN_INIT_DEFAULTS,
+            "torax_config": make_transport_torax_config(cls.TRANSPORT_MODELS[model_type]),
+            "delta_exponent": 2.0,
+            # One TORAX solver step per dataset timestep
+            "sim_dt": UNIFORM_TIMEBASE_DT,
+        }
+
+    @classmethod
+    def init(
+        cls,
+        model_type: str,
+        model_init_config: dict,
+        rhogrid: ArrayLike,
+        normalizer: FeatureNormalizer | None,
+        submodules: tuple | None,
+    ) -> "TransportPredictorSciMLTorax":
+        transport_model = cls.TRANSPORT_MODELS[model_type]
+        geometry_builder = model_init_config["geometry_builder"]
+        sim_dt = float(model_init_config["sim_dt"])
         check_torax_choices(transport_model, geometry_builder)
-        self.transport_model = transport_model
-        self.geometry_builder = geometry_builder
-        self.delta_exponent = float(delta_exponent)
-        self.normalizer = normalizer
-        self.nn_transport, self.nn_sources, self.nn_edge = make_torax_networks(
-            N_TRANSPORT_NN_INPUTS, transport_model, len(SOURCE_SHAPE_COEFFICIENT_NAMES), nn_width, nn_depth, key
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        nn_transport, nn_sources, nn_edge = make_torax_networks(
+            N_TRANSPORT_NN_INPUTS,
+            transport_model,
+            len(SOURCE_SHAPE_COEFFICIENT_NAMES),
+            model_init_config["nn_width"],
+            model_init_config["nn_depth"],
+            prng_key,
         )
-        self.step_fn, self._face_centers, self._rho_hires_norm = make_step_fn_and_grid(torax_config, transport_model)
-        # Coerce to tuple: arrays in static fields break pytree metadata
-        # equality (ambiguous truth value) when two module instances coexist
-        self.rhogrid = static_rhogrid(rhogrid)
+        step_fn, face_centers, rho_hires_norm = make_step_fn_and_grid(model_init_config["torax_config"], transport_model)
 
         # One solver step of sim_dt per __call__:
         # the fixed dt must equal it, and no step may be cut by backtracking or at t_final
-        provider = self.step_fn.runtime_params_provider
+        provider = step_fn.runtime_params_provider
         time_steps = provider.time_step_calculator
         if time_steps.allow_backtracking:
             raise ValueError("One __call__ is one solver step, time_step_calculator.allow_backtracking must be False")
@@ -171,34 +194,38 @@ class TransportPredictorSciMLTorax(TransportPredictor):
             raise ValueError(
                 "TransportPredictorSciMLTorax prescribes psi: numerics.evolve_current False and psi_source 'profile_conditions'"
             )
-        self.sim_dt = float(sim_dt)
-
-    @classmethod
-    def init(
-        cls,
-        rhogrid: Array,
-        torax_config: ToraxConfig | dict,
-        nn_width: int,
-        nn_depth: int,
-        prng_seed: int,
-        normalizer: FeatureNormalizer,
-        sim_dt: float,
-        transport_model: str,
-        geometry_builder: str,
-        delta_exponent: float,
-    ):
         return cls(
-            nn_width=nn_width,
-            nn_depth=nn_depth,
-            rhogrid=rhogrid,
-            torax_config=torax_config,
-            key=jax.random.PRNGKey(prng_seed),
-            normalizer=normalizer,
-            sim_dt=sim_dt,
+            model_type=model_type,
+            # A tuple: arrays in static fields break pytree metadata equality when two module instances coexist
+            rhogrid=static_rhogrid(rhogrid),
             transport_model=transport_model,
             geometry_builder=geometry_builder,
-            delta_exponent=delta_exponent,
+            delta_exponent=float(model_init_config["delta_exponent"]),
+            nn_transport=nn_transport,
+            nn_sources=nn_sources,
+            nn_edge=nn_edge,
+            normalizer=normalizer,
+            step_fn=step_fn,
+            _face_centers=face_centers,
+            _rho_hires_norm=rho_hires_norm,
+            sim_dt=sim_dt,
         )
+
+    def initial_state(self, observations: dict[str, ArrayLike]) -> "TransportPredictorSciMLTorax.State":
+        # asarray: eager callers hand numpy-backed xr data, and seed_state indexes the profiles with jax-only ops (.at)
+        ne0 = jnp.asarray(observations["n_e_1e20"].data)
+        te0 = jnp.asarray(observations["t_e_keV"].data)
+        inputs_initial = TransportPredictorEnv.create_inputs(observations)
+        return self.seed_state(inputs_initial, ne0, te0)
+
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        networks = {"nn_transport": self.nn_transport, "nn_sources": self.nn_sources, "nn_edge": self.nn_edge}
+        if transfer:
+            last_layer_leaves = []
+            for network in networks.values():
+                last_layer_leaves += [network.layers[-1].weight, network.layers[-1].bias]
+            return last_layer_leaves
+        return {name: eqx.filter(network, eqx.is_inexact_array) for name, network in networks.items()}
 
     def transport_coefficients(self, nn_transport_out: jax.Array, minor_radius: ArrayLike) -> dict:
         """Bound the raw transport-network outputs to physical ranges, see bound_transport_coefficients."""

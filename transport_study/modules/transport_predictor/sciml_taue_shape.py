@@ -1,5 +1,11 @@
-import jax.numpy as jnp
+from typing import ClassVar
 
+import equinox as eqx
+import jax.numpy as jnp
+from jaxtyping import ArrayLike
+
+from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.power_balance.module import PowerBalance
 from transport_study.modules.profile_predictor.module import ProfilePredictor
 from transport_study.modules.transport_predictor.module import (
@@ -25,18 +31,49 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
     whole module trains on the profiles (see TransportPredictorTRB).
     """
 
+    PARADIGM: ClassVar[str] = "sciml"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml": "SciML tau_E + shape"}
+    TAKES_SUBMODULES: ClassVar[bool] = True
+    # Each submodule normalizes its features with the statistics restored with it
+    NORMALIZES_INPUTS: ClassVar[bool] = False
+    # The stored energy and the powers the power balance predicts
+    ANCHORED_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW", "power_radiated_MW")
+
     power_balance: PowerBalance
     profile_predictor: ProfilePredictor
 
     State = PowerBalance.State
 
     @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        # No network is built by this class: the config holds no size, and no init reads the seed
+        return {"prng_seed": NN_INIT_DEFAULTS["prng_seed"]}
+
+    @classmethod
     def init(
         cls,
-        power_balance: PowerBalance,
-        profile_predictor: ProfilePredictor,
+        model_type: str,
+        model_init_config: dict,
+        rhogrid: ArrayLike,
+        normalizer: FeatureNormalizer | None,
+        submodules: tuple | None,
     ) -> "TransportPredictorSciMLTaueShape":
-        return cls(power_balance=power_balance, profile_predictor=profile_predictor)
+        power_balance, profile_predictor = submodules
+        return cls(model_type=model_type, power_balance=power_balance, profile_predictor=profile_predictor)
+
+    def initial_state(self, observations: dict[str, ArrayLike]) -> PowerBalance.State:
+        return self.power_balance.initial_state(observations)
+
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        """Selection of the power balance, so the two studies agree on what trains, and the network of the profile predictor"""
+        power_balance_leaves = self.power_balance.trainable_leaves(transfer, freeze_submodules)
+        profile_nn = self.profile_predictor.nn
+        if transfer:
+            return [*power_balance_leaves, profile_nn.layers[-1].weight, profile_nn.layers[-1].bias]
+        return {
+            "power_balance": power_balance_leaves,
+            "profile_predictor": eqx.filter(profile_nn, eqx.is_inexact_array),
+        }
 
     def __call__(self, state: PowerBalance.State, inputs: Inputs) -> tuple[PowerBalance.State, Output]:
         # The power balance model normalizes internally with its own stats

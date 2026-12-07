@@ -7,10 +7,15 @@ Consumes the stage-resolved collected metrics (collected_metrics.nc, dims case_i
 over the transport case-grid fields (no data_normalization, plus geometry_builder and multiobjective).
 """
 
-from transport_study.modules.transport_predictor.module import SUBMODULE_MODEL_TYPES
+from transport_study.modules.model_types import model_labels
+from transport_study.modules.transport_predictor.models import (
+    MODEL_CLASSES,
+    SUBMODULE_MODEL_TYPES,
+)
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,
+    MODEL_COLORS,
     MODEL_SIZE_COLORS,
     MODEL_SIZE_LABELS,
     MULTIOBJECTIVE_COLORS,
@@ -26,21 +31,8 @@ from transport_study.orchestration.comparison_figures import (
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 
-MODEL_COLORS = {
-    "transformer": "#ffb347",
-    "sciml": "#0095ff",
-    "torax-constant": "#c0c0c0",
-    "torax-gyrobohm": "#ff60ec",
-    "torax-qlknn": "#ff4d4d",
-}
-
-MODEL_LABELS = {
-    "transformer": "Transformer",
-    "sciml": "SciML",
-    "torax-constant": "TORAX constant",
-    "torax-gyrobohm": "TORAX Bohm-GyroBohm",
-    "torax-qlknn": "TORAX QLKNN",
-}
+# Label of every model type, as its class declares it
+MODEL_LABELS = model_labels(MODEL_CLASSES)
 
 # Rows of the comparison grid
 METRIC_LABELS = {

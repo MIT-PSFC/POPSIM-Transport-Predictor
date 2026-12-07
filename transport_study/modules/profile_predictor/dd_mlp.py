@@ -1,6 +1,10 @@
+from typing import ClassVar
+
 import jax
 import jax.numpy as jnp
 import xarray as xr
+from jaxtyping import ArrayLike
+from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 
 from transport_study.modules.normalization import FeatureNormalizer
@@ -14,28 +18,31 @@ from transport_study.modules.profile_predictor.module import (
 
 
 class ProfilePredictorMLP(ProfilePredictor):
-    def __init__(
-        self,
-        nn_width: int,
-        nn_depth: int,
-        rhogrid: tuple,
-        key: jax.random.PRNGKey,
-        normalizer: FeatureNormalizer,
-    ):
-        rhogrid_tuple = static_rhogrid(rhogrid)
-        self.normalizer = normalizer
+    PARADIGM: ClassVar[str] = "dd"
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"mlp": "Data-driven MLP"}
 
-        key, subkey = jax.random.split(key)
-        self.nn = RtdMLP(
+    nn: RtdMLP
+
+    @classmethod
+    def init(
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+    ) -> "ProfilePredictorMLP":
+        rhogrid_tuple = static_rhogrid(rhogrid)
+        prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
+        _key, subkey = jax.random.split(prng_key)
+        nn = RtdMLP(
             in_size=N_NN_INPUTS,
             out_size=(len(rhogrid_tuple) * 2) + 2,  # +2 for the correction factors
-            width_size=nn_width,
-            depth=nn_depth,
+            width_size=model_init_config["nn_width"],
+            depth=model_init_config["nn_depth"],
             activation=Activation.RELU,
             final_activation=Activation.IDENTITY,
             key=subkey,
         )
-        self.rhogrid = rhogrid_tuple
+        return cls(model_type=model_type, rhogrid=rhogrid_tuple, normalizer=normalizer, nn=nn)
+
+    def networks(self) -> tuple:
+        return (self.nn,)
 
     def __call__(self, inputs: Inputs | xr.Dataset, debug: bool = False) -> Outputs:
         if isinstance(inputs, xr.Dataset):

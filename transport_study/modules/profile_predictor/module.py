@@ -1,15 +1,20 @@
+import abc
+from typing import ClassVar
+
 import chex
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeIndepModule
 from popsim.math_utils import safe_log
-from popsim.ml.rtd_mlp import RtdMLP
+from popsim.ml import DataLoader
 
 from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
+from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
     FeatureNormalizer,
     feature_fit_arrays,
@@ -250,18 +255,62 @@ def scaled_profile_points(output_vector: Array, n_rho: int) -> tuple[Array, Arra
     return ne, te
 
 
-# Model types built as ProfilePredictorSciMLShape, the only ones with shape bases to freeze
-MODEL_TYPES_WITH_SHAPES = ("shape-init-pca", "shape-init-kmeans")
+class ProfilePredictor(TimeIndepModule, DeclaresModelTypes):
+    """Base of the time-independent profile models
 
+    A subclass declares its model types (DeclaresModelTypes) and what the study and the TRB must prepare for it in the ClassVars below,
+    and implements init, networks, and __call__.
+    """
 
-class ProfilePredictor(TimeIndepModule):
+    # Holds shape bases fitted on the shape variables of the training data, which a freeze_shapes case keeps out of the trainable selection
+    HAS_SHAPES: ClassVar[bool] = False
+    # Builds a geometry per sample, so the geometry_builder case axis applies
+    BUILDS_GEOMETRY: ClassVar[bool] = False
+
     rhogrid: tuple = eqx.field(static=True)  # The rho grid on which the profiles are evaluated
-
-    nn: RtdMLP
     # Per-device stat stage over the 10 dimensionless nn_inputs
     # Identity CORAL buffers when data_normalization is 'physics', fitted CORAL for 'physics-coral', fitted z-score for 'physics-zscore'
-    # Frozen like every normalizer, the trainable getters never include it
+    # Frozen like every normalizer, trainable_leaves never includes it
     normalizer: FeatureNormalizer
+
+    @classmethod
+    def model_init_defaults(cls, model_type: str) -> dict:
+        """Model init config entries of model_type that no case axis sets, before any tuned config"""
+        return dict(NN_INIT_DEFAULTS)
+
+    @classmethod
+    @abc.abstractmethod
+    def init(
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+    ) -> "ProfilePredictor":
+        """Build the model of model_type from its model init config
+
+        fit_dl: training dataloader for the parts of the init fitted on data,
+        None for a skeleton whose leaves a restore overwrites
+        """
+
+    @abc.abstractmethod
+    def networks(self) -> tuple:
+        """Networks of the model, a transfer finetune trains the last layer of each"""
+
+    def leaves_of(self, parts: list) -> list:
+        """Leaves of the model that belong to parts of it, in the leaf order of the model"""
+        part_leaves = jax.tree.leaves(parts)
+        ids_of_part_leaves = {id(leaf) for leaf in part_leaves}
+        model_leaves = jax.tree.leaves(self)
+        return [leaf for leaf in model_leaves if id(leaf) in ids_of_part_leaves]
+
+    def trainable_leaves(self, transfer: bool, model_init_config: dict) -> list:
+        """Trainable leaves for the optimizer partition: every network, or the last layer of each in a transfer finetune
+
+        Never the normalizer statistics, which a transfer finetune keeps as restored from the pretrain checkpoint.
+        model_init_config: holds the case axes a subclass with more trainable parts reads
+        """
+        networks = self.networks()
+        if transfer:
+            last_layers = [network.layers[-1] for network in networks]
+            return self.leaves_of(last_layers)
+        return self.leaves_of(list(networks))
 
     def assemble_profile_outputs(self, output_vector: Array, debug_info: dict | None = None) -> Outputs:
         """Outputs from an output vector laid out as scaled_profile_points reads it."""

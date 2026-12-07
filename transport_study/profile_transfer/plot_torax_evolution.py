@@ -27,6 +27,7 @@ from transport_study.config import config
 from transport_study.modules.profile_predictor.module import NN_INPUT_SOURCE_VARS
 from transport_study.modules.profile_predictor.sciml_torax import (
     SOURCE_COEFFICIENT_NAMES,
+    ProfilePredictorSciMLTorax,
 )
 from transport_study.modules.torax_common import TRANSPORT_COEFFICIENT_NAMES
 from transport_study.plot_style import BACKGROUND_COLOR, TEXT_COLOR, style_axis
@@ -189,9 +190,9 @@ def plot_torax_evolution(
 
     study = ProfileStudy(study_config)
     profile_case = study.case_by_name(case)
-    transport_model = profile_case.model_type.removeprefix("torax-")
-    if transport_model not in TRANSPORT_COEFFICIENT_NAMES:
+    if profile_case.model_type not in ProfilePredictorSciMLTorax.TRANSPORT_MODELS:
         raise ValueError(f"Case {case} is not a torax case")
+    transport_model = ProfilePredictorSciMLTorax.TRANSPORT_MODELS[profile_case.model_type]
     timeslice = load_timeslice(device or config.target_device, shot, timestep)
     time_s = float(timeslice["time"].values)
     train_config = study.make_train_config(profile_case)

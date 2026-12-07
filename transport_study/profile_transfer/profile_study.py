@@ -13,18 +13,20 @@ from pydantic import Field
 from transport_study import PACKAGE_ROOT, TIME_DIM
 from transport_study.config import CaseAxis, config
 from transport_study.modules.normalization import FEATURE_NORMALIZATIONS
-from transport_study.modules.profile_predictor.module import (
+from transport_study.modules.profile_predictor.models import (
+    MODEL_CLASS_BY_TYPE,
+    MODEL_TYPES,
+    MODEL_TYPES_WITH_GEOMETRY,
     MODEL_TYPES_WITH_SHAPES,
+)
+from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
     NN_INPUT_SOURCE_VARS,
 )
 from transport_study.modules.profile_predictor.train_configs import (
-    PROFILE_PREDICTOR_TORAX_CONFIGS,
+    PROFILE_PREDICTOR_TRB,
 )
-from transport_study.modules.torax_common import (
-    TORAX_MODEL_TYPES,
-    VALID_GEOMETRY_BUILDERS,
-)
+from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
 from transport_study.orchestration.case_analysis import (
     log_section,
     run_case_analysis_parallel,
@@ -39,7 +41,6 @@ from transport_study.orchestration.organize_data import (
 from transport_study.orchestration.seed_results import BEST_SEED_ATTR, SEED_DIM
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
-    NN_INIT_DEFAULTS,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -55,10 +56,6 @@ from transport_study.profile_transfer.plotting import (
     freeze_shapes_comparison,
 )
 from transport_study.profile_transfer.tables import write_comparison_tables
-
-# Model families without freezable shape bases (the shape-init ones are MODEL_TYPES_WITH_SHAPES)
-MODEL_TYPES_WITHOUT_SHAPES = ("mlp", "reservoir", *TORAX_MODEL_TYPES)
-STUDY_MODEL_TYPES = (*MODEL_TYPES_WITH_SHAPES, *MODEL_TYPES_WITHOUT_SHAPES)
 
 # Input normalization applied to the 10 dimensionless nn_inputs. The physics
 # transform is built into the feature set itself, so unlike power balance
@@ -127,9 +124,6 @@ def profile_shot_summaries(result_path: Path) -> dict[str, np.ndarray]:
     return per_shot
 
 
-PROFILE_TRB = "transport_study.modules.profile_predictor.trb.ProfilePredictorTRB"
-
-
 def profile_train_spec(
     model_type: str,
     dataloader_config_base: dict,
@@ -138,7 +132,11 @@ def profile_train_spec(
     freeze_shapes: bool,
     geometry_builder: str,
 ) -> ModelTrainSpec:
-    """The spec of a profile predictor of model_type, the profile study's cases and the transport study's profile pseudo-type alike."""
+    """Spec of a profile model type, read from the declarations of its class, for the profile study and the profile pseudo-type of the transport study
+
+    freeze_shapes and geometry_builder reach only the model types those case axes apply to.
+    """
+    model_class = MODEL_CLASS_BY_TYPE[model_type]
     dataloader_config = {
         "input_vars": PROFILE_INPUT_VARS,
         # Profiles plus their gradient and error-bar companions, the chi validation loss divides by the error bars
@@ -151,40 +149,15 @@ def profile_train_spec(
         "domain_adaptation": domain_adaptation,
         # The dimensionless nn_inputs derived from the raw input_vars, log(nu_star) among them
         "in_size": N_NN_INPUTS,
+        **model_class.model_init_defaults(model_type),
     }
-    if model_type in MODEL_TYPES_WITH_SHAPES:
+    if model_class.HAS_SHAPES:
+        # The unit-integral training profiles the shape basis is fitted on
         dataloader_config["extra_vars"] = list(PROFILE_SHAPE_VARS)
-        model_init_config |= {
-            **NN_INIT_DEFAULTS,
-            "freeze_shapes": freeze_shapes,
-            "te_shape_var": "t_e_shape",
-            "ne_shape_var": "n_e_shape",
-            "n_shapes": 3,
-        }
-    elif model_type == "mlp":
-        model_init_config |= NN_INIT_DEFAULTS
-    elif model_type == "reservoir":
-        model_init_config |= {
-            "prng_seed": NN_INIT_DEFAULTS["prng_seed"],
-            "reservoir_size": 128,  # Fixed random reservoir state dimension
-            "spectral_radius": 0.9,  # Contraction factor of the recurrent weights
-            "input_scaling": 0.5,  # Scale of the random input weights and bias
-            "leak_rate": 1.0,  # Leaky integration rate of the state update
-            "n_steps": 20,  # Reservoir iterations before readout
-        }
-    elif model_type.startswith("torax-"):
-        transport_model = model_type.removeprefix("torax-")
-        torax_defaults = PROFILE_PREDICTOR_TORAX_CONFIGS[transport_model]["model_init_config"]
-        model_init_config |= {
-            **NN_INIT_DEFAULTS,
-            "torax_config": torax_defaults["torax_config"],
-            "geometry_builder": geometry_builder,
-            "delta_exponent": torax_defaults["delta_exponent"],
-            "n_solver_steps": torax_defaults["n_solver_steps"],
-        }
-    else:
-        raise ValueError(f"Unknown model type: {model_type}")
-    return ModelTrainSpec(train_run_builder=PROFILE_TRB, dataloader_config=dataloader_config, model_init_config=model_init_config)
+        model_init_config["freeze_shapes"] = freeze_shapes
+    if model_class.BUILDS_GEOMETRY:
+        model_init_config["geometry_builder"] = geometry_builder
+    return ModelTrainSpec(train_run_builder=PROFILE_PREDICTOR_TRB, dataloader_config=dataloader_config, model_init_config=model_init_config)
 
 
 class ProfileStudy(Study):
@@ -217,7 +190,7 @@ class ProfileStudy(Study):
         hyperparam_freeze_shapes: bool = True
 
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
-            **model_type_field_choices(STUDY_MODEL_TYPES),
+            **model_type_field_choices(MODEL_TYPES),
             "geometry_builders": VALID_GEOMETRY_BUILDERS,
             "data_normalization_methods": FEATURE_NORMALIZATIONS,
             "hyperparam_data_normalization": FEATURE_NORMALIZATIONS,
@@ -253,7 +226,7 @@ class ProfileStudy(Study):
         freeze_shapes: bool
         geometry_builder: str
 
-        VALID_MODEL_TYPES = STUDY_MODEL_TYPES
+        VALID_MODEL_TYPES = MODEL_TYPES
         # Only frozen shapes show in the name, unfrozen is the default
         STR_TOKEN_FIELDS = (
             ("norm_", "data_normalization"),
@@ -276,11 +249,11 @@ class ProfileStudy(Study):
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:
             pinned = super().pin_inapplicable_axes(fields)
-            # Only the shape-init families have shapes to freeze
-            if fields["model_type"] in MODEL_TYPES_WITHOUT_SHAPES:
+            # Only the model types with shape bases have shapes to freeze
+            if fields["model_type"] not in MODEL_TYPES_WITH_SHAPES:
                 pinned["freeze_shapes"] = config.hyperparam_freeze_shapes
-            # The geometry only enters the TORAX families
-            if fields["model_type"] not in TORAX_MODEL_TYPES:
+            # The geometry only enters the model types that build one
+            if fields["model_type"] not in MODEL_TYPES_WITH_GEOMETRY:
                 pinned["geometry_builder"] = "circular"
             return pinned
 

@@ -46,13 +46,14 @@ def loaded_config():
 @pytest.fixture
 def make_module():
     def _make(**overrides) -> ProfilePredictorRandomFeature:
-        return ProfilePredictorRandomFeature(
-            reservoir_size=RESERVOIR_SIZE,
-            rhogrid=RHO_GRID,
-            key=jax.random.PRNGKey(0),
-            normalizer=CoralFeatureNormalizer.identity(1, N_NN_INPUTS),
+        model_init_config = {
+            **ProfilePredictorRandomFeature.model_init_defaults("reservoir"),
+            "reservoir_size": RESERVOIR_SIZE,
+            "prng_seed": 0,
             **overrides,
-        )
+        }
+        normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
+        return ProfilePredictorRandomFeature.init("reservoir", model_init_config, RHO_GRID, normalizer, None)
 
     return _make
 
@@ -163,12 +164,9 @@ def test_cached_states_match_uncached_losses(cached_reservoir_run):
 def test_cached_states_refuse_other_reservoir(cached_reservoir_run):
     """Another seed's reservoir evaluating the cache raises, as after Study.restore_trainer restores the best seed."""
     train_config, train_dl, _, module = cached_reservoir_run
-    other_seed_module = ProfilePredictorRandomFeature(
-        reservoir_size=train_config.model_init_config["reservoir_size"],
-        rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
-        key=jax.random.PRNGKey(train_config.model_init_config["prng_seed"] + 1),
-        normalizer=module.normalizer,
-    )
+    other_seed_config = {**train_config.model_init_config, "prng_seed": train_config.model_init_config["prng_seed"] + 1}
+    rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
+    other_seed_module = ProfilePredictorRandomFeature.init("reservoir", other_seed_config, rhogrid, module.normalizer, None)
     loss_fn = ProfilePredictorTRB.get_loss_fn(train_config.loss_config)
     batch = next(iter(train_dl))
     inputs, targets = batch.get_inputs_and_targets()

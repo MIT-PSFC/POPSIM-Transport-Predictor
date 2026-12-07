@@ -1,14 +1,17 @@
+from typing import ClassVar
+
 import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 from popsim.module_base import TimeIndepModule
 
+from transport_study.modules.model_types import DeclaresModelTypes
 from transport_study.modules.normalization import N_FEATURES, InputNormalizer
 from transport_study.modules.power_balance.scalar_power import leaky_softplus
 
 
-class RadiatedPower(TimeIndepModule):
+class RadiatedPower(TimeIndepModule, DeclaresModelTypes):
     """Model that predicts radiated power from plasma parameters.
 
     P_rad = ne20 * leaky_softplus(network),
@@ -19,6 +22,10 @@ class RadiatedPower(TimeIndepModule):
     so its NN weights and normalization statistics always travel together through checkpoints
     (standalone training, submodule restore, and transfer learning all round-trip both)
     """
+
+    # A prereq component of the SciML tau_E models, no study compares it as a model
+    PARADIGM: ClassVar[str | None] = None
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"p_rad": "P_rad component"}
 
     nn: eqx.Module
     normalizer: InputNormalizer
@@ -52,18 +59,12 @@ class RadiatedPower(TimeIndepModule):
         return output
 
     @classmethod
-    def init(
-        cls,
-        nn_width: int,
-        nn_depth: int,
-        prng_seed: int,
-        normalizer: InputNormalizer,
-    ) -> "RadiatedPower":
+    def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer) -> "RadiatedPower":
         nn = eqx.nn.MLP(
             in_size=N_FEATURES,
             out_size=1,
-            width_size=nn_width,
-            depth=nn_depth,
-            key=jax.random.PRNGKey(prng_seed),
+            width_size=model_init_config["nn_width"],
+            depth=model_init_config["nn_depth"],
+            key=jax.random.PRNGKey(model_init_config["prng_seed"]),
         )
-        return cls(nn=nn, normalizer=normalizer)
+        return cls(model_type=model_type, nn=nn, normalizer=normalizer)
