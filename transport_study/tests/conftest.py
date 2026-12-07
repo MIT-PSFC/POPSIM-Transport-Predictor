@@ -39,7 +39,10 @@ def make_stub_study(tmp_path):
             target_device="cmod",
             **{"num_seeds": 1, **config_overrides},
         )
-        return StubStudy(cfg, cases)
+        study = StubStudy(cfg, cases)
+        # No hold of the launches after the first queue snapshot, unless a test sets one
+        study.start_hold_s = 0.0
+        return study
 
     return _make
 

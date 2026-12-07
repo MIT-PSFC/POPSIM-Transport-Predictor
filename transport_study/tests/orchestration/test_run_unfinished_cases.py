@@ -22,7 +22,6 @@ from transport_study.orchestration.seed_results import BEST_SEED_ATTR
 from transport_study.orchestration.slurm_utils import (
     RELAUNCH_GRACE_S,
     JobEnd,
-    SubmittedJob,
     TrainingDevices,
 )
 from transport_study.orchestration.study import Study, write_netcdf_atomic
@@ -52,7 +51,6 @@ def quiet_scheduler(monkeypatch):
     """Neutral SLURM stand-ins: no elapsed jobs, a partition always available, no job sacct knows of."""
     monkeypatch.setattr(study_module, "get_running_job_elapsed_s", lambda partition=None: {})
     monkeypatch.setattr(study_module, "LaunchSlots", open_launch_slots("test_partition"))
-    monkeypatch.setattr(study_module, "recent_submitted_jobs", lambda name_prefix, name_suffix: {})
     monkeypatch.setattr(slurm_utils, "job_end_states", lambda job_ids: {})
 
 
@@ -124,18 +122,16 @@ def test_in_flight_case_not_picked_up(make_stub_study, monkeypatch, fake_clock, 
 def test_result_lag_does_not_relaunch(make_stub_study, monkeypatch, fake_clock, quiet_scheduler):
     """A seed whose job left the queue is not relaunched while its result file is still propagating across nodes.
 
-    A restarted orchestrator recalls the job its predecessor submitted,
-    holds the seed until RELAUNCH_GRACE_S past the job's end, and drops the case once its result becomes visible.
+    The job is one an earlier orchestrator submitted, which this one finds in the queue.
+    It holds the seed for RELAUNCH_GRACE_S from the pass that found the job gone, and drops the case once its result becomes visible.
     """
     case_a = StubCase(name="case.a")
     study = make_stub_study([case_a])
     job_name = study.train_job_name(case_a, 0)
-    monkeypatch.setattr(study_module, "recent_submitted_jobs", lambda name_prefix, name_suffix: {job_name: SubmittedJob(7, 0.0)})
-    monkeypatch.setattr(slurm_utils, "job_end_states", lambda job_ids: {7: JobEnd("COMPLETED", 0.0)})
 
     def snapshots():
         yield {job_name}  # pass 1: job in flight
-        yield set()  # pass 2: job ended at t = 0, result not yet visible (filesystem lag)
+        yield set()  # pass 2: job gone, result not yet visible (filesystem lag)
         result_path = study.result_path(case_a)
         result_path.parent.mkdir(parents=True, exist_ok=True)
         result_path.touch()
@@ -154,13 +150,11 @@ def test_result_lag_does_not_relaunch(make_stub_study, monkeypatch, fake_clock, 
 
 
 def test_relaunch_after_grace_when_no_result(make_stub_study, monkeypatch, fake_clock, quiet_scheduler):
-    """A seed whose job exits without ever producing a result (e.g. a wall-budget
-    stop) is relaunched, but only RELAUNCH_GRACE_S after the job's end."""
+    """A seed whose job exits without ever producing a result (e.g. a wall-budget stop) is relaunched,
+    but only RELAUNCH_GRACE_S after the pass that found the job of an earlier orchestrator gone."""
     case_a = StubCase(name="case.a")
     study = make_stub_study([case_a])
     job_name = study.train_job_name(case_a, 0)
-    monkeypatch.setattr(study_module, "recent_submitted_jobs", lambda name_prefix, name_suffix: {job_name: SubmittedJob(7, 0.0)})
-    monkeypatch.setattr(slurm_utils, "job_end_states", lambda job_ids: {7: JobEnd("FAILED", 0.0)})
     set_queue_snapshots(monkeypatch, [{job_name}])
 
     launch_times: list[float] = []
@@ -177,6 +171,47 @@ def test_relaunch_after_grace_when_no_result(make_stub_study, monkeypatch, fake_
     study.run_unfinished_cases(skip_tuning=True, enable_parallelism=True)
 
     assert len(launch_times) == 1
+    # The second pass found the job gone
+    assert launch_times[0] >= study_module.ORCHESTRATION_POLL_INTERVAL_S + RELAUNCH_GRACE_S
+
+
+def test_new_orchestrator_launches_no_seed_in_first_grace(make_stub_study, monkeypatch, fake_clock, quiet_scheduler):
+    """A job an earlier orchestrator submitted may have left the queue just before the first snapshot, its result not visible yet.
+
+    Nothing is in the queue, so nothing tells the two seeds apart:
+    the result of case.a becomes visible during the hold and the case is never launched,
+    case.b has no result and is launched once the hold has passed.
+    """
+    case_a = StubCase(name="case.a")
+    case_b = StubCase(name="case.b")
+    study = make_stub_study([case_a, case_b])
+    study.start_hold_s = RELAUNCH_GRACE_S
+
+    def snapshots():
+        yield set()
+        yield set()
+        result_path = study.result_path(case_a)
+        result_path.parent.mkdir(parents=True, exist_ok=True)
+        result_path.touch()
+        while True:
+            yield set()
+
+    snapshot_iter = snapshots()
+    monkeypatch.setattr(study_module, "get_running_job_names", lambda: next(snapshot_iter))
+    launch_times: list[float] = []
+    order: list[str] = []
+    record_and_finish_cases(monkeypatch, study, order)
+    finish_case = study.run_case
+
+    def run_case(case, seed, skip_tuning, enable_parallelism, partition=None):
+        launch_times.append(fake_clock.t)
+        return finish_case(case, seed, skip_tuning=skip_tuning, enable_parallelism=enable_parallelism)
+
+    monkeypatch.setattr(study, "run_case", run_case)
+
+    study.run_unfinished_cases(skip_tuning=True, enable_parallelism=True)
+
+    assert order == ["case.b"]
     assert launch_times[0] >= RELAUNCH_GRACE_S
 
 
@@ -340,7 +375,6 @@ def test_cases_launch_gpu_only_then_cpu_only_then_cpu_capable(make_stub_study, m
     monkeypatch.setattr(study_module, "LaunchSlots", OneGpuPerPass)
     monkeypatch.setattr(study_module, "get_running_job_names", lambda: set())
     monkeypatch.setattr(study_module, "get_running_job_elapsed_s", lambda partition=None: {})
-    monkeypatch.setattr(study_module, "recent_submitted_jobs", lambda name_prefix, name_suffix: {})
     monkeypatch.setattr(study_module.time, "sleep", lambda s: setattr(gpu_slots, "open", 1))
     monkeypatch.setattr(study, "run_case", run_case)
 
@@ -406,7 +440,6 @@ def test_case_finding_no_room_holds_only_cases_asking_as_much_memory(make_stub_s
     monkeypatch.setattr(study_module, "LaunchSlots", SmallJobsFirstPass)
     monkeypatch.setattr(study_module, "get_running_job_names", lambda: set())
     monkeypatch.setattr(study_module, "get_running_job_elapsed_s", lambda partition=None: {})
-    monkeypatch.setattr(study_module, "recent_submitted_jobs", lambda name_prefix, name_suffix: {})
     monkeypatch.setattr(study_module.time, "sleep", lambda s: setattr(room, "largest_mem_MB", slurm_mem_MB("100G")))
     monkeypatch.setattr(study, "run_case", run_case)
 

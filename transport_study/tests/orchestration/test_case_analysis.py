@@ -25,12 +25,11 @@ N_CASES = 5
 
 @pytest.fixture(autouse=True)
 def sacct_ends(monkeypatch) -> dict[int, JobEnd]:
-    """sacct stand-in: no analysis job of a previous orchestrator, and the ends of the jobs a test records here.
+    """sacct stand-in: the ends of the jobs a test records here.
 
     A job a test records no end for reads as one sacct has no record of yet.
     """
     end_states: dict[int, JobEnd] = {}
-    monkeypatch.setattr(case_analysis, "recent_submitted_jobs", lambda name_prefix, name_suffix: {})
     monkeypatch.setattr(
         slurm_utils, "job_end_states", lambda job_ids: {job_id: end_states[job_id] for job_id in job_ids if job_id in end_states}
     )
@@ -72,6 +71,7 @@ def fake_clock(monkeypatch):
     """
     clock = SimpleNamespace(t=0.0)
     monkeypatch.setattr(case_analysis.time, "time", lambda: clock.t)
+    monkeypatch.setattr(case_analysis.time, "monotonic", lambda: clock.t)
     monkeypatch.setattr(case_analysis.time, "sleep", lambda seconds: setattr(clock, "t", clock.t + seconds))
     return clock
 
@@ -179,6 +179,32 @@ def test_case_that_never_finishes_stops_after_max_attempts(single_case_study, mo
     assert len(launch_times) == ANALYSIS_MAX_ATTEMPTS
     relaunch_gaps = np.diff(launch_times)
     assert (relaunch_gaps >= RELAUNCH_GRACE_S).all()
+
+
+def test_new_orchestrator_launches_no_analysis_in_first_grace(single_case_study, monkeypatch, empty_queue, fake_clock):
+    """An analysis job an earlier orchestrator submitted may have left the queue just before the first snapshot.
+
+    Its outputs become visible during the hold, so the case is never launched again.
+    """
+    single_case_study.start_hold_s = RELAUNCH_GRACE_S
+    case = single_case_study.cases[0]
+    launched: list[str] = []
+
+    def launch(study_arg, case_arg):
+        launched.append(str(case_arg))
+        return 7
+
+    def sleep_until_outputs_visible(seconds):
+        fake_clock.t += seconds
+        if fake_clock.t >= RELAUNCH_GRACE_S / 2:
+            mark_analysis_done(single_case_study, case)
+
+    monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", launch)
+    monkeypatch.setattr(case_analysis.time, "sleep", sleep_until_outputs_visible)
+
+    run_case_analysis_parallel(single_case_study)
+
+    assert launched == []
 
 
 def test_rejected_submission_counts_no_attempt(single_case_study, monkeypatch, empty_queue, fake_clock):

@@ -8,11 +8,12 @@ scripts without touching SLURM and check they compile.
 import runpy
 from pathlib import Path
 
+import popsim.ml.launch
 import pytest
 import yaml
 from popsim.ml import TrainConfig
 
-from transport_study.config import StudyConfig, load_config
+from transport_study.config import StudyConfig, load_config, reset_config
 from transport_study.orchestration import slurm_utils
 from transport_study.tests.stubs import StubCase
 
@@ -83,12 +84,40 @@ def test_launch_agent_parallel_script_compiles(tmp_path, loaded_config, train_co
 
 
 def test_launch_train_parallel_script_compiles(tmp_path, loaded_config, train_config, submitted_scripts):
-    slurm_utils.launch_train_parallel(train_config, "train_test_job", tmp_path / "result.nc", tmp_path / "train_test_job.log", "48G")
+    slurm_utils.launch_train_parallel(
+        train_config, "train_test_job", tmp_path / "seed_0.nc", tmp_path / "result.nc", tmp_path / "train_test_job.log", "48G"
+    )
 
     assert len(submitted_scripts) == 1
     scripts = list(tmp_path.glob("train_test_job_script_*.py"))
     assert len(scripts) == 1
     assert_script_valid(scripts[0])
+
+
+@pytest.mark.parametrize("existing_result", ["seed_0.nc", "result.nc"])
+def test_train_job_trains_nothing_when_seed_already_trained(
+    tmp_path, loaded_config, train_config, submitted_scripts, monkeypatch, existing_result
+):
+    """A second job of a seed, started after the first wrote the seed result or after the merge, must not train into its checkpoints"""
+    existing_result_path = tmp_path / existing_result
+    existing_result_path.write_text("first job")
+    slurm_utils.launch_train_parallel(
+        train_config, "train_test_job", tmp_path / "seed_0.nc", tmp_path / "result.nc", tmp_path / "train_test_job.log", "48G"
+    )
+    (train_script,) = tmp_path.glob("train_test_job_script_*.py")
+
+    def refuse_training(train_config):
+        raise AssertionError("the job trained a seed that already has a result")
+
+    monkeypatch.setattr(popsim.ml.launch, "launch_train", refuse_training)
+    # The job is a fresh process, which loads the study config itself
+    reset_config()
+
+    runpy.run_path(str(train_script), run_name="__main__")
+
+    assert existing_result_path.read_text() == "first job"
+    result_names = [path.name for path in tmp_path.glob("*.nc")]
+    assert result_names == [existing_result]
 
 
 def test_cpu_partition_job_requests_cpus_and_no_gpu(tmp_path, train_config, submitted_scripts):
@@ -104,7 +133,13 @@ def test_cpu_partition_job_requests_cpus_and_no_gpu(tmp_path, train_config, subm
         )
     )
     slurm_utils.launch_train_parallel(
-        train_config, "train_cpu_job", tmp_path / "result.nc", tmp_path / "train_cpu_job.log", "48G", partition="fake_cpu_partition"
+        train_config,
+        "train_cpu_job",
+        tmp_path / "seed_0.nc",
+        tmp_path / "result.nc",
+        tmp_path / "train_cpu_job.log",
+        "48G",
+        partition="fake_cpu_partition",
     )
 
     (script,) = submitted_scripts

@@ -296,7 +296,7 @@ TERMINAL_JOB_STATES = ("BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILE
 
 
 class JobEnd(NamedTuple):
-    """A job's sacct state and wall-clock end time, the end None while the job can still run."""
+    """sacct state and wall-clock end time of a job, the end None while the job can still run and for an ended job sacct shows no end of"""
 
     state: str
     end_time: float | None
@@ -306,8 +306,7 @@ def job_end_states(job_ids: Collection[int]) -> dict[int, JobEnd] | None:
     """sacct's state and end of each of job_ids, in one call, None when sacct fails.
 
     A job sacct has no record of yet is missing from the dict.
-    The end is None until the state is one of TERMINAL_JOB_STATES.
-    A terminal job without an end time reads as having ended at once (end 0).
+    The end is None until the state is one of TERMINAL_JOB_STATES, and for a terminal job sacct prints no end time for.
     """
     job_id_list = ",".join(str(job_id) for job_id in job_ids)
     stdout = _slurm_stdout(["sacct", "-X", "-n", "-P", "-j", job_id_list, "-o", "JobID,State,End"], level="WARNING")
@@ -323,7 +322,7 @@ def job_end_states(job_ids: Collection[int]) -> dict[int, JobEnd] | None:
         end_time = None
         if state in TERMINAL_JOB_STATES:
             # sacct prints local times without a zone, the same clock as time.time()
-            end_time = datetime.fromisoformat(end_field).timestamp() if end_field[:1].isdigit() else 0.0
+            end_time = datetime.fromisoformat(end_field).timestamp() if end_field[:1].isdigit() else None
         end_states[int(job_id_field)] = JobEnd(state, end_time)
     return end_states
 
@@ -332,74 +331,60 @@ def job_end_states(job_ids: Collection[int]) -> dict[int, JobEnd] | None:
 # and a seed checkpoint counts as lost only once its seed result is this old (Study.merge_seed_results)
 RELAUNCH_GRACE_S = 180
 
-# sacct records a job seconds after its submission, a submitted job it still has no record of this long after counts as gone
-SUBMIT_ACCOUNTING_LAG_S = 300
-
 
 class SubmittedJob(NamedTuple):
-    """A job SLURM accepted, its id and the wall-clock time of the submission."""
+    """A job whose work is held from a relaunch until the job is resolved (held_job_names)
 
-    job_id: int
-    submitted_at: float
+    job_id is None for a job found in the queue that this orchestrator did not submit, the job of an earlier orchestrator.
+    gone_at is the wall-clock time of the first held_job_names call that found the job gone from the queue, None while it is queued.
+    """
+
+    job_id: int | None
+    gone_at: float | None = None
 
 
 def held_job_names(submitted_jobs: dict[str, SubmittedJob], running_job_names: set[str]) -> set[str]:
     """The submitted jobs that left the queue too recently for their work to be relaunched.
 
     submitted_jobs maps each job name to the job, running_job_names is the pass's squeue snapshot.
-    A job is held while sacct has no record of it yet (accounting lags submission by seconds),
-    while sacct still shows it in a non-terminal state (squeue and sacct can disagree for a moment),
-    until RELAUNCH_GRACE_S past its end, and through any call whose sacct query fails.
-    A job sacct never records is released SUBMIT_ACCOUNTING_LAG_S after its submission.
+    A job is held until RELAUNCH_GRACE_S past its end, as sacct records it.
+    Without a recorded end the hold runs from the first call that found the job gone, which is no earlier than its end:
+    sacct may have no record of the job or still show it running (the accounting can be hours behind), or fail,
+    and a job without an id is not asked for.
+    A job that is back in the queue (requeued) is no longer gone.
     A released job is removed from submitted_jobs, so each is looked up only until it is resolved.
     The hold needs no snapshot to have seen the job, so a job submitted and finished between two snapshots is held too.
     """
-    gone_jobs = {job_name: job for job_name, job in submitted_jobs.items() if job_name not in running_job_names}
-    if not gone_jobs:
-        return set()
-    gone_job_ids = [job.job_id for job in gone_jobs.values()]
-    end_states = job_end_states(gone_job_ids)
-    if end_states is None:
-        logger.warning("sacct failed, holding every submitted job that left the queue until the next pass")
-        return set(gone_jobs)
     now = time.time()
+    gone_times: dict[str, float] = {}
+    for job_name, job in submitted_jobs.items():
+        if job_name in running_job_names:
+            submitted_jobs[job_name] = job._replace(gone_at=None)
+            continue
+        gone_times[job_name] = now if job.gone_at is None else job.gone_at
+        submitted_jobs[job_name] = job._replace(gone_at=gone_times[job_name])
+    if not gone_times:
+        return set()
+    gone_job_ids = [submitted_jobs[job_name].job_id for job_name in gone_times]
+    recorded_job_ids = [job_id for job_id in gone_job_ids if job_id is not None]
+    end_states: dict[int, JobEnd] | None = {}
+    if len(recorded_job_ids) > 0:
+        end_states = job_end_states(recorded_job_ids)
+    if end_states is None:
+        logger.warning("sacct failed, holding every submitted job from the pass that found it gone from the queue")
+        end_states = {}
     held = set()
-    for job_name, job in gone_jobs.items():
-        end_state = end_states.get(job.job_id)
-        if end_state is None:
-            still_held = now - job.submitted_at < SUBMIT_ACCOUNTING_LAG_S
-        elif end_state.end_time is None:
-            still_held = True
-        else:
-            still_held = now - end_state.end_time < RELAUNCH_GRACE_S
-        if still_held:
+    for job_name, gone_at in gone_times.items():
+        job_id = submitted_jobs[job_name].job_id
+        end_state = None if job_id is None else end_states.get(job_id)
+        end_time = gone_at
+        if end_state is not None and end_state.end_time is not None:
+            end_time = end_state.end_time
+        if now - end_time < RELAUNCH_GRACE_S:
             held.add(job_name)
         else:
             del submitted_jobs[job_name]
     return held
-
-
-def recent_submitted_jobs(name_prefix: str, name_suffix: str) -> dict[str, SubmittedJob]:
-    """This user's jobs named name_prefix...name_suffix that were queued or ran in the last RELAUNCH_GRACE_S.
-
-    A restarted orchestrator tracks them in held_job_names, since its predecessor submitted them.
-    The newest job wins when a name repeats.
-    A failed sacct leaves them untracked (logged), as before the hold existed.
-    """
-    start_time = datetime.fromtimestamp(time.time() - RELAUNCH_GRACE_S).strftime("%Y-%m-%dT%H:%M:%S")
-    stdout = _slurm_stdout(
-        ["sacct", "-u", getpass.getuser(), "-X", "-n", "-P", "-S", start_time, "-o", "JobID,JobName%512"], level="WARNING"
-    )
-    if stdout is None:
-        logger.warning(f"sacct failed, the {name_prefix}*{name_suffix} jobs of a previous orchestrator are not held")
-        return {}
-    job_ids: dict[str, int] = {}
-    for line in stdout.splitlines():
-        job_id_field, _, job_name = line.strip().partition("|")
-        if job_id_field.isdigit() and job_name.startswith(name_prefix) and job_name.endswith(name_suffix):
-            job_ids[job_name] = max(int(job_id_field), job_ids.get(job_name, 0))
-    now = time.time()
-    return {job_name: SubmittedJob(job_id, now) for job_name, job_id in job_ids.items()}
 
 
 def get_running_job_elapsed_s(partition: str | None = None) -> dict[str, int] | None:
@@ -1228,6 +1213,7 @@ def launch_train_parallel(
     train_config: TrainConfig,
     job_name: str,
     result_path: Path | str,
+    case_result_path: Path | str,
     log_path: Path | str,
     mem: str,
     partition: str | None = None,
@@ -1235,11 +1221,13 @@ def launch_train_parallel(
     """Submit a SLURM job that runs training serially and saves results to result_path.
 
     Returns the job id SLURM accepted it under, None when it did not.
+    The job trains nothing when result_path or case_result_path exists at its start: another job has trained the seed.
 
     Args:
         train_config: The training configuration.
         job_name: The SLURM job name.
         result_path: Path where the seed result (seed_results.seed_result) will be saved as NetCDF.
+        case_result_path: The result file of the case, which exists once its seeds are merged
         log_path: The job's SLURM stdout/stderr log, its directory also holds the job's script and configs.
         mem: The job's sbatch --mem (Study.training_mem).
         partition: The SLURM partition to submit to.
@@ -1283,13 +1271,20 @@ from transport_study.orchestration.seed_results import seed_result
 with open({config_path!r}) as f:
     train_config = TrainConfig(**yaml.safe_load(f))
 
-trainer, _, _, _, result_dict = launch_train(train_config)
-if result_dict is None:
-    # Trainer hit its wall-clock budget and saved the latest checkpoint. Exit
-    # cleanly with no result file, the orchestrator resubmits and the next job
-    # resumes from that checkpoint.
-    logger.info("Training stopped at the wall-clock budget before finishing, resubmitted job will resume.")
+# A second job of a seed would train into the checkpoints the dependents of the case restore
+finished_paths = [Path({str(result_path)!r}), Path({str(case_result_path)!r})]
+existing_paths = [str(path) for path in finished_paths if path.exists()]
+result_dict = None
+if len(existing_paths) > 0:
+    logger.info(f"Another job has trained this seed, nothing to train: {{existing_paths}} exists.")
 else:
+    trainer, _, _, _, result_dict = launch_train(train_config)
+    if result_dict is None:
+        # Trainer hit its wall-clock budget and saved the latest checkpoint. Exit
+        # cleanly with no result file, the orchestrator resubmits and the next job
+        # resumes from that checkpoint.
+        logger.info("Training stopped at the wall-clock budget before finishing, resubmitted job will resume.")
+if result_dict is not None:
     ds = seed_result(trainer, result_dict)
     write_netcdf_atomic(ds, {str(result_path)!r})
 Path({str(config_path)!r}).unlink()

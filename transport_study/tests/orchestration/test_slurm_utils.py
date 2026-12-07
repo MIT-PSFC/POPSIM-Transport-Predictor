@@ -417,37 +417,49 @@ def test_job_end_states_reads_terminal_ends_and_skips_unrecorded_jobs(monkeypatc
     assert 10 not in end_states
 
 
-def test_recent_submitted_jobs_keeps_the_newest_job_of_each_name(monkeypatch):
-    """Only names of the given prefix and suffix, the training jobs of one study."""
-    sacct_stdout = "7|train_case.a.seed_0.study\n9|train_case.a.seed_0.study\n8|agent_case.a.study\n10|train_case.b.seed_0.other\n"
-    _serve_fake_slurm(monkeypatch, lambda cmd: sacct_stdout)
-
-    recent_jobs = slurm_utils.recent_submitted_jobs("train_", ".study")
-
-    assert {job_name: job.job_id for job_name, job in recent_jobs.items()} == {"train_case.a.seed_0.study": 9}
-
-
 @pytest.mark.parametrize(
-    ("end_states", "now", "is_held"),
+    ("gone_job", "end_states", "now", "is_held"),
     [
-        ({}, 100.0, True),
-        ({}, 400.0, False),
-        ({7: slurm_utils.JobEnd("RUNNING", None)}, 1000.0, True),
-        ({7: slurm_utils.JobEnd("COMPLETED", 50.0)}, 200.0, True),
-        ({7: slurm_utils.JobEnd("COMPLETED", 50.0)}, 240.0, False),
-        (None, 1000.0, True),
+        (slurm_utils.SubmittedJob(7), {}, 1000.0, True),
+        (slurm_utils.SubmittedJob(7, 900.0), {}, 1000.0, True),
+        (slurm_utils.SubmittedJob(7, 800.0), {}, 1000.0, False),
+        (slurm_utils.SubmittedJob(None, 900.0), {}, 1000.0, True),
+        (slurm_utils.SubmittedJob(7, 900.0), {7: slurm_utils.JobEnd("RUNNING", None)}, 1000.0, True),
+        (slurm_utils.SubmittedJob(7, 800.0), {7: slurm_utils.JobEnd("RUNNING", None)}, 1000.0, False),
+        (slurm_utils.SubmittedJob(7, 60.0), {7: slurm_utils.JobEnd("COMPLETED", 50.0)}, 200.0, True),
+        (slurm_utils.SubmittedJob(7, 60.0), {7: slurm_utils.JobEnd("COMPLETED", 50.0)}, 235.0, False),
+        (slurm_utils.SubmittedJob(7, 900.0), None, 1000.0, True),
+        (slurm_utils.SubmittedJob(7, 800.0), None, 1000.0, False),
     ],
-    ids=["unrecorded_within_lag", "unrecorded_past_lag", "sacct_still_running", "inside_grace", "past_grace", "sacct_failed"],
+    ids=[
+        "unrecorded_first_found_gone",
+        "unrecorded_within_grace_of_gone",
+        "unrecorded_past_grace_of_gone",
+        "no_job_id",
+        "sacct_still_running_within_grace_of_gone",
+        "sacct_still_running_past_grace_of_gone",
+        "inside_grace_of_recorded_end",
+        "past_grace_of_recorded_end",
+        "sacct_failed_within_grace_of_gone",
+        "sacct_failed_past_grace_of_gone",
+    ],
 )
-def test_held_job_names_holds_a_gone_job_until_it_is_resolved(monkeypatch, end_states, now, is_held):
-    """A job submitted at t = 0 and gone from the queue, beside one still queued."""
-    submitted_jobs = {"job.gone": slurm_utils.SubmittedJob(7, 0.0), "job.queued": slurm_utils.SubmittedJob(8, 0.0)}
+def test_held_job_names_holds_gone_job_until_resolved(monkeypatch, gone_job, end_states, now, is_held):
+    """A job gone from the queue, beside one that was gone and is queued again.
+
+    The hold runs from the end sacct records, which is before the call that found the job gone (235 is past 50 and not past 60).
+    Without a recorded end it runs from the first call that found the job gone.
+    """
+    submitted_jobs = {"job.gone": gone_job, "job.queued": slurm_utils.SubmittedJob(8, 5.0)}
     monkeypatch.setattr(slurm_utils, "job_end_states", lambda job_ids: end_states)
     monkeypatch.setattr(slurm_utils.time, "time", lambda: now)
 
     held = slurm_utils.held_job_names(submitted_jobs, running_job_names={"job.queued"})
 
     assert held == ({"job.gone"} if is_held else set())
-    # A released job is no longer tracked, a queued one always is
+    # A released job is no longer tracked, a queued one always is, and is not gone
     assert ("job.gone" in submitted_jobs) == is_held
-    assert "job.queued" in submitted_jobs
+    assert submitted_jobs["job.queued"] == slurm_utils.SubmittedJob(8, None)
+    if is_held:
+        expected_gone_at = now if gone_job.gone_at is None else gone_job.gone_at
+        assert submitted_jobs["job.gone"].gone_at == expected_gone_at

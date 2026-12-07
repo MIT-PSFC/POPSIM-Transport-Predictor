@@ -29,7 +29,6 @@ from transport_study.orchestration.slurm_utils import (
     get_running_job_names,
     held_job_names,
     launch_case_analysis_parallel,
-    recent_submitted_jobs,
 )
 from transport_study.orchestration.tables import (
     ComparisonTableSpec,
@@ -44,8 +43,8 @@ ANALYSIS_POLL_INTERVAL_S = 30
 def run_case_analysis_parallel(study) -> None:
     """Fan the per-case analysis out over SLURM.
 
-    Submits CPU jobs for finished cases that still need analysis (via
-    launch_case_analysis_parallel, which targets config.analysis_partition)
+    Submits CPU jobs for finished cases that still need analysis
+    (via launch_case_analysis_parallel, which targets config.analysis_partition)
     and polls until every case is done or has exhausted its attempts.
     At most config.max_analysis_jobs analysis jobs are queued (running or pending) at once,
     so a study with hundreds of cases does not flood the scheduler.
@@ -53,7 +52,9 @@ def run_case_analysis_parallel(study) -> None:
     Only a job SLURM accepted counts as an attempt, a rejected submission is retried on the next pass.
     A case whose job left the queue is held until RELAUNCH_GRACE_S past the job's end (slurm_utils.held_job_names), like the training loop,
     since its outputs may be written but not yet visible on this node (NFS caches the missing file).
-    A restarted orchestrator holds the analysis jobs of its predecessor too (slurm_utils.recent_submitted_jobs).
+    An analysis job found in the queue that this orchestrator did not submit is recorded and held the same way,
+    and no job is launched in the first study.start_hold_s after the first queue snapshot,
+    since such a job may have left the queue just before it, its outputs not visible yet.
     Cases that exhaust their attempts fall back to the study's serial analysis path afterwards.
     """
     partition = config.analysis_partition or config.partition
@@ -65,8 +66,9 @@ def run_case_analysis_parallel(study) -> None:
     )
 
     attempts: dict[str, int] = {}
-    # Every analysis job submitted (or recalled) by job name, until it is resolved (slurm_utils.held_job_names)
-    submitted_jobs = recent_submitted_jobs("analysis_", f".{study.name}")
+    # Every analysis job submitted or found in the queue, by job name, until it is resolved (slurm_utils.held_job_names)
+    submitted_jobs: dict[str, SubmittedJob] = {}
+    launches_held_until = None
     while pending:
         running_job_names = get_running_job_names()
         if running_job_names is None:
@@ -80,12 +82,18 @@ def run_case_analysis_parallel(study) -> None:
             break
 
         held_analysis_job_names = held_job_names(submitted_jobs, running_job_names)
+        if launches_held_until is None:
+            launches_held_until = time.monotonic() + study.start_hold_s
+        launches_held = time.monotonic() < launches_held_until
         in_flight, in_grace, launchable = [], [], []
         for case in pending:
             job_name = study.analysis_job_name(case)
             if job_name in running_job_names:
                 in_flight.append(case)
-            elif job_name in held_analysis_job_names:
+                if job_name not in submitted_jobs:
+                    # The job of an earlier orchestrator, whose case is held too once the job leaves the queue
+                    submitted_jobs[job_name] = SubmittedJob(None)
+            elif job_name in held_analysis_job_names or launches_held:
                 in_grace.append(case)
             elif attempts.get(str(case), 0) < ANALYSIS_MAX_ATTEMPTS:
                 launchable.append(case)
@@ -96,7 +104,7 @@ def run_case_analysis_parallel(study) -> None:
             if job_id is None:
                 break
             attempts[str(case)] = attempts.get(str(case), 0) + 1
-            submitted_jobs[study.analysis_job_name(case)] = SubmittedJob(job_id, time.time())
+            submitted_jobs[study.analysis_job_name(case)] = SubmittedJob(job_id)
             in_flight.append(case)
 
         if not in_flight and not in_grace and not launchable:

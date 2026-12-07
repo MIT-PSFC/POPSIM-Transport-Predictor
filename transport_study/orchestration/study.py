@@ -99,7 +99,6 @@ from transport_study.orchestration.slurm_utils import (
     launch_collect_results_job,
     launch_train_parallel,
     partition_exists,
-    recent_submitted_jobs,
 )
 from transport_study.orchestration.target_shots import (
     BASE_TARGET_SHOT_ORDER,
@@ -1634,20 +1633,20 @@ class Study:
         Nothing needs to recurse into prereq chains here.
 
         Every training job the study submits is recorded with its job id (submitted_train_jobs).
-        A seed whose job has left the queue stays held until sacct shows that job ended RELAUNCH_GRACE_S ago (slurm_utils.held_job_names).
+        A seed whose job has left the queue stays held until RELAUNCH_GRACE_S past the end of that job (slurm_utils.held_job_names).
         Its seed result may already be written but not yet visible across nodes,
         and relaunching in that window submits a duplicate job for a finished seed.
         The hold needs no snapshot to have seen the job, so a seed submitted and finished between two passes is held too.
-        A restarted orchestrator recalls the jobs its predecessor had in the queue (slurm_utils.recent_submitted_jobs).
+        A job found in the queue that this orchestrator did not submit, the job of an earlier orchestrator, is recorded and held the same way.
+        No seed is launched in the first start_hold_s after the first queue snapshot,
+        since such a job may have left the queue just before it, its result not visible yet.
         With parallelism a case still tuning is held until its sweep may be read again (config.sweep_poll_interval_s).
 
         Borrowed cases (see case_home) are only waited on, their home study trains them.
         The ancestor chain is reloaded every pass, so a reset ancestor stops the loop.
         """
         unfinished = self.get_unfinished_cases()
-        if enable_parallelism:
-            previous_train_jobs = recent_submitted_jobs("train_", f".{self.name}")
-            self.submitted_train_jobs.update(previous_train_jobs)
+        launches_held_until = None
         while unfinished:
             self.refresh_lineage()
             self._pass_train_configs = {}
@@ -1663,12 +1662,19 @@ class Study:
                 self._kill_stuck_agents(local)
                 self._kill_long_pending_jobs(local)
                 held_train_job_names = held_job_names(self.submitted_train_jobs, running_job_names)
+                if launches_held_until is None:
+                    launches_held_until = time.monotonic() + self.start_hold_s
+                    logger.info(
+                        f"Launching no seed for {self.start_hold_s} s, "
+                        "the results of jobs an earlier orchestrator submitted may not be visible yet"
+                    )
             else:
                 running_job_names = set()
                 held_train_job_names = set()
 
             runnable = [case for case in local if self.check_prereq_satisfied(case)]
             now = time.monotonic()
+            launches_held = launches_held_until is not None and now < launches_held_until
             n_in_flight, n_in_grace = 0, 0
             # Each ready case with the seeds of it to launch
             sweeping, to_launch = [], []
@@ -1685,7 +1691,10 @@ class Study:
                     job_name = self.train_job_name(case, seed)
                     if job_name in running_job_names:
                         n_in_flight += 1
-                    elif job_name in held_train_job_names:
+                        if job_name not in self.submitted_train_jobs:
+                            # The job of an earlier orchestrator, whose seed is held too once the job leaves the queue
+                            self.submitted_train_jobs[job_name] = SubmittedJob(None)
+                    elif job_name in held_train_job_names or launches_held:
                         n_in_grace += 1
                     else:
                         launch_seeds.append(seed)
@@ -2028,6 +2037,7 @@ class Study:
                 train_config,
                 train_job_name,
                 seed_result_path,
+                self.result_path(case),
                 self.train_log_path(case, seed),
                 partition=partition,
                 mem=mem,
@@ -2036,7 +2046,7 @@ class Study:
                 # Nothing ran, so a rejected submission does not count toward MAX_TRAIN_ATTEMPTS
                 self.train_attempts[train_job_name] = attempts
             else:
-                self.submitted_train_jobs[train_job_name] = SubmittedJob(job_id, time.time())
+                self.submitted_train_jobs[train_job_name] = SubmittedJob(job_id)
                 self.launch_slots.take(partition, mem)
         else:
             logger.info("Launching training serially")
@@ -2209,7 +2219,7 @@ class Study:
     def _collect_results_in_job(self) -> bool:
         """Run collect_results in a job of its own and wait for collected_results.nc, returns whether the job wrote it.
 
-        The job counts as failed once it has left the queue and sacct shows it ended RELAUNCH_GRACE_S ago (slurm_utils.held_job_names).
+        The job counts as failed once it has left the queue and RELAUNCH_GRACE_S has passed since its end (slurm_utils.held_job_names).
         """
         collected_results_path = self.collected_results_path()
         job_id = launch_collect_results_job(self, COLLECT_PROCESSES)
@@ -2217,7 +2227,7 @@ class Study:
             logger.warning("SLURM refused the collection job, collecting the results here instead")
             return False
         job_name = self.collect_job_name()
-        submitted_jobs = {job_name: SubmittedJob(job_id, time.time())}
+        submitted_jobs = {job_name: SubmittedJob(job_id)}
         logger.info(f"Collecting the case results in job {job_id}, waiting for {collected_results_path}")
         while not collected_results_path.exists():
             time.sleep(COLLECT_POLL_INTERVAL_S)
@@ -2477,8 +2487,11 @@ class Study:
         # and each agent job's liveness (job name) may be read from wandb again
         self._next_sweep_poll: dict[str, float] = {}
         self._next_agent_check: dict[str, float] = {}
-        # Every training job this orchestrator submitted (or recalled) by job name, until it is resolved (slurm_utils.held_job_names)
+        # Every training job this orchestrator submitted or found in the queue, by job name, until it is resolved (slurm_utils.held_job_names)
         self.submitted_train_jobs: dict[str, SubmittedJob] = {}
+        # How long the training loop and the analysis fan-out launch nothing after their first queue snapshot:
+        # a job an earlier orchestrator submitted may have left the queue just before it, its results not visible yet
+        self.start_hold_s: float = RELAUNCH_GRACE_S
         # The open slots of the current orchestration pass, debited per accepted job (see _launch_ready_cases).
         # It queries nothing until a job needs a partition, and every parallel pass starts a fresh one
         self.launch_slots = LaunchSlots()
