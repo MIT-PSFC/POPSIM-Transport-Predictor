@@ -16,7 +16,7 @@ import xarray as xr
 from loguru import logger
 
 from transport_study.modules.profile_predictor.module import MODEL_TYPES_WITH_SHAPES
-from transport_study.modules.profile_predictor.torax_module import TORAX_MODEL_TYPES
+from transport_study.modules.torax_common import TORAX_MODEL_TYPES
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,

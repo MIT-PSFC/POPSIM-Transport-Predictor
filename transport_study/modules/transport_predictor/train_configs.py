@@ -32,7 +32,7 @@ def make_transport_torax_config(transport_model: str) -> dict:
     Angioni-Sauter neoclassical transport runs on top of the core transport model, unlike the profile relaxation.
     The current is not evolved, psi is prescribed every step:
     the module supplies the current-profile formula psi at the measured Ip, the geometry of the step,
-    and the exponent its sources network predicts (TransportPredictorTorax.build_provider).
+    and the exponent its sources network predicts (TransportPredictorSciMLTorax.build_provider).
     A current evolved over a whole shot peaks on axis and takes q there to 0.2 to 0.5,
     and the sawtooth model of TORAX that would hold it near 1 runs psi away on low-density ohmic plasmas once the bootstrap current is on.
     The bootstrap current stays off (the zeros default of TORAX), so the ohmic heating counts the whole prescribed current:

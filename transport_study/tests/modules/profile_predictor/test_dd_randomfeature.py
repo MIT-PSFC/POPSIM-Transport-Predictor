@@ -16,13 +16,12 @@ from popsim.ml.launch import launch_train
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID, StudyConfig, load_config, reset_config
 from transport_study.modules.normalization import CoralFeatureNormalizer
-from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
+from transport_study.modules.profile_predictor.dd_randomfeature import (
     RESERVOIR_FINGERPRINT_VAR,
     RESERVOIR_STATE_VAR,
-    Inputs,
-    ProfilePredictorReservoir,
+    ProfilePredictorRandomFeature,
 )
+from transport_study.modules.profile_predictor.module import N_NN_INPUTS, Inputs
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
@@ -46,8 +45,8 @@ def loaded_config():
 
 @pytest.fixture
 def make_module():
-    def _make(**overrides) -> ProfilePredictorReservoir:
-        return ProfilePredictorReservoir(
+    def _make(**overrides) -> ProfilePredictorRandomFeature:
+        return ProfilePredictorRandomFeature(
             reservoir_size=RESERVOIR_SIZE,
             rhogrid=RHO_GRID,
             key=jax.random.PRNGKey(0),
@@ -164,7 +163,7 @@ def test_cached_states_match_uncached_losses(cached_reservoir_run):
 def test_cached_states_refuse_other_reservoir(cached_reservoir_run):
     """Another seed's reservoir evaluating the cache raises, as after Study.restore_trainer restores the best seed."""
     train_config, train_dl, _, module = cached_reservoir_run
-    other_seed_module = ProfilePredictorReservoir(
+    other_seed_module = ProfilePredictorRandomFeature(
         reservoir_size=train_config.model_init_config["reservoir_size"],
         rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
         key=jax.random.PRNGKey(train_config.model_init_config["prng_seed"] + 1),

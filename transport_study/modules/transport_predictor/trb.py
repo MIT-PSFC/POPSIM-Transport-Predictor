@@ -11,18 +11,24 @@ from popsim.ml.eval import EvaluationSuite
 
 from transport_study import RADIAL_DIM
 from transport_study.config import config
-from transport_study.modules.power_balance.module import (
-    FREEZABLE_SUBMODULES,
+from transport_study.modules.power_balance.module import FREEZABLE_SUBMODULES
+from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     SCALING_LAW_FIELDS,
 )
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
+from transport_study.modules.transport_predictor.dd_transformer import (
+    TransportPredictorTransformer,
+)
 from transport_study.modules.transport_predictor.module import (
     TransportPredictorEnv,
-    TransportPredictorSciML,
-    TransportPredictorTorax,
-    TransportPredictorTransformer,
     make_transport_nn_input_normalizer,
+)
+from transport_study.modules.transport_predictor.sciml_taue_shape import (
+    TransportPredictorSciMLTaueShape,
+)
+from transport_study.modules.transport_predictor.sciml_torax import (
+    TransportPredictorSciMLTorax,
 )
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
@@ -93,7 +99,7 @@ class TransportPredictorTRB(TrainRunBuilder):
         model_type = build_config["model_type"]
         if model_type == "sciml":
             power_balance, profile_predictor = _sciml_submodules(train_dl, build_config)
-            return TransportPredictorSciML.init(power_balance=power_balance, profile_predictor=profile_predictor)
+            return TransportPredictorSciMLTaueShape.init(power_balance=power_balance, profile_predictor=profile_predictor)
 
         # Stat stage (CORAL or z-score) on the 11 transport features, sciml has none of its own
         normalizer = make_transport_nn_input_normalizer(
@@ -116,7 +122,7 @@ class TransportPredictorTRB(TrainRunBuilder):
                 prng_seed=build_config["prng_seed"],
             )
         if model_type.startswith("torax-"):
-            return TransportPredictorTorax.init(
+            return TransportPredictorSciMLTorax.init(
                 rhogrid=rhogrid,
                 torax_config=build_config["torax_config"],
                 nn_width=build_config["nn_width"],

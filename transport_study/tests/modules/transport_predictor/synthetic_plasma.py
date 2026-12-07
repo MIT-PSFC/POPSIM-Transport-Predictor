@@ -1,0 +1,99 @@
+"""Synthetic C-Mod-like plasma and the small transformer the transport predictor tests share"""
+
+import equinox as eqx
+import jax
+import numpy as np
+import xarray as xr
+from popsim.ml.dataloading import DEFAULT_HISTORY_DIM
+
+from transport_study import RADIAL_DIM
+from transport_study.config import RHO_GRID
+from transport_study.modules.transport_predictor.dd_transformer import (
+    NE_HISTORY_VAR,
+    TE_HISTORY_VAR,
+    TransportPredictorTransformer,
+)
+from transport_study.modules.transport_predictor.module import (
+    Inputs,
+    make_transport_nn_input_normalizer,
+)
+
+RHO = np.asarray(RHO_GRID)
+N_RHO = len(RHO)
+
+HISTORY_LEN = 4
+D_MODEL = 8
+# Steps of profile history in the observations, more than a buffer of HISTORY_LEN rows takes
+N_HISTORY_STEPS = 6
+
+# Measured t0 profiles with exact-zero edge points, as GP-fit rampdown
+# timeslices produce, so the TORAX seed floors are exercised
+NE0 = 1.5 * (1.0 - 0.5 * RHO**2)
+NE0[-1] = 0.0
+TE0 = 2.0 * (1.0 - RHO**2) + 0.05
+TE0[-3:] = 0.0
+
+INPUT_SCALARS = {
+    "ip_MA": 1.0,
+    "b0": 5.56,
+    "b_geo": 5.4,
+    "n_e_line_average_1e20": 1.5,
+    "geometric_axis_r": 0.68,
+    "minor_radius": 0.22,
+    "elongation": 1.6,
+    "triangularity_upper": 0.35,
+    "triangularity_lower": 0.45,
+    "power_additional_MW": 2.0,
+    "ds_source_idx": 0.0,
+}
+
+
+def make_observations(**overrides) -> xr.Dataset:
+    """Build what the dataloader hands create_state: the t0 slice of the state_init_vars and the profile history
+
+    The history is the t0 profiles repeated, as for a sample at the start of a shot.
+    """
+    data = {
+        "n_e_1e20": (RADIAL_DIM, NE0.copy()),
+        "t_e_keV": (RADIAL_DIM, TE0.copy()),
+        NE_HISTORY_VAR: ((DEFAULT_HISTORY_DIM, RADIAL_DIM), np.tile(NE0, (N_HISTORY_STEPS, 1))),
+        TE_HISTORY_VAR: ((DEFAULT_HISTORY_DIM, RADIAL_DIM), np.tile(TE0, (N_HISTORY_STEPS, 1))),
+        "energy_mhd_MJ": 0.15,
+        **INPUT_SCALARS,
+        **overrides,
+    }
+    return xr.Dataset(data)
+
+
+def make_inputs(**overrides) -> Inputs:
+    return Inputs(**{**INPUT_SCALARS, **overrides})
+
+
+def scalar(value) -> float:
+    """Squeeze a shape (1,) coefficient array to a python float."""
+    return float(np.squeeze(np.asarray(value)))
+
+
+def fresh_transformer(multiobjective: bool = False) -> TransportPredictorTransformer:
+    """A small transformer as init builds it, its head's last layer zero."""
+    return TransportPredictorTransformer.init(
+        d_model=D_MODEL,
+        num_heads=2,
+        history_len=HISTORY_LEN,
+        nn_width=8,
+        nn_depth=1,
+        rhogrid=RHO,
+        normalizer=make_transport_nn_input_normalizer("physics", None, 2, target_idx=0),
+        multiobjective=multiobjective,
+        prng_seed=0,
+    )
+
+
+def with_random_head(module: TransportPredictorTransformer, seed: int = 0) -> TransportPredictorTransformer:
+    """The transformer with a random last head layer in place of its zero init, so its next profile responds to its inputs and history."""
+    key = jax.random.PRNGKey(seed)
+    key_weight, key_bias = jax.random.split(key)
+    last_layer = module.head.layers[-1]
+    weight = 0.1 * jax.random.normal(key_weight, last_layer.weight.shape)
+    bias = 0.1 * jax.random.normal(key_bias, last_layer.bias.shape)
+    return eqx.tree_at(lambda m: (m.head.layers[-1].weight, m.head.layers[-1].bias), module, (weight, bias))

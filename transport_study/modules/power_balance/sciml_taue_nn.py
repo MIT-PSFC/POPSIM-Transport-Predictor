@@ -1,0 +1,80 @@
+import equinox as eqx
+import jax
+from jaxtyping import Array, ArrayLike
+from popsim.math_utils import smooth_clamp
+
+from transport_study.modules.normalization import N_FEATURES, InputNormalizer
+from transport_study.modules.power_balance.module import (
+    BOUND_CLAMP_WIDTH_FRAC,
+    TauePredictorOutputs,
+)
+from transport_study.modules.power_balance.p_oh.module import OhmicPower
+from transport_study.modules.power_balance.p_rad.module import RadiatedPower
+from transport_study.modules.power_balance.sciml_taue import (
+    MAX_TAUE,
+    MIN_TAUE,
+    PowerBalanceSciMLTaue,
+)
+
+
+class TaueNN(eqx.Module):
+    """tau_e from an NN over the normalized input features, smooth-clamped to [min_val, max_val]."""
+
+    nn: eqx.Module
+    min_val: float = eqx.field(static=True)
+    max_val: float = eqx.field(static=True)
+
+    def __call__(self, feature_vec: Array) -> TauePredictorOutputs:
+        nn_out = self.nn(feature_vec)
+        width = BOUND_CLAMP_WIDTH_FRAC * (self.max_val - self.min_val)
+        bounded_out = smooth_clamp(nn_out, self.min_val, self.max_val, width, width).squeeze()
+
+        output = TauePredictorOutputs(
+            taue_pred=bounded_out,
+            debug_info={
+                "nn_out": nn_out.squeeze(),
+            },
+        )
+
+        return output
+
+
+class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
+    taue_predictor: TaueNN
+    p_oh_predictor: OhmicPower
+    p_rad_predictor: RadiatedPower
+    normalizer: InputNormalizer
+
+    @classmethod
+    def init(
+        cls,
+        nn_width: int,
+        nn_depth: int,
+        p_oh_predictor: OhmicPower,
+        p_rad_predictor: RadiatedPower,
+        normalizer: InputNormalizer,
+        prng_seed: int,
+    ) -> "PowerBalanceSciMLTaueNN":
+        taue_predictor = TaueNN(
+            nn=eqx.nn.MLP(
+                in_size=N_FEATURES,
+                out_size=1,
+                width_size=nn_width,
+                depth=nn_depth,
+                key=jax.random.PRNGKey(prng_seed),
+            ),
+            min_val=MIN_TAUE,
+            max_val=MAX_TAUE,
+        )
+        return cls(
+            taue_predictor=taue_predictor,
+            p_oh_predictor=p_oh_predictor,
+            p_rad_predictor=p_rad_predictor,
+            normalizer=normalizer,
+        )
+
+    def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike) -> TauePredictorOutputs:
+        # The tau_e NN sees this model's own normalized features
+        features = self.normalizer(inputs)
+        feature_vec = features.to_vec()
+        return self.taue_predictor(feature_vec)

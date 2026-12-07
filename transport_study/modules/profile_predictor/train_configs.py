@@ -1,10 +1,8 @@
 import copy
 from typing import Any
 
-from transport_study.modules.profile_predictor.module import (
-    NN_INPUT_SOURCE_VARS,
-    ShapeType,
-)
+from transport_study.modules.profile_predictor.module import NN_INPUT_SOURCE_VARS
+from transport_study.modules.profile_predictor.sciml_shape import ShapeType
 from transport_study.modules.profile_predictor.trb import (
     ProfilePredictorTRB,
     relaxation_time_step_calculator,

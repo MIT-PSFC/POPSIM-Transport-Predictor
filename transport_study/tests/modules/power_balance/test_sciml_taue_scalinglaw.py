@@ -1,8 +1,8 @@
-"""Units of the tau_E scaling laws inside ScalingLawPredictor."""
+"""Units of the tau_E scaling laws inside TaueScalingLaw"""
 
 import pytest
 
-from transport_study.modules.power_balance.module import ScalingLawPredictor
+from transport_study.modules.power_balance.sciml_taue_scalinglaw import TaueScalingLaw
 
 # C-Mod-like operating point, DD plasma
 IP_MA = 1.0
@@ -31,8 +31,8 @@ def test_confinement_laws_match_published_units():
     )
     iter89p_s = 0.048 * ISOTOPE_MASS**0.5 * IP_MA**0.85 * R0_M**1.2 * A_MINOR_M**0.3 * KAPPA**0.5 * NE20**0.1 * B0_T**0.2 * p_abs_mw**-0.5
 
-    predictor = ScalingLawPredictor()
-    inputs = ScalingLawPredictor.Inputs(
+    predictor = TaueScalingLaw()
+    inputs = TaueScalingLaw.Inputs(
         ip_MA=IP_MA,
         b_geo=B0_T,
         geometric_axis_r=R0_M,

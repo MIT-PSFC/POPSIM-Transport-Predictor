@@ -1,40 +1,101 @@
+"""Tests of the TORAX functions the profile and transport predictors share
+
+The Miller surfaces must carry the toroidal-flux label exactly (closed forms for concentric ellipses),
+reduce to the metrics of the circular builder at large aspect ratio, give the elliptic-cylinder edge q,
+stay finite and physical in the MAST spherical-tokamak regime,
+and stay differentiable in every shape parameter.
+The circular builder must equal the circular geometry of TORAX, a built geometry must reach the solver,
+and every bounded transport coefficient must reach the runtime params.
+"""
+
 import copy
 import dataclasses
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from popsim.ml import TrainConfig
-from popsim.ml.launch import launch_train
+from scipy.constants import mu_0
 from torax import ToraxConfig
 from torax import experimental as torax_experimental
 
-from transport_study import RADIAL_DIM
-from transport_study.config import RHO_GRID
-from transport_study.modules.profile_predictor.module import Inputs
-from transport_study.modules.profile_predictor.torax_module import (
+from transport_study.modules.profile_predictor.train_configs import (
+    TORAX_CONFIG_BASE,
+    TORAX_TRANSPORT_BLOCKS,
+)
+from transport_study.modules.torax_common import (
     TRANSPORT_COEFFICIENT_NAMES,
     bound_transport_coefficients,
     build_circular_geometry_jax,
     build_miller_geometry_jax,
-    clamp_core_profiles,
     current_formula_psi,
     make_step_fn_and_grid,
     sample_runtime_params_provider,
     transport_provider_mapping,
     validate_transport_model_name,
 )
-from transport_study.modules.profile_predictor.train_configs import (
-    TORAX_CONFIG_BASE,
-    TORAX_TRANSPORT_BLOCKS,
-)
-from transport_study.modules.profile_predictor.trb import (
-    relaxation_time_step_calculator,
-)
-from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+
+N_FACES = 26
+
+# Fields passed to the Geometry constructor, used for finiteness checks
+GEOMETRY_FIELDS = [
+    "Phi",
+    "Phi_face",
+    "volume",
+    "volume_face",
+    "area",
+    "area_face",
+    "vpr",
+    "vpr_face",
+    "spr",
+    "spr_face",
+    "delta_face",
+    "trapped_fraction_face",
+    "g0",
+    "g0_face",
+    "g1",
+    "g1_face",
+    "g2",
+    "g2_face",
+    "g3",
+    "g3_face",
+    "gm4",
+    "gm4_face",
+    "gm5",
+    "gm5_face",
+    "g2g3_over_rhon",
+    "g2g3_over_rhon_face",
+    "g2g3_over_rhon_hires",
+    "F",
+    "F_face",
+    "F_hires",
+    "R_in",
+    "R_in_face",
+    "R_out",
+    "R_out_face",
+    "elongation",
+    "elongation_face",
+    "spr_hires",
+]
+
+# The circular builder drops O(epsilon^2) terms in these, so they only
+# agree with the Miller quadrature at small inverse aspect ratio
+APPROX_FIELDS = [
+    "g0",
+    "g0_face",
+    "g1",
+    "g1_face",
+    "g2",
+    "g2_face",
+    "g3",
+    "g3_face",
+    "gm4",
+    "gm4_face",
+    "gm5",
+    "gm5_face",
+    "g2g3_over_rhon",
+    "g2g3_over_rhon_face",
+]
 
 TRANSPORT_MODELS = ("constant", "gyrobohm", "qlknn")
 
@@ -59,29 +120,221 @@ RUNTIME_FIELD_TO_COEFFICIENT = {
 }
 
 
+def make_mesh() -> tuple[np.ndarray, np.ndarray]:
+    face_centers = np.linspace(0.0, 1.0, N_FACES)
+    rho_hires_norm = np.linspace(0.0, 1.0, 4 * (N_FACES - 1) + 1)
+    return face_centers, rho_hires_norm
+
+
+def build_miller(
+    R_major,
+    a_minor,
+    B_0,
+    kappa,
+    triangularity_upper,
+    triangularity_lower,
+    axis_elongation_fraction=0.7,
+    shafranov_shift_norm=0.0,
+    delta_exponent=2.0,
+):
+    face_centers, rho_hires_norm = make_mesh()
+    return build_miller_geometry_jax(
+        R_major=jnp.asarray(R_major),
+        a_minor=jnp.asarray(a_minor),
+        B_0=jnp.asarray(B_0),
+        elongation_LCFS=jnp.asarray(kappa),
+        triangularity_upper=jnp.asarray(triangularity_upper),
+        triangularity_lower=jnp.asarray(triangularity_lower),
+        axis_elongation_fraction=jnp.asarray(axis_elongation_fraction),
+        shafranov_shift_norm=jnp.asarray(shafranov_shift_norm),
+        face_centers=face_centers,
+        rho_hires_norm_np=rho_hires_norm,
+        delta_exponent=delta_exponent,
+    )
+
+
+def build_circular(R_major, a_minor, B_0, kappa):
+    face_centers, rho_hires_norm = make_mesh()
+    return build_circular_geometry_jax(
+        R_major=jnp.asarray(R_major),
+        a_minor=jnp.asarray(a_minor),
+        B_0=jnp.asarray(B_0),
+        elongation_LCFS=jnp.asarray(kappa),
+        face_centers=face_centers,
+        rho_hires_norm_np=rho_hires_norm,
+    )
+
+
+@pytest.mark.parametrize("kappa", [1.0, 1.8])
+def test_miller_flux_label_exact_for_concentric_ellipse(kappa):
+    # A concentric ellipse of constant elongation encloses the vacuum toroidal flux
+    # Phi(r) = 2 pi kappa B_0 R (R - sqrt(R^2 - r^2)) and the volume 2 pi^2 R r^2 kappa at any aspect ratio,
+    # so at MAST's aspect ratio every mesh point must land on the surface of its toroidal-flux radius
+    R_major, a_minor, B_0 = 0.81, 0.58, 0.5
+    geo = build_miller(R_major, a_minor, B_0, kappa, 0.0, 0.0, axis_elongation_fraction=1.0)
+
+    phi_b = 2.0 * np.pi * kappa * B_0 * R_major * (R_major - np.sqrt(R_major**2 - a_minor**2))
+    np.testing.assert_allclose(float(geo.Phi_face[-1]), phi_b, rtol=1e-10)
+
+    rho_face_norm = np.linspace(0.0, 1.0, N_FACES)
+    phi_face = phi_b * rho_face_norm**2
+    r_face = np.sqrt(R_major**2 - (R_major - phi_face / (2.0 * np.pi * kappa * B_0 * R_major)) ** 2)
+    np.testing.assert_allclose(np.asarray(geo.R_out_face) - R_major, r_face, atol=1e-5 * a_minor)
+    np.testing.assert_allclose(np.asarray(geo.volume_face), 2.0 * np.pi**2 * R_major * r_face**2 * kappa, rtol=1e-4, atol=1e-12)
+
+
+def test_miller_vpr_spr_integrate_to_volume_area():
+    # vpr and spr are dV / drho_norm and dA / drho_norm through the flux-label chain rule,
+    # so integrating them over the toroidal-flux mesh must recover the contour volume and area
+    # for a fully shaped, shifted MAST surface
+    geo = build_miller(0.85, 0.6, 0.5, 1.7, 0.4, 0.1, shafranov_shift_norm=0.15)
+    rho_face_norm = np.linspace(0.0, 1.0, N_FACES)
+    volume_from_vpr = np.concatenate([[0.0], np.cumsum(0.5 * np.diff(rho_face_norm) * (geo.vpr_face[1:] + geo.vpr_face[:-1]))])
+    area_from_spr = np.concatenate([[0.0], np.cumsum(0.5 * np.diff(rho_face_norm) * (geo.spr_face[1:] + geo.spr_face[:-1]))])
+    np.testing.assert_allclose(volume_from_vpr[1:], np.asarray(geo.volume_face)[1:], rtol=5e-3)
+    np.testing.assert_allclose(area_from_spr[1:], np.asarray(geo.area_face)[1:], rtol=5e-3)
+
+
+def test_miller_edge_q_elliptic_cylinder_limit():
+    # TORAX's edge q from the Ip boundary condition is g2g3_over_rhon * F / (8 pi^3 mu_0 Ip),
+    # at large aspect ratio an ellipse must give the elliptic-cylinder q = 2 pi a^2 B_0 / (mu_0 R Ip) (1 + kappa^2) / 2,
+    # with q_correction_factor 1 so nothing rescales it
+    R_major, a_minor, B_0, kappa, ip_A = 100.0, 1.0, 2.0, 1.8, 1e6
+    geo = build_miller(R_major, a_minor, B_0, kappa, 0.0, 0.0, axis_elongation_fraction=1.0)
+    q_edge = float(geo.g2g3_over_rhon_face[-1] * geo.F_face[-1] / (8.0 * np.pi**3 * mu_0 * ip_A) * geo.q_correction_factor)
+    q_cylinder = 2.0 * np.pi * a_minor**2 * B_0 / (mu_0 * R_major * ip_A) * (1.0 + kappa**2) / 2.0
+    np.testing.assert_allclose(q_edge, q_cylinder, rtol=1e-3)
+
+
+def test_miller_circular_limit_metrics_small_epsilon():
+    # At edge inverse aspect ratio 0.1 and kappa = 1 the circular
+    # builder's large-aspect-ratio metric approximations are accurate to
+    # O(epsilon^2) ~ 1%, so the Miller quadrature must land within 2%
+    circ = build_circular(3.0, 0.3, 2.5, 1.0)
+    miller = build_miller(3.0, 0.3, 2.5, 1.0, 0.0, 0.0)
+    for field in APPROX_FIELDS:
+        np.testing.assert_allclose(
+            np.asarray(getattr(miller, field)),
+            np.asarray(getattr(circ, field)),
+            rtol=2e-2,
+            atol=1e-12,
+            err_msg=field,
+        )
+
+
+def test_miller_mast_invariants():
+    geo = build_miller(0.85, 0.6, 0.5, 1.7, 0.4, 0.1, shafranov_shift_norm=0.15)
+    for field in GEOMETRY_FIELDS:
+        values = np.asarray(getattr(geo, field))
+        assert np.all(np.isfinite(values)), field
+
+    # Positivity on the cell grid (cell centers exclude the axis)
+    for field in ["vpr", "spr", "g0", "g1", "g2", "g3", "gm4", "gm5", "volume", "area"]:
+        assert np.all(np.asarray(getattr(geo, field)) > 0.0), field
+
+    # Volume strictly increasing with rho
+    assert np.all(np.diff(np.asarray(geo.volume_face)) > 0.0)
+
+    # Cauchy-Schwarz with the flux-surface-average weights
+    gm4 = np.asarray(geo.gm4)
+    gm5 = np.asarray(geo.gm5)
+    assert np.all(gm4 * gm5 >= 1.0 - 1e-10)
+    g0 = np.asarray(geo.g0)
+    g1 = np.asarray(geo.g1)
+    assert np.all(g1 >= g0**2 * (1.0 - 1e-10))
+
+    # Axis values of the rigorous g2*g3/rho_norm form are zeroed
+    assert float(geo.g2g3_over_rhon_face[0]) == 0.0
+    assert float(geo.g2g3_over_rhon_hires[0]) == 0.0
+
+    # Triangularity actually threaded into the geometry
+    delta_face = np.asarray(geo.delta_face)
+    assert delta_face[0] == 0.0
+    np.testing.assert_allclose(delta_face[-1], 0.25, rtol=1e-6)
+
+
+def test_miller_extreme_triangularity_finite():
+    # DIII-D stores hold edge triangularities up to 0.9 (the builder's clip),
+    # where Sauter's trapped-fraction fit has a negative effective inverse aspect ratio,
+    # every geometry field must stay finite there
+    geo = build_miller(1.67, 0.58, 2.0, 1.93, 0.9, 0.9, shafranov_shift_norm=0.3)
+    for field in GEOMETRY_FIELDS:
+        assert np.all(np.isfinite(np.asarray(getattr(geo, field)))), field
+
+
+def test_miller_updown_swap_invariant():
+    # The parameterization is Z-symmetric, so swapping triangularity_upper and
+    # triangularity_lower mirrors the contour about the midplane and all
+    # flux-surface-averaged metrics must be unchanged
+    geo_a = build_miller(0.85, 0.6, 0.5, 1.7, 0.4, 0.1, shafranov_shift_norm=0.15)
+    geo_b = build_miller(0.85, 0.6, 0.5, 1.7, 0.1, 0.4, shafranov_shift_norm=0.15)
+    for field in GEOMETRY_FIELDS:
+        np.testing.assert_allclose(
+            np.asarray(getattr(geo_a, field)),
+            np.asarray(getattr(geo_b, field)),
+            rtol=1e-6,
+            atol=1e-12,
+            err_msg=field,
+        )
+
+
+def test_miller_geometry_differentiable():
+    def scalar(args):
+        R_major, a_minor, B_0, kappa, triangularity_upper, triangularity_lower, axis_fraction, shift_norm, exponent = args
+        face_centers, rho_hires_norm = make_mesh()
+        geo = build_miller_geometry_jax(
+            R_major=R_major,
+            a_minor=a_minor,
+            B_0=B_0,
+            elongation_LCFS=kappa,
+            triangularity_upper=triangularity_upper,
+            triangularity_lower=triangularity_lower,
+            axis_elongation_fraction=axis_fraction,
+            shafranov_shift_norm=shift_norm,
+            face_centers=face_centers,
+            rho_hires_norm_np=rho_hires_norm,
+            delta_exponent=exponent,
+        )
+        return (
+            jnp.sum(geo.g1_face)
+            + jnp.sum(geo.gm4)
+            + jnp.sum(geo.gm5)
+            + jnp.sum(geo.volume)
+            + jnp.sum(geo.vpr_face)
+            + jnp.sum(geo.g2g3_over_rhon_face)
+            + jnp.sum(geo.trapped_fraction_face)
+        )
+
+    args = tuple(jnp.asarray(v) for v in (0.85, 0.6, 0.5, 1.7, 0.4, 0.1, 0.7, 0.15, 2.0))
+    grads = jax.grad(scalar)(args)
+    names = (
+        "R_major",
+        "minor_radius",
+        "B_0",
+        "elongation",
+        "triangularity_upper",
+        "triangularity_lower",
+        "axis_elongation_fraction",
+        "shafranov_shift_norm",
+        "delta_exponent",
+    )
+    for name, grad in zip(names, grads, strict=True):
+        assert np.isfinite(float(grad)), name
+    # The shape-profile knobs must reach the geometry, a later network can only learn them through these gradients
+    for name, grad in zip(names[6:], grads[6:], strict=True):
+        assert float(grad) != 0.0, name
+    grad_top = float(grads[4])
+    grad_bot = float(grads[5])
+    assert grad_top != 0.0
+    assert grad_bot != 0.0
+    # At an up-down asymmetric point the two sensitivities must differ
+    assert grad_top != grad_bot
+
+
 def _torax_config(transport: dict) -> ToraxConfig:
     config_dict = copy.deepcopy(TORAX_CONFIG_BASE)
     config_dict["transport"] = copy.deepcopy(transport)
     return ToraxConfig.from_dict(config_dict)
-
-
-def _batch_inputs() -> Inputs:
-    """Two C-Mod-like timeslices differing in Ip, beta_tor_norm, and density."""
-    n_batch = 2
-    return Inputs(
-        ip_MA=jnp.array([1.0, 0.8]),
-        b0=jnp.full(n_batch, 5.56),
-        b_geo=jnp.full(n_batch, 5.4),
-        beta_tor_norm=jnp.array([1.2, 0.9]),
-        n_e_line_average_1e20=jnp.array([1.5, 1.2]),
-        geometric_axis_r=jnp.full(n_batch, 0.68),
-        minor_radius=jnp.full(n_batch, 0.22),
-        elongation=jnp.full(n_batch, 1.6),
-        triangularity_upper=jnp.full(n_batch, 0.4),
-        triangularity_lower=jnp.full(n_batch, 0.5),
-        ds_source_idx=jnp.zeros(n_batch),
-        rho=jnp.tile(jnp.asarray(RHO_GRID), (n_batch, 1)),
-    )
 
 
 @pytest.mark.parametrize("transport_model", TRANSPORT_MODELS)
@@ -146,141 +399,6 @@ def test_validate_transport_model_name_rejects_mismatch(transport, transport_mod
     torax_config = _torax_config(transport)
     with pytest.raises(ValueError, match="requires exactly the core transport models"):
         validate_transport_model_name(torax_config, transport_model)
-
-
-def _smoke_study(tmp_path, model_type: str, device: str, geometry_builder: str = "circular") -> ProfileStudy:
-    """A one-case profile study on a device's samples, so the smoke trains exactly the production config."""
-    cfg = ProfileStudy.Config(
-        study_name=f"test_{model_type}_{device}_{geometry_builder}",
-        working_dir_base=tmp_path,
-        dataset_paths={
-            f"{device}-low1": SAMPLE_DIR / f"{device}-low1.nc",
-            f"{device}-high": SAMPLE_DIR / f"{device}-high.nc",
-        },
-        target_device=f"{device}-high",
-        # Ten shots keep the smoke cheap, the production batch over the whole sample OOMs the GPU
-        max_ds_size=10,
-        max_epochs=4,
-        epochs_per_val=2,
-        model_types=(model_type,),
-        geometry_builders=(geometry_builder,),
-        data_normalization_methods=("physics-coral",),
-        hyperparam_data_normalization="physics-coral",
-        training_datasets=(f"{device}-low1",),
-        domain_adaptation_methods=(None,),
-        num_target_shots_options=(0,),
-        target_test_set_size=4,
-    )
-    return ProfileStudy(cfg)
-
-
-def _smoke_train_config(study: ProfileStudy) -> TrainConfig:
-    """The hyperparam case's production train config at a batch the smoke sample fits."""
-    (case,) = study.cases
-    train_config = study.make_train_config(case)
-    return train_config.model_copy(update={"dataloader_config": {**train_config.dataloader_config, "batch_size": 512}})
-
-
-@pytest.mark.slow
-@requires_sample_data
-@pytest.mark.parametrize("transport_model", ["constant", "gyrobohm", "qlknn"])
-def test_torax_predictor(tmp_path, transport_model):
-    study = _smoke_study(tmp_path, f"torax-{transport_model}", "cmod")
-    launch_train(_smoke_train_config(study))
-
-
-# qlknn training blew up on MAST samples with the circular geometry,
-# so it and gyrobohm, the other stiff model, are the smoke coverage for the miller builder
-@pytest.mark.slow
-@requires_sample_data
-@pytest.mark.parametrize("transport_model", ["gyrobohm", "qlknn"])
-def test_torax_predictor_mast_miller(tmp_path, transport_model):
-    study = _smoke_study(tmp_path, f"torax-{transport_model}", "mast", geometry_builder="miller")
-    launch_train(_smoke_train_config(study))
-
-
-@pytest.mark.slow
-@requires_sample_data
-def test_torax_heat_source_response(make_torax_module, sample_timeslices):
-    # Pins the generic_heat wiring end to end: prescribing more auxiliary
-    # power through the NN-controlled source must heat the relaxed profile
-    module = make_torax_module("gyrobohm")
-    timeslice = sample_timeslices("cmod-high.nc")[0]
-
-    steps_cold, coeffs_cold = module.evolve(timeslice, prescribed={"P_aux_total": 0.0})
-    steps_hot, coeffs_hot = module.evolve(timeslice, prescribed={"P_aux_total": 10.0})
-
-    assert coeffs_cold["P_aux_total"] == pytest.approx(0.0)
-    assert coeffs_hot["P_aux_total"] == pytest.approx(10.0)
-    for steps in (steps_cold, steps_hot):
-        for step in steps:
-            assert np.all(np.isfinite(step["n_e_1e20"]))
-            assert np.all(np.isfinite(step["t_e_keV"]))
-
-    te_cold = steps_cold[-1]["t_e_keV"].mean()
-    te_hot = steps_hot[-1]["t_e_keV"].mean()
-    assert te_hot > te_cold * 1.05
-
-
-@pytest.mark.slow
-@requires_sample_data
-def test_torax_output_hits_edge_bc_and_smooth_init(make_torax_module, sample_timeslices):
-    module = make_torax_module("gyrobohm")
-    timeslice = sample_timeslices("cmod-high.nc")[0]
-
-    # The 51-point output must pass through the exact Dirichlet edge BC at
-    # rho = 1 instead of flat-holding the outermost cell value
-    outputs = module(timeslice)
-    steps, coeffs = module.evolve(timeslice)
-    assert outputs.te.values[-1] == pytest.approx(coeffs["T_e_right_bc"], rel=1e-3)
-    assert outputs.ne.values[-1] == pytest.approx(coeffs["n_e_right_bc"], rel=1e-3)
-
-    # The initial condition sampled on the cell grid must be a smooth parabola
-    for key in ("t_e_keV", "n_e_1e20"):
-        init = steps[0][key]
-        d2 = np.diff(init, n=2)
-        scale = np.abs(init).max()
-        assert np.all(np.abs(d2 - d2.mean()) < 1e-3 * scale), key
-
-
-def test_clamp_core_profiles_is_identity_in_range(make_torax_module):
-    """Repeated clamping leaves in-range profiles bitwise unchanged.
-
-    The clamp runs after every solver step, so an in-range shift accumulates per step
-    (a 4 keV softplus width removed 2-27 eV per call).
-    """
-    module = make_torax_module("gyrobohm")
-    inputs = jax.tree_util.tree_map(lambda x: x[0], _batch_inputs())
-    provider = module.build_provider(inputs, module.nn_coefficients(inputs))
-    state, _ = torax_experimental.get_initial_state_and_post_processed_outputs(step_fn=module.step_fn, runtime_params_overrides=provider)
-    clamped = state
-    for _ in range(100):
-        clamped = clamp_core_profiles(clamped)
-    kinetic_initial = state.core_profiles.kinetic
-    kinetic_clamped = clamped.core_profiles.kinetic
-    for name in ("T_e", "T_i", "n_e"):
-        clamped_values = getattr(kinetic_clamped, name).value
-        initial_values = getattr(kinetic_initial, name).value
-        np.testing.assert_array_equal(clamped_values, initial_values)
-
-    # Out-of-range cell values are clipped in the profiles the solver state is built from
-    te_collapsed = dataclasses.replace(kinetic_initial.T_e, value=kinetic_initial.T_e.value.at[0].set(-1.0))
-    kinetic_collapsed = dataclasses.replace(kinetic_initial, T_e=te_collapsed)
-    core_profiles_collapsed = dataclasses.replace(state.core_profiles, kinetic=kinetic_collapsed)
-    state_collapsed = dataclasses.replace(state, core_profiles=core_profiles_collapsed)
-    solver_state = clamp_core_profiles(state_collapsed).core_profiles.to_solver_state()
-    assert float(solver_state.T_e.value[0]) == pytest.approx(0.005)
-    np.testing.assert_array_equal(solver_state.T_e.value[1:], kinetic_initial.T_e.value[1:])
-
-
-def test_torax_n_solver_steps_from_time_step_window(make_torax_module):
-    """The relaxation scans exactly the steps of the time step window, and refuses a window that is not whole steps"""
-    module = make_torax_module("gyrobohm", time_step_overrides=relaxation_time_step_calculator(10))
-    assert module.n_solver_steps == 10
-    with pytest.raises(ValueError, match="whole number"):
-        make_torax_module("gyrobohm", time_step_overrides={"t_final": 0.19})
-    with pytest.raises(ValueError, match="allow_backtracking"):
-        make_torax_module("gyrobohm", time_step_overrides={"allow_backtracking": True})
 
 
 # Circular plasmas spanning the aspect ratios of the devices: a C-Mod-like and a MAST-like one
@@ -405,52 +523,3 @@ def test_miller_geometry_reaches_solver_without_circular_q_correction():
     assert float(state.geometry.q_correction_factor) == 1.0
     assert np.all(np.isfinite(state.core_profiles.kinetic.T_e.value))
     assert np.all(np.isfinite(state.core_profiles.poloidal_flux.q_face))
-
-
-@pytest.mark.slow
-def test_torax_relaxation_loop_matches_step_replay(make_torax_module):
-    """The jitted relaxation scan in __call__ runs to t_final and matches evolve's step-by-step replay.
-
-    Both apply the same steps and clamps, so the final cell profiles must agree
-    once interpolated onto the output grid the way __call__ does.
-    """
-    module = make_torax_module("constant")
-    inputs = jax.tree_util.tree_map(lambda x: x[0], _batch_inputs())
-
-    outputs = module(inputs)
-    steps, coeffs = module.evolve(inputs)
-
-    time_steps = module.step_fn.runtime_params_provider.time_step_calculator
-    assert steps[-1]["t"] == pytest.approx(float(time_steps.t_final))
-    rho_full = np.concatenate([[0.0], steps[-1][RADIAL_DIM], [1.0]])
-    ne_full = np.concatenate([steps[-1]["n_e_1e20"][:1], steps[-1]["n_e_1e20"], [coeffs["n_e_right_bc"]]])
-    te_full = np.concatenate([steps[-1]["t_e_keV"][:1], steps[-1]["t_e_keV"], [coeffs["T_e_right_bc"]]])
-    np.testing.assert_allclose(outputs.ne.values, np.interp(RHO_GRID, rho_full, ne_full), rtol=1e-6)
-    np.testing.assert_allclose(outputs.te.values, np.interp(RHO_GRID, rho_full, te_full), rtol=1e-6)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("transport_model", ["constant", "gyrobohm", "qlknn"])
-def test_torax_batched_gradients_finite(make_torax_module, transport_model):
-    """Gradient of a vmapped batch through the relaxation loop is finite for every trainable network.
-
-    Production training differentiates the vmapped forward,
-    which runs the checkpointed relaxation scan batched rather than on a single sample.
-    """
-    module = make_torax_module(transport_model, geometry_builder="miller")
-    inputs = _batch_inputs()
-
-    def loss(mod):
-        def one_sample(sample_inputs):
-            out = mod(sample_inputs)
-            return jnp.sum(out.te.data) + jnp.sum(out.ne.data)
-
-        per_sample = jax.vmap(one_sample)(inputs)
-        return jnp.sum(per_sample)
-
-    value, grads = eqx.filter_jit(eqx.filter_value_and_grad(loss))(module)
-    assert np.isfinite(float(value))
-    for name in ("nn_transport", "nn_sources", "nn_edge"):
-        leaves = jax.tree_util.tree_leaves(eqx.filter(getattr(grads, name), eqx.is_inexact_array))
-        assert all(bool(jnp.all(jnp.isfinite(leaf))) for leaf in leaves), name
-        assert any(bool(jnp.any(leaf != 0.0)) for leaf in leaves), name

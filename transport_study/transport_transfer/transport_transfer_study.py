@@ -16,7 +16,7 @@ from transport_study.modules.normalization import (
     INPUT_NORMALIZATIONS,
 )
 from transport_study.modules.profile_predictor.module import MODEL_TYPES_WITH_SHAPES
-from transport_study.modules.profile_predictor.torax_module import (
+from transport_study.modules.torax_common import (
     TORAX_MODEL_TYPES,
     VALID_GEOMETRY_BUILDERS,
 )

@@ -7,7 +7,9 @@ import xarray as xr
 from transport_study.config import RHO_GRID
 from transport_study.modules.normalization import CoralFeatureNormalizer
 from transport_study.modules.profile_predictor.module import N_NN_INPUTS
-from transport_study.modules.profile_predictor.torax_module import ProfilePredictorTorax
+from transport_study.modules.profile_predictor.sciml_torax import (
+    ProfilePredictorSciMLTorax,
+)
 from transport_study.modules.profile_predictor.train_configs import (
     PROFILE_PREDICTOR_TORAX_CONFIGS,
 )
@@ -52,19 +54,19 @@ def sample_timeslices():
 
 @pytest.fixture
 def make_torax_module():
-    """Build a ProfilePredictorTorax at the production config for a transport model."""
+    """Build a ProfilePredictorSciMLTorax at the production config for a transport model."""
 
     def _make(
         transport_model: str,
         geometry_builder: str = "circular",
         time_step_overrides: dict | None = None,
-    ) -> ProfilePredictorTorax:
+    ) -> ProfilePredictorSciMLTorax:
         model_cfg = PROFILE_PREDICTOR_TORAX_CONFIGS[transport_model]["model_init_config"]
         torax_config = model_cfg["torax_config"]
         if time_step_overrides:
             time_step_calculator = {**torax_config["time_step_calculator"], **time_step_overrides}
             torax_config = {**torax_config, "time_step_calculator": time_step_calculator}
-        return ProfilePredictorTorax(
+        return ProfilePredictorSciMLTorax(
             nn_width=model_cfg["nn_width"],
             nn_depth=model_cfg["nn_depth"],
             rhogrid=tuple(RHO_GRID.tolist()),

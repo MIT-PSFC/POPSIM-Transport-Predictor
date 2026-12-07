@@ -5,24 +5,26 @@ import pytest
 
 from transport_study.config import RHO_GRID
 from transport_study.modules.normalization import CoralFeatureNormalizer
-from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
-    ProfilePredictorReservoir,
-    ProfilePredictorShapeInit,
-    ProfilePredictorUnstructuredNN,
+from transport_study.modules.profile_predictor.dd_mlp import ProfilePredictorMLP
+from transport_study.modules.profile_predictor.dd_randomfeature import (
+    ProfilePredictorRandomFeature,
+)
+from transport_study.modules.profile_predictor.module import N_NN_INPUTS
+from transport_study.modules.profile_predictor.sciml_shape import (
+    ProfilePredictorSciMLShape,
     ShapeType,
 )
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 
 MODULE_BUILDERS = {
-    "mlp": lambda: ProfilePredictorUnstructuredNN(
+    "mlp": lambda: ProfilePredictorMLP(
         nn_width=4,
         nn_depth=2,
         rhogrid=tuple(RHO_GRID.tolist()),
         key=jax.random.PRNGKey(0),
         normalizer=CoralFeatureNormalizer.identity(2, N_NN_INPUTS),
     ),
-    "reservoir": lambda: ProfilePredictorReservoir(
+    "reservoir": lambda: ProfilePredictorRandomFeature(
         reservoir_size=16,
         rhogrid=tuple(RHO_GRID.tolist()),
         key=jax.random.PRNGKey(0),
@@ -47,7 +49,7 @@ def test_transfer_trains_only_the_last_layer(model_type):
 def test_shape_init_trains_the_network_and_unfrozen_shape_points(freeze_shapes):
     """The network always trains and the shape points only with freeze_shapes off,
     never the rho grid a shape is interpolated on or the normalizer statistics."""
-    module = ProfilePredictorShapeInit.init(
+    module = ProfilePredictorSciMLShape.init(
         n_shapes=2,
         rhogrid=RHO_GRID,
         nn_width=4,

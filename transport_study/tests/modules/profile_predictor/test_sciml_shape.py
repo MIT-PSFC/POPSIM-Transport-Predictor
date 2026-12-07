@@ -5,7 +5,7 @@ import xarray as xr
 
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
-from transport_study.modules.profile_predictor.module import pca_initial_guess
+from transport_study.modules.profile_predictor.sciml_shape import pca_initial_guess
 
 
 def _unit_integral_profiles(seed: int) -> xr.DataArray:

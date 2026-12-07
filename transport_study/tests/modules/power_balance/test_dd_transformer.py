@@ -19,7 +19,7 @@ from transport_study.tests.modules.history_buffers import (
     steps_before,
 )
 
-OUTPUT_DIR = Path(__file__).parents[2] / "test_outputs" / "modules" / "power_balance" / "test_transformer_history"
+OUTPUT_DIR = Path(__file__).parents[2] / "test_outputs" / "modules" / "power_balance" / "test_dd_transformer"
 SEGMENT_LENGTH = 10
 SEGMENT_STRIDE = 5
 

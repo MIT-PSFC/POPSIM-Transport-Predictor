@@ -18,20 +18,26 @@ from popsim.xarray_utils import run_function_with_dim_removed
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD
 from transport_study.config import config
-from transport_study.modules.profile_predictor.module import (
-    MODEL_TYPES_WITH_SHAPES,
+from transport_study.modules.profile_predictor.dd_mlp import ProfilePredictorMLP
+from transport_study.modules.profile_predictor.dd_randomfeature import (
     RESERVOIR_DIM,
     RESERVOIR_FINGERPRINT_VAR,
     RESERVOIR_STATE_VAR,
-    ProfilePredictorReservoir,
-    ProfilePredictorShapeInit,
-    ProfilePredictorUnstructuredNN,
+    ProfilePredictorRandomFeature,
+)
+from transport_study.modules.profile_predictor.module import (
+    MODEL_TYPES_WITH_SHAPES,
+    make_nn_input_normalizer,
+)
+from transport_study.modules.profile_predictor.sciml_shape import (
+    ProfilePredictorSciMLShape,
     ShapeType,
     kmeans_initial_guess,
-    make_nn_input_normalizer,
     pca_initial_guess,
 )
-from transport_study.modules.profile_predictor.torax_module import ProfilePredictorTorax
+from transport_study.modules.profile_predictor.sciml_torax import (
+    ProfilePredictorSciMLTorax,
+)
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
     DIVERGED_PROFILE_LIMIT,
@@ -95,7 +101,7 @@ def _profile_chi(chi_fn: Callable, profiles: tuple[xr.DataArray, ...], floor: xr
     return xr.apply_ufunc(chi_of_arrays, *profiles, floor, input_core_dims=[*core_dims, []])
 
 
-def _dataset_reservoir_states(module: ProfilePredictorReservoir, dataset: XarrayPreppedDataset, batch_size: int) -> np.ndarray:
+def _dataset_reservoir_states(module: ProfilePredictorRandomFeature, dataset: XarrayPreppedDataset, batch_size: int) -> np.ndarray:
     """The reservoir state of every sample of dataset in sample order, (sample, reservoir_size).
 
     Fixed-size batches in order, the last one padded, so one compiled shape covers every batch.
@@ -103,8 +109,10 @@ def _dataset_reservoir_states(module: ProfilePredictorReservoir, dataset: Xarray
     sample_dim = dataset.training_metadata.sample_dim
 
     @eqx.filter_jit
-    def batch_states(module: ProfilePredictorReservoir, inputs: xr.Dataset) -> Array:
-        return run_function_with_dim_removed(ProfilePredictorReservoir.reservoir_state_of, (module, inputs), sample_dim, in_axes=(None, 0))
+    def batch_states(module: ProfilePredictorRandomFeature, inputs: xr.Dataset) -> Array:
+        return run_function_with_dim_removed(
+            ProfilePredictorRandomFeature.reservoir_state_of, (module, inputs), sample_dim, in_axes=(None, 0)
+        )
 
     sequential_dl = DataLoader(dataset, batch_size=batch_size, shuffle=False, pad_last=True)
     states = np.empty((len(dataset), module.res_bias.shape[0]), dtype=module.res_bias.dtype)
@@ -119,12 +127,12 @@ def _dataset_reservoir_states(module: ProfilePredictorReservoir, dataset: Xarray
     return states
 
 
-def _attach_reservoir_states(module: ProfilePredictorReservoir, train_dl: CaseTrainDataLoader) -> None:
+def _attach_reservoir_states(module: ProfilePredictorRandomFeature, train_dl: CaseTrainDataLoader) -> None:
     """Cache every training and validation sample's reservoir state on its loader, so no epoch reruns the frozen reservoir.
 
     Each loader's dataset gains the input variables RESERVOIR_STATE_VAR (sample, RESERVOIR_DIM) and RESERVOIR_FINGERPRINT_VAR (sample),
     which every batch carries (the filled final batch and the NaN retry index the same dataset),
-    and ProfilePredictorReservoir reads them in place of the reservoir.
+    and ProfilePredictorRandomFeature reads them in place of the reservoir.
     The validation loader is also the test loader (get_dataloaders).
     """
     if train_dl.eval_dl is None:
@@ -220,7 +228,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
             elif model_init_config["model_type"] == "shape-init-kmeans":
                 shape_type = ShapeType.CONVEX_COMBINATION
 
-            module = ProfilePredictorShapeInit.init(
+            module = ProfilePredictorSciMLShape.init(
                 n_shapes=model_init_config["n_shapes"],
                 rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
                 nn_width=model_init_config["nn_width"],
@@ -253,7 +261,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
                     (te_shapes, ne_shapes),
                 )
         elif model_init_config["model_type"] == "mlp":
-            module = ProfilePredictorUnstructuredNN(
+            module = ProfilePredictorMLP(
                 nn_width=model_init_config["nn_width"],
                 nn_depth=model_init_config["nn_depth"],
                 rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
@@ -261,7 +269,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
                 normalizer=normalizer,
             )
         elif model_init_config["model_type"] == "reservoir":
-            module = ProfilePredictorReservoir(
+            module = ProfilePredictorRandomFeature(
                 reservoir_size=model_init_config["reservoir_size"],
                 spectral_radius=model_init_config["spectral_radius"],
                 input_scaling=model_init_config["input_scaling"],
@@ -275,7 +283,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
             # model_type is "torax-<transport_model>", e.g. "torax-gyrobohm"
             torax_config = copy.deepcopy(model_init_config["torax_config"])
             torax_config["time_step_calculator"].update(relaxation_time_step_calculator(model_init_config["n_solver_steps"]))
-            module = ProfilePredictorTorax(
+            module = ProfilePredictorSciMLTorax(
                 nn_width=model_init_config["nn_width"],
                 nn_depth=model_init_config["nn_depth"],
                 rhogrid=np.asarray(train_dl.ds[RADIAL_DIM]),
@@ -390,7 +398,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
     def get_trainable_getter(model_init_config: dict) -> Callable[[Any], Any] | None:
         """Optionally return a function that takes in the trainable parameters of your model and returns the trainable parameters."""
 
-        def get_trainable_shape_init(module: ProfilePredictorShapeInit):
+        def get_trainable_shape_init(module: ProfilePredictorSciMLShape):
             # The network, plus the shape points when freeze_shapes is off.
             # Never a shape's rho grid (InterpedLinearBasis.grid) or the normalizer statistics
             trainable = [module.nn]
@@ -399,17 +407,17 @@ class ProfilePredictorTRB(TrainRunBuilder):
             ids_of_trainable_leaves = {id(x) for x in jax.tree.leaves(trainable)}
             return [x for x in jax.tree.leaves(module) if id(x) in ids_of_trainable_leaves]
 
-        def get_trainable_nn(module: ProfilePredictorUnstructuredNN):
+        def get_trainable_nn(module: ProfilePredictorMLP):
             ids_of_nn_leaves = [id(x) for x in jax.tree.leaves(module.nn)]
             return [x for x in jax.tree.leaves(module) if id(x) in ids_of_nn_leaves]
 
-        def get_trainable_torax(module: ProfilePredictorTorax):
+        def get_trainable_torax(module: ProfilePredictorSciMLTorax):
             ids_of_nn_leaves = [id(x) for x in jax.tree.leaves((module.nn_transport, module.nn_sources, module.nn_edge))]
             return [x for x in jax.tree.leaves(module) if id(x) in ids_of_nn_leaves]
 
         def _networks(module) -> tuple:
             """The module's networks, whatever the family calls them."""
-            if isinstance(module, ProfilePredictorTorax):
+            if isinstance(module, ProfilePredictorSciMLTorax):
                 return (module.nn_transport, module.nn_sources, module.nn_edge)
             return (module.nn,)
 

@@ -25,10 +25,10 @@ from matplotlib import cm
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
 from transport_study.config import config
 from transport_study.modules.profile_predictor.module import NN_INPUT_SOURCE_VARS
-from transport_study.modules.profile_predictor.torax_module import (
+from transport_study.modules.profile_predictor.sciml_torax import (
     SOURCE_COEFFICIENT_NAMES,
-    TRANSPORT_COEFFICIENT_NAMES,
 )
+from transport_study.modules.torax_common import TRANSPORT_COEFFICIENT_NAMES
 from transport_study.plot_style import BACKGROUND_COLOR, TEXT_COLOR, style_axis
 from transport_study.signals import convert_to_working_units
 
@@ -84,7 +84,7 @@ def plot_relaxation(
     """Render the recorded TORAX relaxation steps against the measured target profiles.
 
     Args:
-        steps: Recorded TORAX states from ProfilePredictorTorax.evolve.
+        steps: Recorded TORAX states from ProfilePredictorSciMLTorax.evolve.
         coeffs: Transport/source coefficients actually used, from evolve.
         timeslice: The single-timeslice dataset the module was evaluated on.
         transport_model: TORAX transport model name, for the title.

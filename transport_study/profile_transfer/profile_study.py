@@ -18,12 +18,12 @@ from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
     NN_INPUT_SOURCE_VARS,
 )
-from transport_study.modules.profile_predictor.torax_module import (
-    TORAX_MODEL_TYPES,
-    VALID_GEOMETRY_BUILDERS,
-)
 from transport_study.modules.profile_predictor.train_configs import (
     PROFILE_PREDICTOR_TORAX_CONFIGS,
+)
+from transport_study.modules.torax_common import (
+    TORAX_MODEL_TYPES,
+    VALID_GEOMETRY_BUILDERS,
 )
 from transport_study.orchestration.case_analysis import (
     log_section,

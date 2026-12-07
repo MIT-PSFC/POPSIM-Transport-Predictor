@@ -1,0 +1,58 @@
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+
+from transport_study.modules.normalization import N_FEATURES, InputNormalizer
+from transport_study.modules.power_balance.module import (
+    PowerBalance,
+    TauePredictorOutputs,
+)
+
+
+class PowerBalanceMLP(PowerBalance):
+    """dW/dt from an MLP over the normalized inputs and the current predicted Wtot.
+
+    The predicted Wtot is the rollout's only feedback, the model's own state as in the tau_e models' Wtot / tau_e.
+    Without it dW/dt is a function of the inputs alone,
+    an open-loop integrator that accumulates every error over the shot.
+    The normalizer (built with_energy) scales Wtot into the NN input
+    and maps the NN output back to dW/dt (normalize_with_energy, energy_rate_scale),
+    so both sides sit near 1 whatever the device's energy scale.
+    """
+
+    nn: eqx.Module
+    normalizer: InputNormalizer
+
+    def __call__(self, state: PowerBalance.State, inputs: InputNormalizer.Inputs) -> tuple[PowerBalance.State, PowerBalance.Output]:
+        energy_mhd_MJ = self.positive_wtot(state.energy_mhd_MJ)
+        nn_input = self.normalizer.normalize_with_energy(inputs, energy_mhd_MJ)
+        nn_out = self.nn(nn_input)
+        energy_rate_scale = self.normalizer.energy_rate_scale(inputs)
+        energy_mhd_MJ_dot_unbounded = energy_rate_scale * nn_out.squeeze()
+        energy_mhd_MJ_dot = self.bound_wtot_dot(state.energy_mhd_MJ, energy_mhd_MJ_dot_unbounded)
+
+        state_dot = PowerBalance.State(energy_mhd_MJ=energy_mhd_MJ_dot)
+        output = PowerBalance.Output(
+            energy_mhd_MJ_pred=energy_mhd_MJ,
+            P_cond_MW=jnp.nan,  # Not predicted in this model
+            taue_predictor_output=TauePredictorOutputs(taue_pred=jnp.nan, debug_info={"nn_out": nn_out.squeeze()}),
+        )
+
+        return state_dot, output
+
+    @classmethod
+    def init(
+        cls,
+        nn_width: int,
+        nn_depth: int,
+        normalizer: InputNormalizer,
+        prng_seed: int = 42,
+    ) -> "PowerBalanceMLP":
+        nn = eqx.nn.MLP(
+            in_size=N_FEATURES + 1,
+            out_size=1,
+            width_size=nn_width,
+            depth=nn_depth,
+            key=jax.random.PRNGKey(prng_seed),
+        )
+        return cls(nn=nn, normalizer=normalizer)

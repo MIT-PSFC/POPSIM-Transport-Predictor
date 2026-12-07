@@ -10,19 +10,21 @@ from popsim.ml.eval import EvaluationSuite
 
 from transport_study.config import config
 from transport_study.modules.normalization import make_normalizer
+from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
+from transport_study.modules.power_balance.dd_transformer import PowerBalanceTransformer
 from transport_study.modules.power_balance.module import (
     FREEZABLE_SUBMODULES,
     MODEL_TYPES_WITH_ENERGY_INPUT,
     MODEL_TYPES_WITH_SUBMODULES,
-    SCALING_LAW_FIELDS,
     PowerBalanceEnv,
-    PowerBalanceMLP,
-    PowerBalanceScalingLaw,
-    PowerBalanceSciML,
-    PowerBalanceTransformer,
 )
 from transport_study.modules.power_balance.p_oh.trb import OhmicPowerTRB
 from transport_study.modules.power_balance.p_rad.trb import RadiatedPowerTRB
+from transport_study.modules.power_balance.sciml_taue_nn import PowerBalanceSciMLTaueNN
+from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
+    SCALING_LAW_FIELDS,
+    PowerBalanceSciMLTaueScalingLaw,
+)
 from transport_study.modules.trb_utils import (
     DIVERGED_SCALAR_LIMIT,
     TimeAveragedLoss,
@@ -88,7 +90,7 @@ class PowerBalanceTRB(TrainRunBuilder):
             # The scaling law consumes physical units and holds no normalizer,
             # data_normalization reaches only its p_oh / p_rad prereq cases
             p_oh_predictor, p_rad_predictor = _prereq_submodules(train_dl, build_config)
-            return PowerBalanceScalingLaw.init(p_oh_predictor=p_oh_predictor, p_rad_predictor=p_rad_predictor)
+            return PowerBalanceSciMLTaueScalingLaw.init(p_oh_predictor=p_oh_predictor, p_rad_predictor=p_rad_predictor)
         normalizer = make_normalizer(
             build_config["data_normalization"],
             normalizer_fit_dataset(train_dl, build_config),
@@ -98,7 +100,7 @@ class PowerBalanceTRB(TrainRunBuilder):
         )
         if model_type == "sciml-taue-nn":
             p_oh_predictor, p_rad_predictor = _prereq_submodules(train_dl, build_config)
-            return PowerBalanceSciML.init(
+            return PowerBalanceSciMLTaueNN.init(
                 p_oh_predictor=p_oh_predictor,
                 p_rad_predictor=p_rad_predictor,
                 normalizer=normalizer,

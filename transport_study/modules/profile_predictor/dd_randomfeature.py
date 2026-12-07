@@ -1,0 +1,142 @@
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import xarray as xr
+from jaxtyping import Array
+from popsim.ml.rtd_mlp import Activation, RtdMLP
+
+from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.profile_predictor.module import (
+    N_NN_INPUTS,
+    Inputs,
+    Outputs,
+    ProfilePredictor,
+    static_rhogrid,
+)
+
+# The per-sample reservoir states ProfilePredictorTRB.model_init caches on the training and validation loaders,
+# and the fingerprint of the frozen leaves that made them (ProfilePredictorRandomFeature.frozen_fingerprint)
+RESERVOIR_DIM = "reservoir"
+RESERVOIR_STATE_VAR = "reservoir_state"
+RESERVOIR_FINGERPRINT_VAR = "reservoir_fingerprint"
+# Reduction-order noise moves the fingerprint by ~1e-14 of itself.
+# Another seed, spectral radius, input scaling or normalizer fit moves it by 1e-5 or more
+RESERVOIR_FINGERPRINT_RTOL = 1e-9
+
+
+class ProfilePredictorRandomFeature(ProfilePredictor):
+    """Reservoir computing (echo state network) profile predictor.
+
+    Same input/output contract as ProfilePredictorMLP, but instead of an MLP
+    the physics inputs are expanded through a fixed random reservoir.
+    The reservoir state is iterated to a washed-out state with a leaky tanh update,
+    and only the linear readout (self.nn, an RtdMLP with depth=0) is trained.
+    The reservoir weights (w_in, w_res, res_bias) are drawn once at init
+    and kept frozen by the trainable getter, which only exposes self.nn leaves.
+    So a sample's state never changes during training:
+    model_init caches every sample's state on the loaders (RESERVOIR_STATE_VAR),
+    and a batch carrying it skips the reservoir, which dominated the cost of every step.
+    """
+
+    w_in: Array  # Fixed random input weights (reservoir_size, 10)
+    w_res: Array  # Fixed random recurrent weights (reservoir_size, reservoir_size)
+    res_bias: Array  # Fixed random bias (reservoir_size,)
+    n_steps: int = eqx.field(static=True)  # Reservoir update iterations before readout
+    leak_rate: float = eqx.field(static=True)  # Leaky integration rate in (0, 1]
+
+    def __init__(
+        self,
+        reservoir_size: int,
+        rhogrid: tuple,
+        key: jax.random.PRNGKey,
+        normalizer: FeatureNormalizer,
+        spectral_radius: float = 0.9,
+        input_scaling: float = 0.5,
+        leak_rate: float = 1.0,
+        n_steps: int = 20,
+    ):
+        rhogrid_tuple = static_rhogrid(rhogrid)
+        self.normalizer = normalizer
+
+        key_in, key_res, key_bias, key_out = jax.random.split(key, 4)
+        self.w_in = input_scaling * jax.random.uniform(key_in, (reservoir_size, N_NN_INPUTS), minval=-1.0, maxval=1.0)
+        w_res = jax.random.normal(key_res, (reservoir_size, reservoir_size))
+        # Rescale the recurrent weights to the requested spectral radius (max |eigenvalue|).
+        # A radius below 1 is the standard echo state heuristic for fading memory of the initial state,
+        # though only a largest singular value below 1 guarantees a contracting update.
+        # numpy at init time, general eigvals is host-side anyway.
+        eig_max = float(np.max(np.abs(np.linalg.eigvals(np.asarray(w_res)))))
+        self.w_res = w_res * (spectral_radius / eig_max)
+        self.res_bias = input_scaling * jax.random.uniform(key_bias, (reservoir_size,), minval=-1.0, maxval=1.0)
+
+        # Trainable linear readout, depth=0 makes RtdMLP a single Linear layer
+        self.nn = RtdMLP(
+            in_size=reservoir_size,
+            out_size=(len(rhogrid_tuple) * 2) + 2,  # +2 for the correction factors
+            width_size=reservoir_size,
+            depth=0,
+            activation=Activation.RELU,
+            final_activation=Activation.IDENTITY,
+            key=key_out,
+        )
+        self.n_steps = n_steps
+        self.leak_rate = leak_rate
+        self.rhogrid = rhogrid_tuple
+
+    def reservoir_state(self, nn_inputs: Array) -> Array:
+        """Iterate the leaky tanh reservoir update to a washed-out state."""
+        drive = self.w_in @ nn_inputs + self.res_bias
+
+        def step(_i, h):
+            return (1.0 - self.leak_rate) * h + self.leak_rate * jnp.tanh(drive + self.w_res @ h)
+
+        h0 = jnp.zeros(self.res_bias.shape, dtype=drive.dtype)
+        return jax.lax.fori_loop(0, self.n_steps, step, h0)
+
+    def reservoir_state_of(self, inputs: Inputs | xr.Dataset) -> Array:
+        """The washed-out reservoir state of one sample's inputs, normalized like the readout sees them."""
+        if isinstance(inputs, xr.Dataset):
+            inputs = Inputs.from_dataset(inputs, jnp.array(self.rhogrid))
+        nn_inputs = self.normalizer(inputs.nn_inputs, inputs.ds_source_idx)
+        return self.reservoir_state(nn_inputs)
+
+    def frozen_fingerprint(self) -> Array:
+        """A positive scalar of the frozen leaves the reservoir state depends on.
+
+        The sum of squares of w_in, res_bias, the diagonal of w_res and the normalizer buffers.
+        Every redraw or rescale of the reservoir changes the diagonal,
+        and leaving out the rest of w_res keeps the check cheap inside every train step.
+        """
+        w_res_diagonal = jnp.diagonal(self.w_res)
+        normalizer_leaves = [leaf for leaf in jax.tree.leaves(self.normalizer) if eqx.is_inexact_array(leaf)]
+        frozen_leaves = [self.w_in, self.res_bias, w_res_diagonal, *normalizer_leaves]
+        return sum(jnp.sum(leaf**2) for leaf in frozen_leaves)
+
+    def cached_readout(self, inputs: xr.Dataset) -> Array:
+        """The readout of the state model_init cached for this sample, raising when this module's frozen leaves did not make it.
+
+        A checkpoint restored after model_init (another seed's, as Study.restore_trainer does) leaves the cache stale.
+        The check rides on the small readout output:
+        on the (reservoir_size,) state it copied every batch's states and cost a quarter of a CPU train step.
+        """
+        cached_state = inputs[RESERVOIR_STATE_VAR].data
+        nn_outputs = self.nn(cached_state)
+        cached_fingerprint = inputs[RESERVOIR_FINGERPRINT_VAR].data
+        own_fingerprint = self.frozen_fingerprint()
+        fingerprint_tolerance = RESERVOIR_FINGERPRINT_RTOL * own_fingerprint
+        mask_fingerprint_mismatch = jnp.abs(cached_fingerprint - own_fingerprint) > fingerprint_tolerance
+        return eqx.error_if(
+            nn_outputs,
+            mask_fingerprint_mismatch,
+            "The cached reservoir states were made by another reservoir, a checkpoint restored after model_init leaves them stale",
+        )
+
+    def __call__(self, inputs: Inputs | xr.Dataset, debug: bool = False) -> Outputs:
+        # Profile values directly on the rhogrid
+        if isinstance(inputs, xr.Dataset) and RESERVOIR_STATE_VAR in inputs:
+            nn_outputs = self.cached_readout(inputs)
+        else:
+            state = self.reservoir_state_of(inputs)
+            nn_outputs = self.nn(state)
+        return self.assemble_profile_outputs(nn_outputs)

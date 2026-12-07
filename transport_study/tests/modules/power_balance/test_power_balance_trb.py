@@ -14,17 +14,19 @@ from popsim.ml.partition import make_partition_by_members
 
 from transport_study.config import StudyConfig, config, load_config
 from transport_study.modules.normalization import InputNormalizer, make_normalizer
+from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
+from transport_study.modules.power_balance.dd_transformer import PowerBalanceTransformer
 from transport_study.modules.power_balance.module import (
-    SCALING_LAW_FIELDS,
     PowerBalance,
-    PowerBalanceMLP,
-    PowerBalanceScalingLaw,
-    PowerBalanceSciML,
-    PowerBalanceTransformer,
     TauePredictorOutputs,
 )
 from transport_study.modules.power_balance.p_oh.module import OhmicPower
 from transport_study.modules.power_balance.p_rad.module import RadiatedPower
+from transport_study.modules.power_balance.sciml_taue_nn import PowerBalanceSciMLTaueNN
+from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
+    SCALING_LAW_FIELDS,
+    PowerBalanceSciMLTaueScalingLaw,
+)
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
@@ -222,7 +224,7 @@ def test_structured_outputs_carry_submodule_predictions():
     expected_p_oh = p_oh(inputs).power_ohm_MW_pred
     expected_p_rad = p_rad(inputs).power_radiated_MW_pred
 
-    sciml = PowerBalanceSciML.init(
+    sciml = PowerBalanceSciMLTaueNN.init(
         nn_width=4,
         nn_depth=1,
         p_oh_predictor=p_oh,
@@ -230,7 +232,7 @@ def test_structured_outputs_carry_submodule_predictions():
         normalizer=make_normalizer("raw", None, 1, target_idx=0),
         prng_seed=42,
     )
-    scalinglaw = PowerBalanceScalingLaw.init(p_oh_predictor=p_oh, p_rad_predictor=p_rad)
+    scalinglaw = PowerBalanceSciMLTaueScalingLaw.init(p_oh_predictor=p_oh, p_rad_predictor=p_rad)
     for module in (sciml, scalinglaw):
         _, output = module(state, inputs)
         assert np.isclose(float(output.power_ohm_MW_pred), float(expected_p_oh))
@@ -358,7 +360,7 @@ def test_grouped_adamw_labels_transfer_partition():
 def test_scaling_law_coefficients_skip_weight_decay():
     """With zero gradients the AdamW step is pure weight decay, which the submodule NNs take and the scaling law does not."""
     p_oh, p_rad = _make_submodules()
-    model = PowerBalanceScalingLaw.init(p_oh_predictor=p_oh, p_rad_predictor=p_rad)
+    model = PowerBalanceSciMLTaueScalingLaw.init(p_oh_predictor=p_oh, p_rad_predictor=p_rad)
     trainable, _ = make_partition_by_members(lambda m: m)(model)
     optimizer = PowerBalanceTRB.get_optimizer({**OPTIMIZER_CONFIG, "weight_decay": 0.1})
     opt_state = optimizer.init(trainable)
