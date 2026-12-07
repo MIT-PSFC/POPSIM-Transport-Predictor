@@ -27,7 +27,11 @@ from transport_study.modules.transport_predictor.module import (
 from transport_study.modules.transport_predictor.train_configs import (
     make_transport_torax_config,
 )
-from transport_study.modules.trb_utils import MAX_PADDING_FRACTION_TRAIN
+from transport_study.modules.trb_utils import (
+    MAX_PADDING_FRACTION_TRAIN,
+    SEGMENT_LENGTH_TRAIN,
+    SEGMENT_OVERLAP_TRAIN,
+)
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
 from transport_study.orchestration.study import (
@@ -89,9 +93,10 @@ MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
 # No P_rad: the core radiation TORAX models is a few percent of the measured total, which the divertor and the edge dominate
 MULTIOBJECTIVE_TARGET_VARS = ["energy_mhd_MJ", "power_ohm_MW"]
 
-# Segment batch of the top-level cases, 47 batches per epoch on the hyperparam case.
+# Segment batch of the top-level cases, 22 batches per epoch on the hyperparam case.
 # No transport model's critical batch size was measured,
 # 1024 sits below the gradient noise scale of the power balance transformer, 2,017 / 4,121 plain / Adam at its best epoch.
+# The epoch times and the largest batches here were measured on 100-step windows at stride 50.
 # On an A100-80GB, torax-gyrobohm takes 268 s and torax-qlknn 347 s per epoch at 1024, against 155 and 221 s at 2048.
 # For reference, the largest batches at the sweep maxima in the 90 percent XLA pool of slurm_utils.GPU_JOB_ENV:
 # the transformer 2048 (72 GB, 3072 runs out of memory), torax-gyrobohm 10240 (73.6 GB), torax-qlknn 8192 (66.2 GB), sciml 32768 (43.6 GB).
@@ -318,8 +323,8 @@ class TransportStudy(Study):
         return {
             **self.target_split_config(case),
             # Fixed loader settings, no sweep changes them (test_sweep_configs)
-            "segment_length_train": 100,
-            "segment_overlap_train": 50,
+            "segment_length_train": SEGMENT_LENGTH_TRAIN,
+            "segment_overlap_train": SEGMENT_OVERLAP_TRAIN,
             "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
             "batch_size": TRANSPORT_BATCH_SIZE,
             # Validation scores whole episodes

@@ -19,7 +19,11 @@ from transport_study.modules.power_balance.module import (
     MULTIOBJECTIVE_MODEL_TYPES,
     SUBMODULE_MODEL_TYPES,
 )
-from transport_study.modules.trb_utils import MAX_PADDING_FRACTION_TRAIN
+from transport_study.modules.trb_utils import (
+    MAX_PADDING_FRACTION_TRAIN,
+    SEGMENT_LENGTH_TRAIN,
+    SEGMENT_OVERLAP_TRAIN,
+)
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
@@ -70,7 +74,8 @@ SCALAR_SUBMODULE_SETTINGS = {
 # Gradient noise scale at the best-validation epoch, plain / Adam: mlp 341 / 534, sciml-taue-nn 284 / 304, transformer 2,017 / 4,121.
 # The mlp's fitted critical batch grows from about 330 to 930 as the loss falls,
 # and every batch from 4096 to the full set needed about the same steps to reach the same loss.
-# 512 gives 93 batches per epoch on the hyperparam case.
+# 512 gives 43 batches per epoch on the hyperparam case.
+# The noise scales and the largest batches here were measured on 100-step windows at stride 50.
 # For reference, the largest batches on an A100-80GB at the sweep maxima:
 # the transformer 8192 (72.6 GB of the 77 GB XLA pool, 12288 runs out of memory),
 # mlp / sciml-taue-nn / sciml-taue-scalinglaw 65536 at 4-13 GB, the largest tried, their time per sample flat past 32768.
@@ -298,8 +303,8 @@ class PowerBalanceStudy(Study):
         return {
             **self.target_split_config(case),
             # Fixed loader settings, no sweep changes them (test_sweep_configs)
-            "segment_length_train": 100,
-            "segment_overlap_train": 50,
+            "segment_length_train": SEGMENT_LENGTH_TRAIN,
+            "segment_overlap_train": SEGMENT_OVERLAP_TRAIN,
             "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
             # Memory scales linearly with batch and segment_length_train, see POWER_BALANCE_BATCH_SIZE
             "batch_size": POWER_BALANCE_BATCH_SIZE,

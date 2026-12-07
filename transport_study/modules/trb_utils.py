@@ -787,9 +787,17 @@ def normalizer_fit_dataset(train_dl: CaseTrainDataLoader, build_config: dict) ->
     return train_dl.normalizer_fit_ds
 
 
-# Time steps of measured past the dataloaders attach to every sample of a case with history_vars.
+# Training windows of the time-dependent studies, in steps of the 1 ms timebase:
+# each is SEGMENT_LENGTH_TRAIN steps and shares SEGMENT_OVERLAP_TRAIN of them with the next.
+# 200-step windows to ensure we're covering at least a full transport timescale on DIII-D.
+# Initial benchmarking suggests this decreases the power balance transformer loss by ~10% relative to 100-step windows,
+# and that increasing the overlap to 150 steps does not improve it further (but would double compute!)
+SEGMENT_LENGTH_TRAIN = 200
+SEGMENT_OVERLAP_TRAIN = 100
+
+# Time steps of measured past the dataloaders attach to every sample of a case with history_vars, one training window.
 # No sweep changes a dataloader, so it is at least the largest history_len of every sweep grid (test_sweep_configs)
-HISTORY_LENGTH = 50
+HISTORY_LENGTH = SEGMENT_LENGTH_TRAIN
 
 # Largest padded fraction of a training segment, one that reaches further past the end of its shot is dropped.
 # Padding costs compute alone: the steppers hold the state over it and the time integral of the loss gives it no weight
