@@ -191,6 +191,11 @@ class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
     p_rad_predictor: RadiatedPower | None
 
     @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        """Count the coefficients of the three scalings, a prefactor and its exponents each"""
+        return len(ITER89P_LMODE) + len(IPB98Y2_HMODE) + len(ITER1996_LH_THRESHOLD)
+
+    @classmethod
     def init(
         cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
     ) -> "PowerBalanceSciMLTaueScalingLaw":

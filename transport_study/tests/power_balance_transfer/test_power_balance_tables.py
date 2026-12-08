@@ -29,7 +29,7 @@ def _results_ds() -> xr.Dataset:
         "multiobjective": False,
         "dedicated_p_rad": True,
         "target_shot_order": "ascending",
-        "model_size": "sweep",
+        "model_size": "default",
     }
     return xr.Dataset(
         data_vars={
@@ -77,7 +77,7 @@ def test_write_comparison_tables(tmp_path):
         tmp_path
         / "tables"
         / "model_type"
-        / "td_cmod.norm_physics.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_sweep.md"
+        / "td_cmod.norm_physics.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     assert "| sciml-taue-nn |" in content
@@ -90,7 +90,7 @@ def test_missing_metrics_render_as_dash(tmp_path):
         tmp_path
         / "tables"
         / "model_type"
-        / "td_cmod.norm_physics.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_sweep.md"
+        / "td_cmod.norm_physics.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     assert "| sciml-taue-nn | - |" in content

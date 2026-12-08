@@ -4,6 +4,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from transport_study.modules.model_types import mlp_parameter_count
 from transport_study.modules.normalization import N_FEATURES, InputNormalizer
 from transport_study.modules.power_balance.module import (
     PowerBalance,
@@ -24,6 +25,7 @@ class PowerBalanceMLP(PowerBalance):
 
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-mlp": "Data-driven MLP"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     TAKES_ENERGY_INPUT: ClassVar[bool] = True
 
     nn: eqx.Module
@@ -45,6 +47,10 @@ class PowerBalanceMLP(PowerBalance):
         )
 
         return state_dot, output
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        return mlp_parameter_count(N_FEATURES + 1, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
     def init(

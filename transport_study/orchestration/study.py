@@ -49,6 +49,11 @@ from transport_study.config import (
     slurm_mem_MB,
     source_devices,
 )
+from transport_study.modules.model_types import (
+    SIZE_HYPERPARAMETERS,
+    DeclaresModelTypes,
+    sized_width_updates,
+)
 from transport_study.modules.normalization import (
     CORAL_NORMALIZATIONS,
     STAT_NORMALIZATIONS,
@@ -132,15 +137,21 @@ HYPERPARAM_TARGET_SHOTS = 0
 DOMAIN_ADAPTATION_METHODS = (None, "weighted", "addition", "transfer")
 
 # The architecture sizes of the model_size case axis (see model_size_updates).
-# BASE_MODEL_SIZE trains the tuned config, every other size swaps only its architecture size.
-MODEL_SIZES = ("sweep", "min", "max", "half", "quarter", "eighth")
-BASE_MODEL_SIZE = "sweep"
-# The hyperparameters min / max move to the ends of their sweep grids
-SIZE_HYPERPARAMETERS = ("nn_width", "nn_depth", "d_model", "reservoir_size", "bottleneck_size", "conv_channels")
-# The ones the width sizes divide, depth stays tuned
-WIDTH_HYPERPARAMETERS = ("nn_width", "d_model", "reservoir_size", "bottleneck_size", "conv_channels")
-# What each width size divides the tuned widths by
-WIDTH_DIVISORS = {"half": 2, "quarter": 4, "eighth": 8}
+# BASE_MODEL_SIZE is the size every hyperparam case tunes at, and the only one without a token in str(case)
+MODEL_SIZES = ("default", "max", "double", "half", "quarter", "eighth", "smallest")
+BASE_MODEL_SIZE = "default"
+# Independent target values per trainable parameter at the default size (see model_size_updates),
+# the ratio of the compute-optimal language models (Hoffmann et al. 2022), past which more parameters stop paying off.
+# Each study counts the target values of the most data one of its cases trains on, with DIII-D as the target (docs/model_sizing.ipynb):
+# one independent sample per energy confinement time of each device, 40 [ms] on C-Mod, 30 [ms] on MAST, 20 [ms] on TCV, and 100 [ms] on DIII-D,
+# over every shot of the three source devices and the DIII-D training pool.
+# The counts are constants, so a study on other devices, or a debug run on fewer shots, trains the same architectures
+TARGET_VALUES_PER_PARAMETER = 20
+# Trainable parameters of each budget size as a multiple of the default count.
+# max is one parameter per 4 independent target values, a loose upper bound
+PARAMETER_COUNT_MULTIPLES = {"max": 5.0, "double": 2.0, "default": 1.0, "half": 0.5, "quarter": 0.25, "eighth": 0.125}
+# The size at the smallest value of every size grid of the sweep yaml of the model type
+SMALLEST_MODEL_SIZE = "smallest"
 
 # Abort the run once a single seed of a case has been launched this many times without a result file,
 # guards against deterministically failing jobs being resubmitted forever
@@ -251,31 +262,44 @@ def model_type_field_choices(model_types: tuple[str, ...]) -> dict[str, tuple]:
     }
 
 
-def model_size_updates(model_size: str, sweep_model_init_parameters: dict, model_init_config: dict) -> dict:
-    """The model_init_config entries a model size overrides, only among the size hyperparameters the model type's sweep lists.
+def model_size_updates(
+    model_size: str,
+    model_class: type[DeclaresModelTypes],
+    model_init_config: dict,
+    default_parameter_count: float,
+    size_grids: dict[str, list],
+) -> dict:
+    """Model init entries of a model size, for the model type model_init_config names
 
-    min / max take the smallest / largest value of each SIZE_HYPERPARAMETERS grid.
-    half / quarter / eighth divide each tuned WIDTH_HYPERPARAMETERS value by 2 / 4 / 8 (WIDTH_DIVISORS) and keep the depth.
-    A divided width keeps at least one unit (4 // 8 is 0 on the transformer nn_width grid),
-    and a divided d_model stays a multiple of num_heads and at least num_heads, so every attention head keeps a dimension.
-    Everything else keeps its tuned value.
+    A budget size aims at PARAMETER_COUNT_MULTIPLES x default_parameter_count parameters:
+    it takes the widths whose trainable parameter count comes closest to that (sized_width_updates),
+    the widths of model_init_config scaled together, at its depth and its other entries.
+    So a smaller budget size has no wider layer than a larger one, and it trains fewer parameters:
+    a size whose widths equal those of the next larger size raises, as when the widths of model_init_config are too small to scale down.
+    smallest takes the smallest value of each grid in size_grids, the depth included.
+    A model type whose class declares no width (it builds no network from its config) overrides nothing in a budget size.
+
+    default_parameter_count: trainable parameters of the default size
+    size_grids: values of each size hyperparameter in the sweep yaml of the model type
     """
-    size_grids = {name: spec["values"] for name, spec in sweep_model_init_parameters.items() if name in SIZE_HYPERPARAMETERS}
-    if model_size == BASE_MODEL_SIZE:
-        return {}
-    if model_size == "min":
+    if model_size == SMALLEST_MODEL_SIZE:
         return {name: min(values) for name, values in size_grids.items()}
-    if model_size == "max":
-        return {name: max(values) for name, values in size_grids.items()}
-    if model_size in WIDTH_DIVISORS:
-        divisor = WIDTH_DIVISORS[model_size]
-        updates = {name: max(model_init_config[name] // divisor, 1) for name in size_grids if name in WIDTH_HYPERPARAMETERS}
-        if "d_model" in updates:
-            num_heads = model_init_config["num_heads"]
-            d_model_head_multiple = updates["d_model"] // num_heads * num_heads
-            updates["d_model"] = max(num_heads, d_model_head_multiple)
-        return updates
-    raise ValueError(f"Unknown model size {model_size!r}, must be one of {MODEL_SIZES}")
+    if model_size not in PARAMETER_COUNT_MULTIPLES:
+        raise ValueError(f"Unknown model size {model_size!r}, must be one of {MODEL_SIZES}")
+    model_type = model_init_config["model_type"]
+    parameter_count_multiple = PARAMETER_COUNT_MULTIPLES[model_size]
+    size_widths = sized_width_updates(model_class, model_type, model_init_config, parameter_count_multiple * default_parameter_count)
+    larger_sizes = [size for size, multiple in PARAMETER_COUNT_MULTIPLES.items() if multiple > parameter_count_multiple]
+    if size_widths and larger_sizes:
+        next_larger_size = min(larger_sizes, key=PARAMETER_COUNT_MULTIPLES.__getitem__)
+        next_larger_target = PARAMETER_COUNT_MULTIPLES[next_larger_size] * default_parameter_count
+        next_larger_widths = sized_width_updates(model_class, model_type, model_init_config, next_larger_target)
+        if size_widths == next_larger_widths:
+            raise ValueError(
+                f"The model sizes '{model_size}' and '{next_larger_size}' of {model_type} are one architecture, {size_widths}: "
+                f"the widths of {model_init_config} cannot be scaled down to {parameter_count_multiple} x {default_parameter_count:.0f} parameters"
+            )
+    return size_widths
 
 
 @contextmanager
@@ -400,6 +424,9 @@ class CaseGridConfig(StudyConfig):
     target_shot_orders: Annotated[tuple[str, ...], CaseAxis("target_shot_order")] = (BASE_TARGET_SHOT_ORDER,)
     # The architecture sizes each case trains at, see model_size_updates
     model_sizes: Annotated[tuple[str, ...], CaseAxis("model_size")] = (BASE_MODEL_SIZE,)
+    # False: every sweep leaves out the size hyperparameters (model_types.SIZE_HYPERPARAMETERS) and its trials train the default size.
+    # True: the sweeps vary them, the default size is the tuned one, and the other budget sizes scale the tuned widths
+    sweep_model_size: bool = False
     # The held-out target test set, never trained on, defined by exactly one of the two:
     # the target_test_set_size highest-hazard target shots,
     # or every target shot at or above the hazard of the lowest named target_test_shots shot
@@ -490,6 +517,11 @@ class ModelTrainSpec:
     train_run_builder: str
     dataloader_config: dict
     model_init_config: dict
+    # Class of the model type the model init config names, which counts and sizes its networks
+    model_class: type[DeclaresModelTypes]
+    # Independent target values the networks of the model type are sized on (see Study._apply_model_size):
+    # the count of its study, less what the submodules of the model are sized on
+    target_value_count: int
 
 
 class Study:
@@ -567,7 +599,7 @@ class Study:
         - descending: the highest-hazard non-test shots first, closest to the test regime
         - spanning: the shots whose timeslice footprints span the power balance input and output space
 
-        model_size: the architecture size, sweep (the tuned one), min, max, half, quarter or eighth (model_size_updates)
+        model_size: the architecture size, one of MODEL_SIZES: a parameter budget set from the training data, or the smallest architecture (model_size_updates)
         """
 
         model_type: str
@@ -580,7 +612,7 @@ class Study:
         # The order the target training shots are added in (see orchestration/target_shots.py),
         # always the base order without target shots in training
         target_shot_order: str
-        # The architecture size, BASE_MODEL_SIZE trains the tuned config (see model_size_updates)
+        # The architecture size, BASE_MODEL_SIZE the one every hyperparam case tunes at (see model_size_updates)
         model_size: str
         # Cases this one depends on, run first (None when independent)
         prereqs: list[Study.Case] | None
@@ -1326,8 +1358,7 @@ class Study:
 
         train_config = self._apply_tuned_config(case, train_config_base)
         # Outside _apply_tuned_config, which returns early without a tuned config
-        if case.model_size != BASE_MODEL_SIZE:
-            train_config = self._apply_model_size(case, train_config)
+        train_config = self._apply_model_size(case, train_config, spec)
 
         # A transfer finetune gets a reduced lr0 (see _scale_transfer_lr), exnihilo keeps the tuned one.
         # Applied after the tuned-config merge so the swept optimizer_config cannot overwrite it
@@ -1372,10 +1403,29 @@ class Study:
             }
         )
 
-    def _apply_model_size(self, case: Case, train_config: TrainConfig) -> TrainConfig:
-        """Swap the tuned architecture size for the case's model size, every other hyperparameter stays tuned (see model_size_updates)."""
-        sweep_model_init_parameters = self.sweep_model_init_parameters(case.model_type)
-        size_updates = model_size_updates(case.model_size, sweep_model_init_parameters, train_config.model_init_config)
+    def _apply_model_size(self, case: Case, train_config: TrainConfig, spec: ModelTrainSpec) -> TrainConfig:
+        """Set the architecture size of the case in its model init config (see model_size_updates)
+
+        Without config.sweep_model_size the default size holds target_value_count / TARGET_VALUES_PER_PARAMETER parameters
+        and every size is taken on the base model init config of the spec,
+        so a model type trains one architecture per size whatever its sweep tuned, the sweep trials of its hyperparam case included.
+        With it the default size is the tuned architecture, and every other budget size scales the tuned widths at the tuned depth
+        toward its multiple of the tuned parameter count, as close as the multiples of the widths allow.
+        """
+        model_class = spec.model_class
+        if config.sweep_model_size:
+            if case.model_size == BASE_MODEL_SIZE:
+                return train_config
+            size_reference_config = train_config.model_init_config
+            sizing_config = {**size_reference_config, **model_class.SIZING_CASE_AXES}
+            tuned_parameter_count = model_class.trainable_parameter_count(size_reference_config["model_type"], sizing_config)
+            default_parameter_count = float(tuned_parameter_count)
+        else:
+            size_reference_config = spec.model_init_config
+            default_parameter_count = spec.target_value_count / TARGET_VALUES_PER_PARAMETER
+        model_init_parameters = self.sweep_model_init_parameters(case.model_type, with_size_hyperparameters=True)
+        size_grids = {name: parameter["values"] for name, parameter in model_init_parameters.items() if name in SIZE_HYPERPARAMETERS}
+        size_updates = model_size_updates(case.model_size, model_class, size_reference_config, default_parameter_count, size_grids)
         logger.info(f"Model size {case.model_size} of case {case}: {size_updates}")
         return train_config.model_copy(update={"model_init_config": {**train_config.model_init_config, **size_updates}})
 
@@ -1386,14 +1436,29 @@ class Study:
         return load_dict(str(sweep_config_path))
 
     @classmethod
-    def sweep_model_init_parameters(cls, model_type: str) -> dict:
-        """The model_init_config parameters a model type's sweep varies, none for a model type without a swept net of its own.
+    def sweep_model_init_parameters(cls, model_type: str, with_size_hyperparameters: bool) -> dict:
+        """The model_init_config parameters of the sweep yaml of a model type, none for a model type whose yaml holds no such entry
 
+        with_size_hyperparameters: keep the SIZE_HYPERPARAMETERS, which only a study with config.sweep_model_size sweeps.
         sciml-taue-scalinglaw and the transport sciml-taue-shape sweep their optimizer alone, their nets are their prereqs'.
         """
         sweep_config = cls.sweep_config(model_type)
         model_init_sweep = sweep_config["parameters"].get("model_init_config", {})
-        return model_init_sweep.get("parameters", {})
+        model_init_parameters = model_init_sweep.get("parameters", {})
+        if with_size_hyperparameters:
+            return model_init_parameters
+        return {name: parameter for name, parameter in model_init_parameters.items() if name not in SIZE_HYPERPARAMETERS}
+
+    @classmethod
+    def launched_sweep_config(cls, model_type: str) -> dict:
+        """The wandb sweep config of a model type as the study launches it: its yaml with the model init parameters the study sweeps"""
+        sweep_config = cls.sweep_config(model_type)
+        swept_model_init_parameters = cls.sweep_model_init_parameters(model_type, config.sweep_model_size)
+        if swept_model_init_parameters:
+            sweep_config["parameters"]["model_init_config"] = {"parameters": swept_model_init_parameters}
+        else:
+            sweep_config["parameters"].pop("model_init_config", None)
+        return sweep_config
 
     def base_optimizer_config(self) -> dict:
         """Fallback optimizer hyperparameters for cases run without a tuned config."""
@@ -1438,7 +1503,7 @@ class Study:
         indexed strictly since a tuned config holds every swept key.
         A model type without a swept net of its own (the scaling law, the transport sciml-taue-shape) copies nothing.
         """
-        swept_names = self.sweep_model_init_parameters(case.model_type)
+        swept_names = self.sweep_model_init_parameters(case.model_type, config.sweep_model_size)
         return {name: tuned_config.model_init_config[name] for name in swept_names}
 
     def check_data_requirements(self, case: Case) -> bool:
@@ -1942,7 +2007,7 @@ class Study:
 
         if not sweep_id:
             logger.info(f"No existing sweep found for case {case}, creating a new sweep")
-            sweep_config = self.sweep_config(case.model_type)
+            sweep_config = self.launched_sweep_config(case.model_type)
             sweep_id = wandb.sweep(sweep_config, entity=config.wandb_entity, project=wandb_project_name)
 
         if enable_parallelism:

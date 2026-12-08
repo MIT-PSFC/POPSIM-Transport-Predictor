@@ -14,6 +14,7 @@ from torax._src.geometry import geometry as torax_geometry
 from torax._src.geometry import trapped_fraction as torax_trapped_fraction
 
 from transport_study.modules import plasma_parameters
+from transport_study.modules.model_types import mlp_parameter_count
 
 # For each type of TORAX transport model:
 # the coefficients predicted by the transport network, in the order of the network outputs.
@@ -703,6 +704,15 @@ def make_torax_networks(
         return RtdMLP(in_size=n_inputs, out_size=out_size, width_size=nn_width, depth=nn_depth, activation=Activation.RELU, key=subkey)
 
     return mlp(len(TRANSPORT_COEFFICIENT_NAMES[transport_model]), key_transport), mlp(n_source_outputs, key_sources), mlp(2, key_edge)
+
+
+def torax_networks_parameter_count(n_inputs: int, transport_model: str, n_source_outputs: int, nn_width: int, nn_depth: int) -> int:
+    """Count the parameters of the three networks make_torax_networks builds"""
+    n_transport_outputs = len(TRANSPORT_COEFFICIENT_NAMES[transport_model])
+    parameter_count = 0
+    for out_size in (n_transport_outputs, n_source_outputs, 2):
+        parameter_count += mlp_parameter_count(n_inputs, out_size, nn_width, nn_depth)
+    return parameter_count
 
 
 def make_step_fn_and_grid(

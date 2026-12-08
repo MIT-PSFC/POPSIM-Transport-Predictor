@@ -26,7 +26,8 @@ COMPONENT_CLASSES = (OhmicPower, RadiatedPower)
 
 MODEL_CLASS_BY_TYPE: dict[str, type[PowerBalance]] = classes_by_model_type(MODEL_CLASSES)
 MODEL_TYPES = tuple(MODEL_CLASS_BY_TYPE)
-COMPONENT_MODEL_TYPES = tuple(classes_by_model_type(COMPONENT_CLASSES))
+COMPONENT_CLASS_BY_TYPE = classes_by_model_type(COMPONENT_CLASSES)
+COMPONENT_MODEL_TYPES = tuple(COMPONENT_CLASS_BY_TYPE)
 MODEL_TYPES_WITH_SUBMODULES = model_types_with(MODEL_CLASSES, "TAKES_SUBMODULES")
 # Model types the multiobjective case axis applies to
 MULTIOBJECTIVE_MODEL_TYPES = model_types_with(MODEL_CLASSES, "MULTIOBJECTIVE_SIGNALS")

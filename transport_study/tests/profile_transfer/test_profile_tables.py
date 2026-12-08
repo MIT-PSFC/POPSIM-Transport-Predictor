@@ -23,7 +23,7 @@ FIXED_CASE_FIELDS = {
     "geometry_builder": "circular",
     "num_target_shots": 0,
     "target_shot_order": "ascending",
-    "model_size": "sweep",
+    "model_size": "default",
 }
 MODEL_TYPES = ["sciml-shape-pca", "dd-mlp"]
 SHOTS = [101, 102, 103]
@@ -88,7 +88,7 @@ def test_write_comparison_tables(tmp_path):
 
     # The two cases differ only along model_type, so exactly that axis gets a table
     table_path = (
-        tmp_path / "tables" / "model_type" / "td_cmod.norm_physics.da_none.freeze_True.geom_circular.targ_0.order_ascending.size_sweep.md"
+        tmp_path / "tables" / "model_type" / "td_cmod.norm_physics.da_none.freeze_True.geom_circular.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     for model_type in MODEL_TYPES:

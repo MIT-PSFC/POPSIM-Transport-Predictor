@@ -50,6 +50,11 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
         return {"prng_seed": NN_INIT_DEFAULTS["prng_seed"]}
 
     @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        """No parameter: every network of the model is a submodule restored from its case"""
+        return 0
+
+    @classmethod
     def init(
         cls,
         model_type: str,

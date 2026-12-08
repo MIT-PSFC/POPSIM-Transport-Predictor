@@ -30,6 +30,8 @@ def study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
             data_normalization_methods=("physics",),
             domain_adaptation_methods=("none", "addition"),
             num_target_shots_options=(0, 1),
+            # The mlp sweep varies its width and depth alone, so only a study that sweeps the size copies a model init entry
+            sweep_model_size=True,
         )
     )
     base_dataloader_config = study.base_dataloader_config

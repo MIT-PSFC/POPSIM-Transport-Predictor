@@ -108,7 +108,7 @@ def test_model_size_case_name_shared_sweep_and_prereq_sizes(loaded_config):
     """
     case = _case(freeze_submodules=False, domain_adaptation="transfer", num_target_shots=3, model_size="max")
     assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_coral.size_max.targ_3.da_transfer"
-    plain_case = case.replace(model_size="sweep")
+    plain_case = case.replace(model_size="default")
     assert case.get_hyperparam_prereq() == plain_case.get_hyperparam_prereq()
     submodule_prereqs = [prereq for prereq in case.prereqs if prereq.model_type in ("p_oh", "p_rad")]
     assert [str(prereq) for prereq in submodule_prereqs] == [
@@ -119,6 +119,6 @@ def test_model_size_case_name_shared_sweep_and_prereq_sizes(loaded_config):
 
 
 def test_scalinglaw_sizes_through_its_submodules(loaded_config):
-    # The scaling law's own coefficients are not a swept net, its p_oh / p_rad nets are
+    # The scaling law sizes no network, its p_oh and p_rad submodules do
     case = _case(model_type="sciml-taue-scalinglaw", freeze_submodules=False, model_size="half")
     assert [prereq.model_size for prereq in case.prereqs if prereq.model_type in ("p_oh", "p_rad")] == ["half", "half"]

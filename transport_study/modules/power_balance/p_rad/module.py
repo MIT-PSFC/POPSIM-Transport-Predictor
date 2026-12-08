@@ -6,7 +6,10 @@ import jax
 import jax.numpy as jnp
 from popsim.module_base import TimeIndepModule
 
-from transport_study.modules.model_types import DeclaresModelTypes
+from transport_study.modules.model_types import (
+    DeclaresModelTypes,
+    mlp_parameter_count,
+)
 from transport_study.modules.normalization import N_FEATURES, InputNormalizer
 from transport_study.modules.power_balance.scalar_power import leaky_softplus
 
@@ -26,6 +29,7 @@ class RadiatedPower(TimeIndepModule, DeclaresModelTypes):
     # A prereq component of the SciML tau_E models, no study compares it as a model
     PARADIGM: ClassVar[str | None] = None
     MODEL_TYPES: ClassVar[dict[str, str]] = {"p_rad": "P_rad component"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
 
     nn: eqx.Module
     normalizer: InputNormalizer
@@ -57,6 +61,10 @@ class RadiatedPower(TimeIndepModule, DeclaresModelTypes):
         )
 
         return output
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        return mlp_parameter_count(N_FEATURES, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
     def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer) -> "RadiatedPower":

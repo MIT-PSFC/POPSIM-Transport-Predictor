@@ -10,7 +10,11 @@ from popsim import discrete_no_save_field
 from popsim.ml.dataloading import HISTORY_VALID_VAR
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.config import N_RHO_POINTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    linear_parameter_count,
+)
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.reservoir_weights import (
@@ -72,6 +76,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
     """
 
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-reservoir": "Data-driven reservoir"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"reservoir_size": 1}
     # The reservoir is warmed on the measured profiles and the measured inputs of the steps before each sample
     HISTORY_VARS: ClassVar[tuple[str, ...]] = MEASURED_HISTORY_VARS
     TRAINED_FIELDS: ClassVar[tuple[str, ...]] = ("readout",)
@@ -126,6 +131,12 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
             "input_scaling": 0.5,  # Scale of the random input weights and bias
             "memory_time_ms": 25.0,  # Upper bound of the time over which the linear reservoir forgets a state by 1 / e [ms]
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        """Count the parameters of the linear readout, the only trained part"""
+        num_outputs = 2 * N_RHO_POINTS + 2
+        return linear_parameter_count(model_init_config["reservoir_size"], num_outputs)
 
     @classmethod
     def init(

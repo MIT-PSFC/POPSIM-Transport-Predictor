@@ -79,6 +79,14 @@ PROFILE_INPUT_VARS = list(NN_INPUT_SOURCE_VARS)
 # and 65536 for dd-mlp and sciml-shape-*.
 PROFILE_BATCH_SIZE = 1024
 
+# Independent samples of the most data a profile case trains on, one per confinement time (see study.TARGET_VALUES_PER_PARAMETER).
+# Nearly every confinement time holds a fitted profile, so each independent sample is one snapshot of the two profiles
+PROFILE_INDEPENDENT_SAMPLES = 102_887
+# A snapshot carries about 5 values per profile: the fits are smooth, 3 to 6 shapes and a scale reproduce one
+PROFILE_TARGET_VALUES_PER_SAMPLE = 10
+# Independent target values the model sizes are set from (study.model_size_updates), shared with the profile pseudo-type of the transport study
+PROFILE_TARGET_VALUES = PROFILE_TARGET_VALUES_PER_SAMPLE * PROFILE_INDEPENDENT_SAMPLES
+
 # What collect_results reads of a result file
 PROFILE_SUMMARY_RESULT_VARS = [
     "error_abs_shot",
@@ -158,7 +166,13 @@ def profile_train_spec(
         model_init_config["freeze_shapes"] = freeze_shapes
     if model_class.BUILDS_GEOMETRY:
         model_init_config["geometry_builder"] = geometry_builder
-    return ModelTrainSpec(train_run_builder=PROFILE_PREDICTOR_TRB, dataloader_config=dataloader_config, model_init_config=model_init_config)
+    return ModelTrainSpec(
+        train_run_builder=PROFILE_PREDICTOR_TRB,
+        dataloader_config=dataloader_config,
+        model_init_config=model_init_config,
+        model_class=model_class,
+        target_value_count=PROFILE_TARGET_VALUES,
+    )
 
 
 class ProfileStudy(Study):

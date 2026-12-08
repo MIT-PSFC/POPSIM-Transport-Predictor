@@ -7,6 +7,8 @@ from jaxtyping import ArrayLike
 from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 
+from transport_study.config import N_RHO_POINTS
+from transport_study.modules.model_types import mlp_parameter_count
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
@@ -20,8 +22,14 @@ from transport_study.modules.profile_predictor.module import (
 class ProfilePredictorMLP(ProfilePredictor):
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-mlp": "Data-driven MLP"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
 
     nn: RtdMLP
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        num_outputs = 2 * N_RHO_POINTS + 2
+        return mlp_parameter_count(N_NN_INPUTS, num_outputs, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
     def init(

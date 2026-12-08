@@ -12,9 +12,13 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike, PRNGKeyArray
 from popsim.ml.dataloading import HISTORY_VAR_SUFFIX
 
+from transport_study.modules.model_types import mlp_parameter_count
+
 # The AttentionBlock fields holding its LayerNorms.
 # Their gains and biases train but take no weight decay, a pull toward zero would shrink every normalized token
 LAYER_NORM_FIELDS = ("norm_attention", "norm_feedforward")
+# Every swept num_heads divides a d_model on this multiple, so a model size sets d_model before the sweep picks the heads
+D_MODEL_MULTIPLE = 4
 
 
 def history_buffer_len(history_len: int, history_stride: int) -> int:
@@ -72,7 +76,18 @@ class AttentionBlock(eqx.Module):
     norm_feedforward: eqx.nn.LayerNorm
     feedforward: eqx.nn.MLP
 
+    @staticmethod
+    def parameter_count(d_model: int) -> int:
+        """Count the parameters of a block of width d_model: two LayerNorms, four attention projections without bias, and the feed-forward"""
+        layer_norms = 2 * 2 * d_model
+        attention = 4 * d_model**2
+        feedforward = mlp_parameter_count(d_model, d_model, 2 * d_model, depth=1)
+        return layer_norms + attention + feedforward
+
     def __init__(self, d_model: int, num_heads: int, key: PRNGKeyArray):
+        if d_model % num_heads != 0:
+            # The attention would project onto num_heads x (d_model // num_heads) dimensions, fewer than d_model
+            raise ValueError(f"d_model {d_model} is not a multiple of num_heads {num_heads}")
         key_attention, key_feedforward = jax.random.split(key)
         self.norm_attention = eqx.nn.LayerNorm(d_model)
         self.attention = eqx.nn.MultiheadAttention(num_heads=num_heads, query_size=d_model, key=key_attention)

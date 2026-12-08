@@ -9,13 +9,18 @@ from popsim import discrete_no_save_field
 from popsim.ml.dataloading import HISTORY_VALID_VAR, HISTORY_VAR_SUFFIX
 
 from transport_study.modules.attention_block import (
+    D_MODEL_MULTIPLE,
     AttentionBlock,
     history_buffer_len,
     input_history_rows,
     last_history_rows,
     shifted_buffer,
 )
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    linear_parameter_count,
+    mlp_parameter_count,
+)
 from transport_study.modules.normalization import (
     N_FEATURES,
     NORM_INPUT_VARS,
@@ -65,6 +70,9 @@ class PowerBalanceTransformer(PowerBalance):
 
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1, "d_model": D_MODEL_MULTIPLE}
+    # The two power outputs of a multiobjective case are outside the sized count
+    SIZING_CASE_AXES: ClassVar[dict] = {"multiobjective": False}
     TAKES_ENERGY_INPUT: ClassVar[bool] = True
     # The measured powers the two extra head outputs of a multiobjective case predict
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("power_ohm_MW", "power_radiated_MW")
@@ -143,6 +151,17 @@ class PowerBalanceTransformer(PowerBalance):
             "history_stride": 1,  # Steps between two tokens
             **NN_INIT_DEFAULTS,
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        d_model = model_init_config["d_model"]
+        feature_embed = linear_parameter_count(N_FEATURES, d_model)
+        wtot_embed = linear_parameter_count(1, d_model)
+        pos_embed = model_init_config["history_len"] * d_model
+        block = AttentionBlock.parameter_count(d_model)
+        num_outputs = 3 if model_init_config["multiobjective"] else 1
+        head = mlp_parameter_count(d_model, num_outputs, model_init_config["nn_width"], model_init_config["nn_depth"])
+        return feature_embed + wtot_embed + pos_embed + block + head
 
     @classmethod
     def init(

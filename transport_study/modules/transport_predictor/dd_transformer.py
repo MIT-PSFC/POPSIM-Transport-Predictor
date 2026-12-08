@@ -7,12 +7,18 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
 from popsim import discrete_no_save_field
 
+from transport_study.config import N_RHO_POINTS
 from transport_study.modules.attention_block import (
+    D_MODEL_MULTIPLE,
     AttentionBlock,
     history_buffer_len,
     shifted_buffer,
 )
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    linear_parameter_count,
+    mlp_parameter_count,
+)
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import TAU_REF_S
@@ -68,6 +74,9 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
     """
 
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1, "d_model": D_MODEL_MULTIPLE}
+    # The stored energy and ohmic power outputs of a multiobjective case are outside the sized count
+    SIZING_CASE_AXES: ClassVar[dict] = {"multiobjective": False}
     # The stored energy and the ohmic power the two extra head outputs of a multiobjective case predict
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW")
     # The buffers start as the measured profiles and the measured inputs of the steps before each sample
@@ -149,6 +158,18 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
             "history_stride": 1,  # Steps between two tokens
             **NN_INIT_DEFAULTS,
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        d_model = model_init_config["d_model"]
+        num_profile_values = 2 * N_RHO_POINTS + 2
+        feature_embed = linear_parameter_count(N_TRANSPORT_NN_INPUTS, d_model)
+        profile_embed = linear_parameter_count(num_profile_values, d_model)
+        pos_embed = model_init_config["history_len"] * d_model
+        block = AttentionBlock.parameter_count(d_model)
+        num_outputs = num_profile_values + (2 if model_init_config["multiobjective"] else 0)
+        head = mlp_parameter_count(d_model, num_outputs, model_init_config["nn_width"], model_init_config["nn_depth"])
+        return feature_embed + profile_embed + pos_embed + block + head
 
     @classmethod
     def init(

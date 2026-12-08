@@ -11,6 +11,7 @@ and every bounded transport coefficient must reach the runtime params.
 import copy
 import dataclasses
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -30,7 +31,9 @@ from transport_study.modules.torax_common import (
     build_miller_geometry_jax,
     current_formula_psi,
     make_step_fn_and_grid,
+    make_torax_networks,
     sample_runtime_params_provider,
+    torax_networks_parameter_count,
     transport_provider_mapping,
     validate_transport_model_name,
 )
@@ -523,3 +526,12 @@ def test_miller_geometry_reaches_solver_without_circular_q_correction():
     assert float(state.geometry.q_correction_factor) == 1.0
     assert np.all(np.isfinite(state.core_profiles.kinetic.T_e.value))
     assert np.all(np.isfinite(state.core_profiles.poloidal_flux.q_face))
+
+
+@pytest.mark.parametrize("transport_model", sorted(TRANSPORT_COEFFICIENT_NAMES))
+def test_torax_network_count_equals_built_networks(transport_model):
+    n_inputs, n_source_outputs, nn_width, nn_depth = 10, 6, 5, 3
+    networks = make_torax_networks(n_inputs, transport_model, n_source_outputs, nn_width, nn_depth, jax.random.PRNGKey(0))
+    network_arrays = eqx.filter(networks, eqx.is_inexact_array)
+    built_parameter_count = sum(leaf.size for leaf in jax.tree.leaves(network_arrays))
+    assert torax_networks_parameter_count(n_inputs, transport_model, n_source_outputs, nn_width, nn_depth) == built_parameter_count

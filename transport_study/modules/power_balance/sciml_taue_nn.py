@@ -5,6 +5,7 @@ import jax
 from jaxtyping import Array, ArrayLike
 from popsim.math_utils import identity_clamp
 
+from transport_study.modules.model_types import mlp_parameter_count
 from transport_study.modules.normalization import N_FEATURES, InputNormalizer
 from transport_study.modules.power_balance.module import (
     BOUND_CLAMP_WIDTH_FRAC,
@@ -48,11 +49,17 @@ class TaueNN(eqx.Module):
 
 class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-nn": "SciML tau_E NN"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
 
     taue_predictor: TaueNN
     p_oh_predictor: OhmicPower
     p_rad_predictor: RadiatedPower | None
     normalizer: InputNormalizer
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        """Count the parameters of the tau_e network"""
+        return mlp_parameter_count(N_FEATURES, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
     def init(

@@ -16,6 +16,7 @@ from transport_study.config import CaseAxis, config
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import INPUT_NORMALIZATIONS, NORM_INPUT_VARS
 from transport_study.modules.power_balance.models import (
+    COMPONENT_CLASS_BY_TYPE,
     COMPONENT_MODEL_TYPES,
     MODEL_CLASS_BY_TYPE,
     MODEL_TYPES,
@@ -86,6 +87,17 @@ POWER_BALANCE_BATCH_SIZE = 512
 # and a CPU epoch took 24 s at 4096, nearly flat to 16384
 SCALAR_SUBMODULE_BATCH_SIZE = 2048
 
+# Independent samples of the most data a power balance case trains on, one per confinement time (see study.TARGET_VALUES_PER_PARAMETER)
+POWER_BALANCE_INDEPENDENT_SAMPLES = 106_524
+# A sample carries the stored energy, the ohmic power, and the radiated power
+POWER_BALANCE_TARGET_VALUES_PER_SAMPLE = 3
+# Independent target values the model sizes are set from (study.model_size_updates),
+# shared with the power balance pseudo-types of the transport study.
+# They size a whole model: a model type without submodules takes all of them,
+# each p_oh or p_rad submodule a quarter, and the network of a model that holds submodules what they leave
+POWER_BALANCE_TARGET_VALUES = POWER_BALANCE_TARGET_VALUES_PER_SAMPLE * POWER_BALANCE_INDEPENDENT_SAMPLES
+SCALAR_SUBMODULE_TARGET_VALUES = POWER_BALANCE_TARGET_VALUES // 4
+
 POWER_BALANCE_TRB = "transport_study.modules.power_balance.trb.PowerBalanceTRB"
 
 # Fallback loss hyperparameters of every power balance case run without a tuned config,
@@ -130,6 +142,8 @@ def scalar_submodule_train_spec(
             "data_normalization": data_normalization,
             "domain_adaptation": domain_adaptation,
         },
+        model_class=COMPONENT_CLASS_BY_TYPE[submodule_type],
+        target_value_count=SCALAR_SUBMODULE_TARGET_VALUES,
     )
 
 
@@ -179,10 +193,15 @@ def power_balance_train_spec(
         model_init_config |= {"freeze_submodules": freeze_submodules, "submodules": submodule_configs}
     if model_class.MULTIOBJECTIVE_SIGNALS:
         model_init_config["multiobjective"] = multiobjective
+    # The submodules of a model are sized in their cases, and its network on the target values they leave:
+    # half with p_oh and p_rad, three quarters with p_oh alone
+    submodule_count = 0 if submodule_configs is None else len(submodule_configs)
     return ModelTrainSpec(
         train_run_builder=POWER_BALANCE_TRB,
         dataloader_config={**dataloader_config, **dataloader_config_base},
         model_init_config=model_init_config,
+        model_class=model_class,
+        target_value_count=POWER_BALANCE_TARGET_VALUES - submodule_count * SCALAR_SUBMODULE_TARGET_VALUES,
     )
 
 

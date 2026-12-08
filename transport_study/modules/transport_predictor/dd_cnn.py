@@ -7,7 +7,12 @@ import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
 from popsim import discrete_no_save_field
 
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.config import N_RHO_POINTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    linear_parameter_count,
+    mlp_parameter_count,
+)
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.transport_predictor.module import (
@@ -61,6 +66,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
     """
 
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-cnn": "Data-driven CNN"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1, "bottleneck_size": 1, "conv_channels": 1}
     TRAINED_FIELDS: ClassVar[tuple[str, ...]] = ("conv_blocks", "bottleneck", "head")
 
     conv_blocks: tuple[eqx.nn.Conv1d, ...]
@@ -111,6 +117,26 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
             "bottleneck_size": 16,  # Width of the linear layer that reads the encoded profiles
             **NN_INIT_DEFAULTS,
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        conv_channels = model_init_config["conv_channels"]
+        bottleneck_size = model_init_config["bottleneck_size"]
+        conv_blocks = 0
+        in_channels = 2
+        for channel_multiple in CONV_CHANNEL_MULTIPLES:
+            out_channels = channel_multiple * conv_channels
+            conv_blocks += (in_channels * CONV_KERNEL_SIZE + 1) * out_channels
+            in_channels = out_channels
+        encoded_size = _encoded_profile_size(N_RHO_POINTS, conv_channels)
+        bottleneck = linear_parameter_count(encoded_size, bottleneck_size)
+        head = mlp_parameter_count(
+            bottleneck_size + N_TRANSPORT_NN_INPUTS + 2,
+            2 * N_RHO_POINTS + 2,
+            model_init_config["nn_width"],
+            model_init_config["nn_depth"],
+        )
+        return conv_blocks + bottleneck + head
 
     @classmethod
     def init(

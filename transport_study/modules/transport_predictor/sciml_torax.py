@@ -31,6 +31,7 @@ from transport_study.modules.torax_common import (
     make_torax_networks,
     sample_runtime_params_provider,
     shared_provider_mapping,
+    torax_networks_parameter_count,
 )
 from transport_study.modules.transport_predictor.module import (
     N_TRANSPORT_NN_INPUTS,
@@ -102,6 +103,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
 
     PARADIGM: ClassVar[str] = "sciml"
     MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # TORAX transport model of each model type
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     STEPPER_TYPE: ClassVar[StepperType] = StepperType.DISCRETE
@@ -150,6 +152,16 @@ class TransportPredictorSciMLTorax(TransportPredictor):
             # One TORAX solver step per dataset timestep
             "sim_dt": UNIFORM_TIMEBASE_DT,
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        return torax_networks_parameter_count(
+            N_TRANSPORT_NN_INPUTS,
+            cls.TRANSPORT_MODELS[model_type],
+            len(SOURCE_SHAPE_COEFFICIENT_NAMES),
+            model_init_config["nn_width"],
+            model_init_config["nn_depth"],
+        )
 
     @classmethod
     def init(

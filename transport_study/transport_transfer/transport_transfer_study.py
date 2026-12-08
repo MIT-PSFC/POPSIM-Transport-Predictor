@@ -44,6 +44,7 @@ from transport_study.orchestration.target_shots import BASE_TARGET_SHOT_ORDER
 from transport_study.power_balance_transfer.power_balance_study import (
     POWER_BALANCE_BATCH_SIZE,
     POWER_BALANCE_LOSS_DEFAULTS,
+    POWER_BALANCE_TARGET_VALUES_PER_SAMPLE,
     SCALAR_SUBMODULE_SETTINGS,
     PowerBalanceStudy,
     power_balance_train_spec,
@@ -51,6 +52,7 @@ from transport_study.power_balance_transfer.power_balance_study import (
 )
 from transport_study.profile_transfer.profile_study import (
     PROFILE_BATCH_SIZE,
+    PROFILE_TARGET_VALUES_PER_SAMPLE,
     ProfileStudy,
     profile_train_spec,
 )
@@ -72,6 +74,14 @@ TRANSPORT_TARGET_VARS = [*PROFILE_TARGET_VARS, "fresh_profile", "fresh_equilibri
 # The measured powers every top-level case loads (the stored energy is a state var of every case),
 # so the training segments are the same whatever a case anchors (a NaN in any loaded variable drops a segment)
 MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
+
+# Independent samples of the most data a transport case trains on, one per confinement time (see study.TARGET_VALUES_PER_PARAMETER)
+TRANSPORT_INDEPENDENT_SAMPLES = 105_144
+# Independent target values the sizes of the top-level model types are set from (study.model_size_updates):
+# a sample carries the two profiles of the profile study and the stored energy and powers of the power balance study.
+# The power_balance, p_oh, p_rad, and profile pseudo-types keep the counts of their studies,
+# so the prereqs of sciml-taue-shape together hold about as many parameters as a top-level model type
+TRANSPORT_TARGET_VALUES = (PROFILE_TARGET_VALUES_PER_SAMPLE + POWER_BALANCE_TARGET_VALUES_PER_SAMPLE) * TRANSPORT_INDEPENDENT_SAMPLES
 
 # Segment batch of the top-level cases, 22 batches per epoch on the hyperparam case.
 # No transport model's critical batch size was measured,
@@ -427,6 +437,8 @@ class TransportStudy(Study):
             train_run_builder=TRANSPORT_TRB,
             dataloader_config={**dataloader_config, **dataloader_config_base},
             model_init_config=model_init_config,
+            model_class=model_class,
+            target_value_count=TRANSPORT_TARGET_VALUES,
         )
 
     ############

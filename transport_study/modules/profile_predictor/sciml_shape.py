@@ -14,7 +14,11 @@ from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 
 from transport_study import RADIAL_DIM
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.config import N_RHO_POINTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    mlp_parameter_count,
+)
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
     Inputs,
@@ -192,6 +196,9 @@ def pca_initial_guess(n_shapes: int, te_data: xr.DataArray, ne_data: xr.DataArra
 class ProfilePredictorSciMLShape(ProfilePredictor):
     PARADIGM: ClassVar[str] = "sciml"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-shape-pca": "SciML shape (PCA)", "sciml-shape-kmeans": "SciML shape (k-means)"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # The shape points a case may train are outside the sized count
+    SIZING_CASE_AXES: ClassVar[dict] = {"freeze_shapes": True}
     HAS_SHAPES: ClassVar[bool] = True
     # How the network outputs combine the shapes of each model type, which also names the fit of its shape basis
     SHAPE_TYPES: ClassVar[dict[str, ShapeType]] = {
@@ -214,6 +221,17 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
             "ne_shape_var": "n_e_shape",
             "n_shapes": 3,
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        """Count the parameters of the network, and the points of the shapes in a case that trains them"""
+        n_shapes = model_init_config["n_shapes"]
+        num_outputs = 2 * n_shapes + 2
+        network = mlp_parameter_count(
+            model_init_config["in_size"], num_outputs, model_init_config["nn_width"], model_init_config["nn_depth"]
+        )
+        shape_points = 0 if model_init_config["freeze_shapes"] else 2 * n_shapes * N_RHO_POINTS
+        return network + shape_points
 
     @classmethod
     def init(

@@ -62,8 +62,8 @@ def test_weighted_case_name(loaded_config):
 
 def test_model_size_case_name(loaded_config):
     # The base size leaves no token, every other size follows the geom_ token
-    case = _case(domain_adaptation="weighted", num_target_shots=3, model_size="min")
-    assert str(case) == "case.sciml-shape-pca.td_cmod-low1.norm_physics.freeze_True.geom_circular.size_min.targ_3.da_weighted"
+    case = _case(domain_adaptation="weighted", num_target_shots=3, model_size="smallest")
+    assert str(case) == "case.sciml-shape-pca.td_cmod-low1.norm_physics.freeze_True.geom_circular.size_smallest.targ_3.da_weighted"
 
 
 def test_target_shot_order_case_name(loaded_config):

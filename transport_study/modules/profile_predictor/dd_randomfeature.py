@@ -8,7 +8,11 @@ from jaxtyping import Array, ArrayLike
 from popsim.ml import DataLoader
 from popsim.ml.rtd_mlp import Activation, RtdMLP
 
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.config import N_RHO_POINTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    linear_parameter_count,
+)
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
@@ -46,6 +50,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
 
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-randomfeature": "Data-driven random features"}
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"reservoir_size": 1}
 
     nn: RtdMLP  # Trainable linear readout
     w_in: Array  # Fixed random input weights (reservoir_size, 10)
@@ -64,6 +69,12 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
             "leak_rate": 1.0,  # Leaky integration rate of the state update
             "n_steps": 20,  # Reservoir iterations before readout
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        """Count the parameters of the linear readout, the only trained part"""
+        num_outputs = 2 * N_RHO_POINTS + 2
+        return linear_parameter_count(model_init_config["reservoir_size"], num_outputs)
 
     @classmethod
     def init(

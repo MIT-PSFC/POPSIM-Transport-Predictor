@@ -24,4 +24,5 @@ def _write_with_prereqs(study: Study, case: Study.Case) -> None:
     for prereq in case.prereqs or []:
         if prereq.is_hyperparam_case():
             _write_with_prereqs(study, prereq)
-    study.write_tuned_config(case, study.make_train_config(case))
+    case_train_config = study.make_train_config(case)
+    study.write_tuned_config(case, case_train_config)

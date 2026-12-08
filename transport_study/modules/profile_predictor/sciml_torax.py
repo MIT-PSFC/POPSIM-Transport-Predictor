@@ -43,6 +43,7 @@ from transport_study.modules.torax_common import (
     make_torax_networks,
     sample_runtime_params_provider,
     shared_provider_mapping,
+    torax_networks_parameter_count,
 )
 
 # Coefficients predicted by the sources network, in the order of the network outputs
@@ -60,6 +61,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
 
     PARADIGM: ClassVar[str] = "sciml"
     MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
+    WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # TORAX transport model of each model type
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     BUILDS_GEOMETRY: ClassVar[bool] = True
@@ -93,6 +95,16 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
             "delta_exponent": torax_defaults["delta_exponent"],
             "n_solver_steps": torax_defaults["n_solver_steps"],
         }
+
+    @classmethod
+    def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        return torax_networks_parameter_count(
+            N_NN_INPUTS,
+            cls.TRANSPORT_MODELS[model_type],
+            len(SOURCE_COEFFICIENT_NAMES),
+            model_init_config["nn_width"],
+            model_init_config["nn_depth"],
+        )
 
     @classmethod
     def init(

@@ -132,22 +132,24 @@ MULTIOBJECTIVE_COLORS = {False: "#c0c0c0", True: "#c77dff"}
 MULTIOBJECTIVE_LABELS = {False: "Single objective", True: "Multiobjective"}
 DEDICATED_P_RAD_COLORS = {True: "#0095ff", False: "#ff8c1a"}
 DEDICATED_P_RAD_LABELS = {True: "Dedicated P_rad", False: "P_rad in tau_E"}
-# The model_size axis: the tuned architecture against the ends of its sweep grid and its halved width
+# The model_size axis in order of size: the smaller sizes on a blue to green ramp, the default gray, the larger ones warm
 MODEL_SIZE_COLORS = {
-    "sweep": "#c0c0c0",
-    "min": "#0095ff",
-    "eighth": "#c77dff",
-    "quarter": "#8ac926",
-    "half": "#2ec4b6",
-    "max": "#ff8c1a",
+    "smallest": "#3a66e0",
+    "eighth": "#52b0ff",
+    "quarter": "#30d2ac",
+    "half": "#d4f7b4",
+    "default": "#8f8f8f",
+    "double": "#ffc21a",
+    "max": "#ff5a1f",
 }
 MODEL_SIZE_LABELS = {
-    "sweep": "Tuned size",
-    "min": "Sweep minimum",
-    "eighth": "Eighth width",
-    "quarter": "Quarter width",
-    "half": "Half width",
-    "max": "Sweep maximum",
+    "smallest": "Smallest architecture",
+    "eighth": "1/8 of default parameters",
+    "quarter": "1/4 of default parameters",
+    "half": "1/2 of default parameters",
+    "default": "Default size",
+    "double": "2x default parameters",
+    "max": "5x default parameters",
 }
 
 # Columns of the stage-resolved grids (collected_metrics.nc, see orchestration.case_metrics)
