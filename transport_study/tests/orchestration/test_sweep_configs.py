@@ -25,13 +25,14 @@ from transport_study.modules.power_balance.models import (
 from transport_study.modules.profile_predictor.models import (
     MODEL_CLASS_BY_TYPE as PROFILE_CLASS_BY_TYPE,
 )
-from transport_study.modules.profile_predictor.module import N_NN_INPUTS
 from transport_study.modules.transport_predictor.models import (
     MODEL_CLASS_BY_TYPE as TRANSPORT_CLASS_BY_TYPE,
 )
 from transport_study.modules.trb_utils import HISTORY_LENGTH, OPTIMIZER_CONFIG_KEYS
+from transport_study.orchestration.study import TARGET_VALUES_PER_PARAMETER
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.profile_transfer.profile_study import ProfileStudy
+from transport_study.tests.orchestration.model_train_specs import MODEL_TRAIN_SPECS
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
 STUDIES = (ProfileStudy, PowerBalanceStudy, TransportStudy)
@@ -50,15 +51,15 @@ SWEEPABLE_OPTIMIZER_KEYS = {*OPTIMIZER_CONFIG_KEYS, "transition_frac"} - {"warmu
 
 SWEEP_CONFIG_PATHS = [(study, path) for study in STUDIES for path in sorted(Path(study.SWEEP_CONFIG_DIR).glob("*.yaml"))]
 
-# Class of every model type with a sweep yaml, and the trainable parameters every architecture of its sweep stays within:
-# two decades of size, up to 4 times the default parameter budget of the family (2 times for the p_oh and p_rad components)
+# Class of every model type with a sweep yaml
 MODEL_CLASSES_BY_STUDY = {
     PowerBalanceStudy: {**POWER_BALANCE_CLASS_BY_TYPE, **COMPONENT_CLASS_BY_TYPE},
     ProfileStudy: PROFILE_CLASS_BY_TYPE,
     TransportStudy: TRANSPORT_CLASS_BY_TYPE,
 }
-PARAMETER_COUNT_BOUNDS = {PowerBalanceStudy: (125, 20_000), ProfileStudy: (1_000, 200_000), TransportStudy: (1_000, 200_000)}
-COMPONENT_PARAMETER_COUNT_BOUNDS = (125, 10_000)
+# Trainable parameters every architecture of a sweep stays within, as multiples of the default parameter budget of its model type
+GRID_BUDGET_MULTIPLE_MIN = 1 / 40
+GRID_BUDGET_MULTIPLE_MAX = 4
 
 
 def load_study_config(study, **overrides):
@@ -192,25 +193,34 @@ def test_size_hyperparameters_swept_only_when_study_sweeps_model_size(study, swe
 
 @pytest.mark.parametrize(("study", "path"), SWEEP_CONFIG_PATHS, ids=[f"{s.STUDY_TYPE}-{p.stem}" for s, p in SWEEP_CONFIG_PATHS])
 def test_every_swept_architecture_within_parameter_bounds(study, path):
-    """Every combination of the model init grids of a sweep trains a parameter count inside the bounds of its family"""
+    """Every combination of the model init grids of a sweep trains between a fortieth of and 4 times the default budget of its model type"""
     model_type = path.stem
     model_class = MODEL_CLASSES_BY_STUDY[study][model_type]
     cfg = load_dict(str(path))
     model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
     grids = {name: parameter["values"] for name, parameter in model_init_parameters.items() if "values" in parameter}
+    widths_without_grid = set(model_class.WIDTH_HYPERPARAMETERS) - set(grids)
+    assert not widths_without_grid, f"{path.name}: no grid for the widths {widths_without_grid} of {model_class.__name__}"
     if not set(grids) & set(SIZE_HYPERPARAMETERS):
-        assert not model_class.WIDTH_HYPERPARAMETERS, f"{path.name}: the sweep varies no width of {model_class.__name__}"
         return
-    class_defaults = model_class.model_init_defaults(model_type) if model_type not in COMPONENT_CLASS_BY_TYPE else {}
     # The case axes that add trainable parameters at their largest: the power heads and the trained shapes
     largest_case_axes = {"multiobjective": True, "freeze_shapes": False}
-    count_lower, count_upper = COMPONENT_PARAMETER_COUNT_BOUNDS if model_type in COMPONENT_CLASS_BY_TYPE else PARAMETER_COUNT_BOUNDS[study]
+    spec = MODEL_TRAIN_SPECS[f"{study.STUDY_TYPE}-{model_type}"]
+    default_parameter_count = spec.target_value_count / TARGET_VALUES_PER_PARAMETER
+    count_lower = GRID_BUDGET_MULTIPLE_MIN * default_parameter_count
+    count_upper = GRID_BUDGET_MULTIPLE_MAX * default_parameter_count
+    plain_case_counts = []
     for grid_values in itertools.product(*grids.values()):
         swept_entries = dict(zip(grids, grid_values, strict=True))
-        model_init_largest = {"in_size": N_NN_INPUTS, **class_defaults, **largest_case_axes, **swept_entries}
+        model_init_largest = {**spec.model_init_config, **largest_case_axes, **swept_entries}
         model_init_smallest = {**model_init_largest, **model_class.SIZING_CASE_AXES}
-        assert model_class.trainable_parameter_count(model_type, model_init_smallest) >= count_lower, swept_entries
-        assert model_class.trainable_parameter_count(model_type, model_init_largest) <= count_upper, swept_entries
+        count_smallest = model_class.trainable_parameter_count(model_type, model_init_smallest)
+        count_largest = model_class.trainable_parameter_count(model_type, model_init_largest)
+        assert count_smallest >= count_lower, swept_entries
+        assert count_largest <= count_upper, swept_entries
+        plain_case_counts.append(count_smallest)
+    # The grids bracket the default budget, so a study that sweeps the size can tune to either side of it
+    assert min(plain_case_counts) < default_parameter_count < max(plain_case_counts)
 
 
 def test_swept_transformer_widths_divisible_by_every_swept_head_count():

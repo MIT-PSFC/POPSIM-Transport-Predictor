@@ -88,7 +88,7 @@ TRANSPORT_TARGET_VALUES = (PROFILE_TARGET_VALUES_PER_SAMPLE + POWER_BALANCE_TARG
 # 1024 sits below the gradient noise scale of the power balance dd-transformer, 2,017 / 4,121 plain / Adam at its best epoch.
 # The epoch times and the largest batches here were measured on 100-step windows at stride 50.
 # On an A100-80GB, sciml-torax-gyrobohm takes 268 s and sciml-torax-qlknn 347 s per epoch at 1024, against 155 and 221 s at 2048.
-# For reference, the largest batches at the sweep maxima in the 90 percent XLA pool of slurm_utils.GPU_JOB_ENV:
+# For reference, the largest batches at about 195,000 parameters in the 90 percent XLA pool of slurm_utils.GPU_JOB_ENV, a larger model is unmeasured:
 # dd-transformer 2048 (72 GB, 3072 runs out of memory), sciml-torax-gyrobohm 10240 (73.6 GB),
 # sciml-torax-qlknn 8192 (66.2 GB), sciml-taue-shape 32768 (43.6 GB), dd-reservoir and dd-cnn unmeasured.
 TRANSPORT_BATCH_SIZE = 1024

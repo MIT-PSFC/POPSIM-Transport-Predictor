@@ -9,8 +9,13 @@ early_terminate:
 parameters:
   model_init_config:
     parameters:
+      # Not swept by wandb: widths fitted to the parameter budget of the model size (study.model_size_updates).
+      # wandb varies these grids only in a study with sweep_model_size.
+      # The smallest model size takes the minimum of each
       reservoir_size:
-        values: [16, 32, 64, 128, 256, 512, 1024, 1920]
+        values: [12, 25, 52, 107, 222, 459, 952, 1974]
+
+      # Swept by wandb
       spectral_radius:
         distribution: uniform
         min: 0.5
@@ -26,6 +31,7 @@ parameters:
       n_steps:
         values: [5, 10, 20, 40]
   optimizer_config:
+    # Swept by wandb, but for decay_rate, which holds one value
     parameters:
       # Two decades up to 1e-1, the first apsdpp power balance launch tuned lr0 into the top third of [1e-5, 1e-2]
       lr0:
@@ -65,6 +71,7 @@ parameters:
       decay_rate:
         value: 0.1
   loss_config:
+    # Swept by wandb
     parameters:
       # Deltas act on chi, the residual in GP-fit error bars (trb_utils.huber_profile_loss).
       # Safe to sweep, the sweep metric val/loss.mean is the delta-free

@@ -271,15 +271,17 @@ def model_size_updates(
 ) -> dict:
     """Model init entries of a model size, for the model type model_init_config names
 
-    A budget size aims at PARAMETER_COUNT_MULTIPLES x default_parameter_count parameters:
-    it takes the widths whose trainable parameter count comes closest to that (sized_width_updates),
-    the widths of model_init_config scaled together, at its depth and its other entries.
+    The default size is fitted to default_parameter_count at the depth and the other entries of model_init_config (sized_width_updates):
+    its widths are scaled together to the last step of the trainable parameter count at or below default_parameter_count,
+    then the widths on the smallest multiple of the class are scaled up alone to the step closest to it.
+    Every other budget size is that default architecture at one scale,
+    the step of its count closest to PARAMETER_COUNT_MULTIPLES x default_parameter_count.
     So a smaller budget size has no wider layer than a larger one, and it trains fewer parameters:
     a size whose widths equal those of the next larger size raises, as when the widths of model_init_config are too small to scale down.
     smallest takes the smallest value of each grid in size_grids, the depth included.
     A model type whose class declares no width (it builds no network from its config) overrides nothing in a budget size.
 
-    default_parameter_count: trainable parameters of the default size
+    default_parameter_count: trainable parameters the default size aims at
     size_grids: values of each size hyperparameter in the sweep yaml of the model type
     """
     if model_size == SMALLEST_MODEL_SIZE:
@@ -287,17 +289,25 @@ def model_size_updates(
     if model_size not in PARAMETER_COUNT_MULTIPLES:
         raise ValueError(f"Unknown model size {model_size!r}, must be one of {MODEL_SIZES}")
     model_type = model_init_config["model_type"]
+    default_widths = sized_width_updates(model_class, model_type, model_init_config, default_parameter_count, fit_finest_widths=True)
+    default_size_config = {**model_init_config, **default_widths}
+
+    def _budget_size_widths(budget_size: str) -> dict[str, int]:
+        if budget_size == BASE_MODEL_SIZE:
+            return default_widths
+        parameter_count_target = PARAMETER_COUNT_MULTIPLES[budget_size] * default_parameter_count
+        return sized_width_updates(model_class, model_type, default_size_config, parameter_count_target, fit_finest_widths=False)
+
+    size_widths = _budget_size_widths(model_size)
     parameter_count_multiple = PARAMETER_COUNT_MULTIPLES[model_size]
-    size_widths = sized_width_updates(model_class, model_type, model_init_config, parameter_count_multiple * default_parameter_count)
     larger_sizes = [size for size, multiple in PARAMETER_COUNT_MULTIPLES.items() if multiple > parameter_count_multiple]
     if size_widths and larger_sizes:
         next_larger_size = min(larger_sizes, key=PARAMETER_COUNT_MULTIPLES.__getitem__)
-        next_larger_target = PARAMETER_COUNT_MULTIPLES[next_larger_size] * default_parameter_count
-        next_larger_widths = sized_width_updates(model_class, model_type, model_init_config, next_larger_target)
+        next_larger_widths = _budget_size_widths(next_larger_size)
         if size_widths == next_larger_widths:
             raise ValueError(
                 f"The model sizes '{model_size}' and '{next_larger_size}' of {model_type} are one architecture, {size_widths}: "
-                f"the widths of {model_init_config} cannot be scaled down to {parameter_count_multiple} x {default_parameter_count:.0f} parameters"
+                f"the widths of {default_size_config} cannot be scaled down to {parameter_count_multiple} x {default_parameter_count:.0f} parameters"
             )
     return size_widths
 
@@ -1410,7 +1420,7 @@ class Study:
         and every size is taken on the base model init config of the spec,
         so a model type trains one architecture per size whatever its sweep tuned, the sweep trials of its hyperparam case included.
         With it the default size is the tuned architecture, and every other budget size scales the tuned widths at the tuned depth
-        toward its multiple of the tuned parameter count, as close as the multiples of the widths allow.
+        toward its multiple of the tuned parameter count, as close as one scale for every width allows.
         """
         model_class = spec.model_class
         if config.sweep_model_size:

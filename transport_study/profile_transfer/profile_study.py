@@ -73,7 +73,7 @@ PROFILE_INPUT_VARS = list(NN_INPUT_SOURCE_VARS)
 # Gradient noise scale at the best-validation epoch, plain / Adam: dd-mlp 1,235 / 1,577, dd-randomfeature 3,064 / 2,195,
 # sciml-shape-kmeans 5,974 / 6,935, sciml-shape-pca 6,380 / 8,374. The TORAX models were not measured.
 # 1024 gives 194 batches per epoch on the hyperparam case.
-# For reference, the largest batches on an A100-80GB at the sweep maxima:
+# For reference, the largest batches on an A100-80GB at about 195,000 parameters, a larger model is unmeasured:
 # sciml-torax-qlknn 81920 (68.5 GB), every other model 262144, the largest tried.
 # The time per sample stops falling near 8192 for sciml-torax-qlknn, 16384 for sciml-torax-gyrobohm,
 # and 65536 for dd-mlp and sciml-shape-*.

@@ -6,69 +6,26 @@ import pytest
 from popsim.ml import TrainConfig
 
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
-from transport_study.modules.power_balance.models import (
-    COMPONENT_CLASS_BY_TYPE,
-    COMPONENT_MODEL_TYPES,
-    MODEL_CLASS_BY_TYPE,
-)
-from transport_study.modules.power_balance.models import (
-    MODEL_TYPES as POWER_BALANCE_MODEL_TYPES,
-)
-from transport_study.modules.profile_predictor.models import (
-    MODEL_TYPES as PROFILE_MODEL_TYPES,
-)
-from transport_study.modules.transport_predictor.models import (
-    MODEL_CLASS_BY_TYPE as TRANSPORT_CLASS_BY_TYPE,
-)
+from transport_study.modules.power_balance.models import COMPONENT_CLASS_BY_TYPE
 from transport_study.modules.trb_utils import submodule_config_dict
 from transport_study.orchestration.study import (
     PARAMETER_COUNT_MULTIPLES,
     TARGET_VALUES_PER_PARAMETER,
-    ModelTrainSpec,
     model_size_updates,
 )
 from transport_study.power_balance_transfer.power_balance_study import (
     POWER_BALANCE_TARGET_VALUES,
     SCALAR_SUBMODULE_TARGET_VALUES,
     PowerBalanceStudy,
-    power_balance_train_spec,
-    scalar_submodule_train_spec,
 )
-from transport_study.profile_transfer.profile_study import profile_train_spec
+from transport_study.tests.orchestration.model_train_specs import MODEL_TRAIN_SPECS
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
-from transport_study.transport_transfer.transport_transfer_study import (
-    TRANSPORT_TARGET_VALUES,
-)
 
-# The default size of every model type trains within this fraction of its parameter budget, as do the sizes the wiring tests build.
-# The widest miss is the power balance transformer, whose count rises by a fifth from one d_model step to the next
-BUDGET_TOLERANCE = 0.1
+# The default size of every model type trains within this fraction of its parameter budget, as do the sizes the wiring tests build
+BUDGET_TOLERANCE = 0.05
 
 # The synthetic shots are shorter than the training segments of the study
 SHORT_LOADERS = {"segment_length_train": 20, "segment_overlap_train": 10}
-
-
-def _model_train_specs() -> dict[str, ModelTrainSpec]:
-    """Spec of every model type of the three studies, each at the plain value of every case axis"""
-    specs = {}
-    for model_type in POWER_BALANCE_MODEL_TYPES:
-        # The count of a model with submodules reads which submodules it holds, never their configs
-        submodule_configs = (
-            dict.fromkeys(("p_oh_predictor", "p_rad_predictor")) if MODEL_CLASS_BY_TYPE[model_type].TAKES_SUBMODULES else None
-        )
-        specs[f"power_balance-{model_type}"] = power_balance_train_spec(model_type, {}, "physics", None, False, False, submodule_configs)
-    for model_type in COMPONENT_MODEL_TYPES:
-        specs[f"power_balance-{model_type}"] = scalar_submodule_train_spec(model_type, {}, "physics", None)
-    for model_type in PROFILE_MODEL_TYPES:
-        specs[f"profile-{model_type}"] = profile_train_spec(model_type, {}, "physics", None, False, "circular")
-    for model_type, model_class in TRANSPORT_CLASS_BY_TYPE.items():
-        # The transport study builds its specs on a study instance, a class reads only these entries to count its parameters
-        model_init_config = {"model_type": model_type, **model_class.model_init_defaults(model_type), "multiobjective": False}
-        specs[f"transport-{model_type}"] = ModelTrainSpec("", {}, model_init_config, model_class, TRANSPORT_TARGET_VALUES)
-    return specs
-
-
-MODEL_TRAIN_SPECS = _model_train_specs()
 
 
 SIZED_SPEC_NAMES = [spec_name for spec_name, spec in MODEL_TRAIN_SPECS.items() if spec.model_class.WIDTH_HYPERPARAMETERS]
@@ -97,8 +54,8 @@ def test_default_size_near_budget_and_smaller_size_has_fewer_parameters_and_no_w
 
 
 def test_size_too_small_to_differ_from_next_larger_size_raises():
-    """Widths at the bottom of a sweep grid scale down to one architecture from half on, which would train twice under two case names"""
-    spec = MODEL_TRAIN_SPECS["power_balance-dd-transformer"]
+    """Widths of one d_model step scale down to one architecture from half on, which would train twice under two case names"""
+    spec = MODEL_TRAIN_SPECS["power_balance_transfer-dd-transformer"]
     model_init_config = {**spec.model_init_config, "nn_width": 4, "d_model": 4, "history_len": 5}
     sizing_config = {**model_init_config, **spec.model_class.SIZING_CASE_AXES}
     tuned_parameter_count = spec.model_class.trainable_parameter_count("dd-transformer", sizing_config)
@@ -133,7 +90,9 @@ def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, **confi
 
 def _parameter_count(model_init_config: dict) -> int:
     model_type = model_init_config["model_type"]
-    model_class = {**COMPONENT_CLASS_BY_TYPE, "sciml-taue-nn": MODEL_TRAIN_SPECS["power_balance-sciml-taue-nn"].model_class}[model_type]
+    model_class = {**COMPONENT_CLASS_BY_TYPE, "sciml-taue-nn": MODEL_TRAIN_SPECS["power_balance_transfer-sciml-taue-nn"].model_class}[
+        model_type
+    ]
     return model_class.trainable_parameter_count(model_type, model_init_config)
 
 

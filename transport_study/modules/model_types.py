@@ -103,57 +103,89 @@ WIDTH_SCALE_BISECTIONS = 50
 
 
 def sized_width_updates(
-    model_class: type[DeclaresModelTypes], model_type: str, model_init_config: dict, parameter_count_target: float
+    model_class: type[DeclaresModelTypes],
+    model_type: str,
+    model_init_config: dict,
+    parameter_count_target: float,
+    fit_finest_widths: bool,
 ) -> dict[str, int]:
-    """Width entries of model_init_config scaled together so the trainable parameter count comes closest to the target
+    """Width entries of model_init_config scaled so the trainable parameter count comes closest to the target
 
     Every width hyperparameter of the class is multiplied by one scale and rounded down onto its multiple, at least one multiple.
     The count rises in steps with the scale, and the widths are those of the step closest to the target.
     So a larger target never gives a smaller value of any width.
+    A step of a width on a large multiple is coarse (a d_model step of a small transformer moves the count by a fifth).
+    With fit_finest_widths the coarser widths take the last such step at or below the target instead,
+    and the widths on the smallest multiple of the class are scaled up alone to the step closest to the target.
+    The count is then closer, no width is below its share of the coarser ones,
+    and a larger target may give a smaller value of a width on the smallest multiple.
     Every other entry keeps its value, and the count is taken at the SIZING_CASE_AXES of the class.
     A class without a width hyperparameter returns an empty dict.
-    A count below the target that does not grow with the widths raises, as that of an MLP without a hidden layer.
+    A count below the target that does not grow with the scaled widths raises, as that of an MLP without a hidden layer.
     """
     width_multiples = model_class.WIDTH_HYPERPARAMETERS
     if not width_multiples:
         return {}
     sizing_config = {**model_init_config, **model_class.SIZING_CASE_AXES}
+    finest_multiple = min(width_multiples.values())
+    finest_width_names = [name for name, multiple in width_multiples.items() if multiple == finest_multiple]
 
-    def _widths_at_scale(width_scale: float) -> dict[str, int]:
+    def _widths_at_scale(width_scale: float, scale_coarse_held: float | None) -> dict[str, int]:
+        """Widths at width_scale, those off the smallest multiple at scale_coarse_held where one is given"""
         widths_scaled = {}
         for name, multiple in width_multiples.items():
-            width_scaled = width_scale * model_init_config[name]
+            scale_of_width = width_scale if scale_coarse_held is None or name in finest_width_names else scale_coarse_held
+            width_scaled = scale_of_width * model_init_config[name]
             width_rounded = int(width_scaled // multiple) * multiple
             widths_scaled[name] = max(width_rounded, multiple)
         return widths_scaled
 
-    def _count_at_scale(width_scale: float) -> int:
-        widths_at_scale = _widths_at_scale(width_scale)
+    def _count_at_scale(width_scale: float, scale_coarse_held: float | None) -> int:
+        widths_at_scale = _widths_at_scale(width_scale, scale_coarse_held)
         return model_class.trainable_parameter_count(model_type, {**sizing_config, **widths_at_scale})
 
-    scale_below = 0.0
-    scale_above = 1.0
-    count_above = _count_at_scale(scale_above)
-    while count_above < parameter_count_target:
-        count_doubled = _count_at_scale(2.0 * scale_above)
-        if count_doubled <= count_above:
-            raise ValueError(
-                f"The parameter count of {model_class.__name__} does not grow with its widths {list(width_multiples)}: {model_init_config}"
-            )
-        scale_below = scale_above
-        scale_above = 2.0 * scale_above
-        count_above = count_doubled
-    # The two scales close in on the step of the count that crosses the target
-    for _ in range(WIDTH_SCALE_BISECTIONS):
-        scale_middle = 0.5 * (scale_below + scale_above)
-        count_middle = _count_at_scale(scale_middle)
-        if count_middle < parameter_count_target:
-            scale_below = scale_middle
-        else:
-            scale_above = scale_middle
-    count_below = _count_at_scale(scale_below)
-    count_above = _count_at_scale(scale_above)
-    miss_below = abs(parameter_count_target - count_below)
-    miss_above = abs(count_above - parameter_count_target)
-    scale_closest = scale_below if miss_below <= miss_above else scale_above
-    return _widths_at_scale(scale_closest)
+    def _step_scales_around_target(
+        scale_coarse_held: float | None, scale_start_below: float, scale_start_above: float
+    ) -> tuple[float, float]:
+        """Scales of the last step of the count below the target and of its first step at or above the target
+
+        The search starts between the two start scales, and the count at scale_start_below is taken to be at or below the target.
+        """
+        scale_below = scale_start_below
+        scale_above = scale_start_above
+        count_above = _count_at_scale(scale_above, scale_coarse_held)
+        while count_above < parameter_count_target:
+            count_doubled = _count_at_scale(2.0 * scale_above, scale_coarse_held)
+            if count_doubled <= count_above:
+                scaled_width_names = list(width_multiples) if scale_coarse_held is None else finest_width_names
+                raise ValueError(
+                    f"The parameter count of {model_class.__name__} does not grow with its widths {scaled_width_names}: {model_init_config}"
+                )
+            scale_below = scale_above
+            scale_above = 2.0 * scale_above
+            count_above = count_doubled
+        # The two scales close in on the step of the count that crosses the target
+        for _ in range(WIDTH_SCALE_BISECTIONS):
+            scale_middle = 0.5 * (scale_below + scale_above)
+            count_middle = _count_at_scale(scale_middle, scale_coarse_held)
+            if count_middle < parameter_count_target:
+                scale_below = scale_middle
+            else:
+                scale_above = scale_middle
+        return scale_below, scale_above
+
+    def _closest_step_widths(scale_below: float, scale_above: float, scale_coarse_held: float | None) -> dict[str, int]:
+        count_below = _count_at_scale(scale_below, scale_coarse_held)
+        count_above = _count_at_scale(scale_above, scale_coarse_held)
+        miss_below = abs(parameter_count_target - count_below)
+        miss_above = abs(count_above - parameter_count_target)
+        scale_closest = scale_below if miss_below <= miss_above else scale_above
+        return _widths_at_scale(scale_closest, scale_coarse_held)
+
+    scale_common_below, scale_common_above = _step_scales_around_target(None, 0.0, 1.0)
+    if not fit_finest_widths:
+        return _closest_step_widths(scale_common_below, scale_common_above, None)
+    count_common_above = _count_at_scale(scale_common_above, None)
+    scale_coarse_held = scale_common_above if count_common_above <= parameter_count_target else scale_common_below
+    scale_finest_below, scale_finest_above = _step_scales_around_target(scale_coarse_held, scale_coarse_held, scale_coarse_held)
+    return _closest_step_widths(scale_finest_below, scale_finest_above, scale_coarse_held)

@@ -9,11 +9,18 @@ early_terminate:
 parameters:
   model_init_config:
     parameters:
+      # Not swept by wandb: widths fitted to the parameter budget of the model size (study.model_size_updates).
+      # wandb varies these grids only in a study with sweep_model_size.
+      # The smallest model size takes the minimum of each
       nn_width:
-        values: [8, 12, 20, 32, 52, 78]
+        values: [10, 16, 25, 40, 64, 101]
+
+      # Not swept by wandb: the depth, which no budget size changes.
+      # The grid has the same two uses as the grids of the widths
       nn_depth:
         values: [2, 3, 4]
   optimizer_config:
+    # Swept by wandb, but for decay_rate, which holds one value
     parameters:
       # Two decades up to 1e-1, the first apsdpp power balance launch tuned lr0 into the top third of [1e-5, 1e-2]
       lr0:
@@ -53,6 +60,7 @@ parameters:
       decay_rate:
         value: 0.1
   loss_config:
+    # Swept by wandb
     parameters:
       # Sweeping the delta is safe for models whose sweep metric val/loss.mean
       # is the delta-free validation loss (PowerBalanceTRB.get_val_loss_fn)
