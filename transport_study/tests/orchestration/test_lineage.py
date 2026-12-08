@@ -7,6 +7,7 @@ Each test builds the studies in order, as separate runs would, resetting the one
 
 import pytest
 import xarray as xr
+from loguru import logger
 
 from transport_study.config import reset_config
 from transport_study.orchestration import study as study_module
@@ -139,6 +140,35 @@ def test_locked_field_mismatch_with_parent_is_refused(tmp_path):
     build(make_config(tmp_path, "primary", max_epochs=500, finetune_max_epochs=500))
     with pytest.raises(RuntimeError, match="max_epochs"):
         build(make_config(tmp_path, "secondary", parent_study="primary", max_epochs=400, finetune_max_epochs=500))
+
+
+def test_study_locked_on_other_code_warned(tmp_path, monkeypatch):
+    """Each lock keeps the commits it was created on, and a run on other code names every study of the chain that differs"""
+    commits_first = {"transport_study": "commit_first", "popsim": "commit_popsim"}
+    commits_later = {"transport_study": "commit_later", "popsim": "commit_popsim"}
+    monkeypatch.setattr(study_module, "code_commits", lambda: commits_first)
+    build(make_config(tmp_path, "primary"))
+    monkeypatch.setattr(study_module, "code_commits", lambda: commits_later)
+    child_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer"))
+    child = build(child_cfg)
+    assert [study.code_commits for study in child.archive.chain()] == [commits_later, commits_first]
+
+    warnings = []
+    sink_id = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
+    try:
+        child.warn_changed_code()
+        assert len(warnings) == 1
+        assert "Study primary was created on the code" in warnings[0]
+
+        # A later run of the child on other code than its lock was created on warns for the child too
+        monkeypatch.setattr(study_module, "code_commits", lambda: commits_first)
+        child_rerun = build(child_cfg)
+        warnings.clear()
+        child_rerun.warn_changed_code()
+        assert len(warnings) == 1
+        assert "Study secondary was created on the code" in warnings[0]
+    finally:
+        logger.remove(sink_id)
 
 
 def test_ancestor_grid_growing_over_a_trained_case_is_a_conflict(tmp_path):

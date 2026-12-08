@@ -64,6 +64,7 @@ from transport_study.modules.trb_utils import (
 from transport_study.orchestration.config_lock import (
     CONFIG_LOCK_FILENAME,
     ConfigLock,
+    code_commits,
     new_stamp,
     read_config_lock,
     write_config_lock,
@@ -135,9 +136,9 @@ DOMAIN_ADAPTATION_METHODS = (None, "weighted", "addition", "transfer")
 MODEL_SIZES = ("sweep", "min", "max", "half", "quarter", "eighth")
 BASE_MODEL_SIZE = "sweep"
 # The hyperparameters min / max move to the ends of their sweep grids
-SIZE_HYPERPARAMETERS = ("nn_width", "nn_depth", "d_model", "reservoir_size")
+SIZE_HYPERPARAMETERS = ("nn_width", "nn_depth", "d_model", "reservoir_size", "bottleneck_size")
 # The ones the width sizes divide, depth stays tuned
-WIDTH_HYPERPARAMETERS = ("nn_width", "d_model", "reservoir_size")
+WIDTH_HYPERPARAMETERS = ("nn_width", "d_model", "reservoir_size", "bottleneck_size")
 # What each width size divides the tuned widths by
 WIDTH_DIVISORS = {"half": 2, "quarter": 4, "eighth": 8}
 
@@ -2376,6 +2377,7 @@ class Study:
         )
         study = cls(config)
         study.record_case_grid()
+        study.warn_changed_code()
         study.setup_directories(
             enable_parallelism=bool(enable_parallelism),
             skip_tuning=bool(skip_tuning),
@@ -2511,6 +2513,7 @@ class Study:
             stamp=self.lock.stamp,
             parent=parent,
             case_names=frozenset(str(case) for case in self.cases),
+            code_commits=self.lock.code_commits,
         )
         # str(case) -> the study it lives in, cleared whenever the ancestor chain is reloaded
         self._case_homes: dict[str, StudyArchive] = {}
@@ -2549,6 +2552,7 @@ class Study:
                 study_type=self.STUDY_TYPE,
                 stamp=new_stamp(),
                 parent_stamp=parent.stamp if parent is not None else None,
+                code_commits=code_commits(),
             )
             write_config_lock(lock_path, lock)
             # Batch counts recorded under an earlier setup or dataset do not carry over to a fresh lock
@@ -2576,8 +2580,24 @@ class Study:
         current = config.get_instance()
         if not current.differing_fields(self.lock.config, FieldRole.CASE_AXIS):
             return
-        self.lock = ConfigLock(config=current, study_type=self.lock.study_type, stamp=self.lock.stamp, parent_stamp=self.lock.parent_stamp)
+        self.lock = replace(self.lock, config=current)
         write_config_lock(self.working_dir / CONFIG_LOCK_FILENAME, self.lock)
+
+    def warn_changed_code(self) -> None:
+        """Warn for every study of the lineage whose config lock was created on other code than the running one
+
+        A lock records the code its study was created on, not the code that trained each case,
+        so the warning says only that the code changed since then.
+        Nothing is refused: a fix that does not change what a case produces is no reason to retrain.
+        Only run_study calls this, a job of the study never warns.
+        """
+        running_commits = code_commits()
+        for study in self.archive.chain():
+            if study.code_commits != running_commits:
+                logger.warning(
+                    f"Study {study.name} was created on the code {study.code_commits}, the running code is {running_commits}.\n"
+                    "The cases it trained before the code changed are the work of other code than this run."
+                )
 
     ###########
     # LINEAGE #
@@ -2634,7 +2654,12 @@ class Study:
         if grid_key not in self._ancestor_case_names:
             self._ancestor_case_names[grid_key] = frozenset(str(case) for case in self.make_cases(lock.config))
         return StudyArchive(
-            name=name, working_dir=working_dir, stamp=lock.stamp, parent=parent, case_names=self._ancestor_case_names[grid_key]
+            name=name,
+            working_dir=working_dir,
+            stamp=lock.stamp,
+            parent=parent,
+            case_names=self._ancestor_case_names[grid_key],
+            code_commits=lock.code_commits,
         )
 
     def refresh_lineage(self) -> None:

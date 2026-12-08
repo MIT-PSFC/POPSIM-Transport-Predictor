@@ -26,15 +26,15 @@ from transport_study.modules.power_balance.module import (
 )
 from transport_study.modules.torax_common import TAU_REF_S
 from transport_study.modules.transport_predictor.dd_transformer import (
-    NE_HISTORY_VAR,
-    TE_HISTORY_VAR,
     TransportPredictorTransformer,
 )
 from transport_study.modules.transport_predictor.module import (
     MIN_PROFILE,
     MIN_W_MJ,
     N_TRANSPORT_NN_INPUTS,
+    NE_HISTORY_VAR,
     PROFILE_LEAK_SLOPE,
+    TE_HISTORY_VAR,
     TRANSPORT_NN_INPUT_NAMES,
     Inputs,
     TransportPredictor,

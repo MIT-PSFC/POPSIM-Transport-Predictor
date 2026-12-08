@@ -1,4 +1,4 @@
-"""Helpers of the tests that compare the history buffer of a transformer with the measured past of each training segment"""
+"""Helpers of the tests that compare the seeded state of a history model with the measured past of each training segment"""
 
 from pathlib import Path
 

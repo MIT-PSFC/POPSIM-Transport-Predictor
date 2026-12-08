@@ -12,12 +12,16 @@ from popsim.ml.dataloading import (
 
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
+from transport_study.modules.transport_predictor.dd_cnn import TransportPredictorCNN
+from transport_study.modules.transport_predictor.dd_reservoir import (
+    TransportPredictorReservoir,
+)
 from transport_study.modules.transport_predictor.dd_transformer import (
-    NE_HISTORY_VAR,
-    TE_HISTORY_VAR,
     TransportPredictorTransformer,
 )
 from transport_study.modules.transport_predictor.module import (
+    NE_HISTORY_VAR,
+    TE_HISTORY_VAR,
     TRANSPORT_INPUT_VARS,
     Inputs,
     make_transport_nn_input_normalizer,
@@ -126,11 +130,41 @@ def small_torax(
     return TransportPredictorSciMLTorax.init(model_types_by_transport_model[transport_model], model_init_config, RHO, normalizer, None)
 
 
-def with_random_head(module: TransportPredictorTransformer, seed: int = 0) -> TransportPredictorTransformer:
-    """The transformer with a random last head layer in place of its zero init, so its next profile responds to its inputs and history."""
+def random_linear(linear: eqx.nn.Linear, seed: int = 0) -> eqx.nn.Linear:
+    """Return the layer with a small random weight and bias, as training leaves the zero last layer of a data-driven model"""
     key = jax.random.PRNGKey(seed)
     key_weight, key_bias = jax.random.split(key)
-    last_layer = module.head.layers[-1]
-    weight = 0.1 * jax.random.normal(key_weight, last_layer.weight.shape)
-    bias = 0.1 * jax.random.normal(key_bias, last_layer.bias.shape)
-    return eqx.tree_at(lambda m: (m.head.layers[-1].weight, m.head.layers[-1].bias), module, (weight, bias))
+    weight = 0.1 * jax.random.normal(key_weight, linear.weight.shape)
+    bias = 0.1 * jax.random.normal(key_bias, linear.bias.shape)
+    return eqx.tree_at(lambda layer: (layer.weight, layer.bias), linear, (weight, bias))
+
+
+def with_random_head(
+    module: TransportPredictorTransformer | TransportPredictorCNN, seed: int = 0
+) -> TransportPredictorTransformer | TransportPredictorCNN:
+    """Return the model with a random last head layer in place of its zero init, so its next profile responds to its inputs"""
+    last_layer_random = random_linear(module.head.layers[-1], seed)
+    return eqx.tree_at(lambda m: m.head.layers[-1], module, last_layer_random)
+
+
+def fresh_cnn() -> TransportPredictorCNN:
+    """Build a small CNN model as init does, the last layer of its head zero"""
+    model_init_config = {"bottleneck_size": 4, "nn_width": 8, "nn_depth": 2, "prng_seed": 0}
+    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    return TransportPredictorCNN.init("dd-cnn", model_init_config, RHO, normalizer, None)
+
+
+RESERVOIR_SIZE = 24
+
+
+def fresh_reservoir(memory_time_ms: float = 5.0) -> TransportPredictorReservoir:
+    """Build a small reservoir model as init does, its readout zero"""
+    model_init_config = {
+        "reservoir_size": RESERVOIR_SIZE,
+        "spectral_radius": 0.9,
+        "input_scaling": 0.5,
+        "memory_time_ms": memory_time_ms,
+        "prng_seed": 0,
+    }
+    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    return TransportPredictorReservoir.init("dd-reservoir", model_init_config, RHO, normalizer, None)

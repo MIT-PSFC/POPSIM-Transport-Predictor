@@ -80,7 +80,7 @@ MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
 # On an A100-80GB, sciml-torax-gyrobohm takes 268 s and sciml-torax-qlknn 347 s per epoch at 1024, against 155 and 221 s at 2048.
 # For reference, the largest batches at the sweep maxima in the 90 percent XLA pool of slurm_utils.GPU_JOB_ENV:
 # dd-transformer 2048 (72 GB, 3072 runs out of memory), sciml-torax-gyrobohm 10240 (73.6 GB),
-# sciml-torax-qlknn 8192 (66.2 GB), sciml-taue-shape 32768 (43.6 GB).
+# sciml-torax-qlknn 8192 (66.2 GB), sciml-taue-shape 32768 (43.6 GB), dd-reservoir and dd-cnn unmeasured.
 TRANSPORT_BATCH_SIZE = 1024
 
 # Everything the env may need to seed a state at the segment start: the
@@ -173,6 +173,8 @@ class TransportStudy(Study):
 
         model_type:
         - dd-transformer: one attention block over the profiles and input features of the recent steps
+        - dd-reservoir: a leaky echo state network carried along the rollout, with a trained linear readout
+        - dd-cnn: a memoryless convolutional step model over the current profiles
         - sciml-taue-shape: a time-dependent power balance evolves the stored energy,
           a time-independent profile predictor maps the state-implied beta_tor_norm to profiles
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call

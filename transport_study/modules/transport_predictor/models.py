@@ -6,6 +6,10 @@ Everything a study or the TrainRunBuilder asks about a model type is read from i
 
 from transport_study.modules.model_types import classes_by_model_type, model_types_with
 from transport_study.modules.power_balance.models import COMPONENT_MODEL_TYPES
+from transport_study.modules.transport_predictor.dd_cnn import TransportPredictorCNN
+from transport_study.modules.transport_predictor.dd_reservoir import (
+    TransportPredictorReservoir,
+)
 from transport_study.modules.transport_predictor.dd_transformer import (
     TransportPredictorTransformer,
 )
@@ -19,6 +23,8 @@ from transport_study.modules.transport_predictor.sciml_torax import (
 
 MODEL_CLASSES: tuple[type[TransportPredictor], ...] = (
     TransportPredictorTransformer,
+    TransportPredictorReservoir,
+    TransportPredictorCNN,
     TransportPredictorSciMLTaueShape,
     TransportPredictorSciMLTorax,
 )

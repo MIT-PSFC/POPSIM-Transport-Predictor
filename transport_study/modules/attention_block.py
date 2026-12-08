@@ -1,4 +1,7 @@
-"""Attention block and strided history buffer shared by the power balance and transport transformers"""
+"""Attention block and strided history buffer of the power balance and transport transformers
+
+The history row helpers also serve the warm-up of the transport reservoir.
+"""
 
 from collections.abc import Mapping
 from typing import Any
@@ -31,13 +34,13 @@ def last_history_rows(observations: Mapping[str, Any], history_var: str, num_row
     """Return the num_rows most recent rows of a history variable the dataloader attached to a sample, most recent last
 
     observations: the variables the env seeds a state from, each an xarray DataArray
-    Raises when the dataloader holds fewer rows than the buffer of the model takes.
+    Raises when the dataloader holds fewer rows than the model takes.
     """
     # asarray: eager callers hand numpy-backed data
     history = jnp.asarray(observations[history_var].data)
     num_rows_held = history.shape[0]
     if num_rows_held < num_rows:
-        raise ValueError(f"The dataloader holds {num_rows_held} steps of {history_var}, the transformer needs {num_rows}.")
+        raise ValueError(f"The dataloader holds {num_rows_held} steps of {history_var}, the model needs {num_rows}.")
     return history[num_rows_held - num_rows :]
 
 

@@ -111,6 +111,18 @@ def test_sciml_rejects_multiobjective(loaded_config):
         _case(multiobjective=True)
 
 
+@pytest.mark.parametrize("model_type", ["dd-reservoir", "dd-cnn"])
+def test_plain_data_driven_case_names_and_no_multiobjective(loaded_config, model_type):
+    """Name a reservoir or CNN case with no token of an axis it ignores, and refuse a multiobjective one"""
+    case = _case(model_type=model_type, freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3)
+    assert str(case) == f"case.{model_type}.td_cmod-low1.targ_3.da_weighted"
+    assert str(case.prereqs[0]) == f"case.{model_type}.td_cmod-low1"
+    exnihilo_case = _case(model_type=model_type, training_data="exnihilo", freeze_submodules=False, num_target_shots=5)
+    assert str(exnihilo_case) == f"case.{model_type}.td_exnihilo.targ_5"
+    with pytest.raises(ValueError, match=rf"{model_type} ignores .*multiobjective"):
+        _case(model_type=model_type, freeze_submodules=False, multiobjective=True)
+
+
 def test_model_size_case_name_and_sized_sciml_prereqs(loaded_config):
     case = _case(model_type="dd-transformer", freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3, model_size="half")
     assert str(case) == "case.dd-transformer.td_cmod-low1.size_half.targ_3.da_weighted"

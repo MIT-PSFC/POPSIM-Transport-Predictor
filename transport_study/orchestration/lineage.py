@@ -33,6 +33,7 @@ class StudyArchive:
     """One study's working dir as its descendants see it, plus the chain of studies above it.
 
     case_names is the study's current grid, as its config lock records it.
+    code_commits is the code its config lock was created on (config_lock.code_commits).
     """
 
     name: str
@@ -40,6 +41,7 @@ class StudyArchive:
     stamp: str
     parent: "StudyArchive | None"
     case_names: frozenset[str]
+    code_commits: dict[str, str]
 
     @property
     def model_dir(self) -> Path:

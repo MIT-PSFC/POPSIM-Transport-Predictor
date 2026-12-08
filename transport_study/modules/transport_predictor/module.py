@@ -3,17 +3,24 @@ from typing import ClassVar
 
 import chex
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, no_save_field
 from popsim.math_utils import safe_log
+from popsim.ml.dataloading import HISTORY_VALID_VAR, HISTORY_VAR_SUFFIX
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
 from scipy.constants import eV
+from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.modules import plasma_parameters
+from transport_study.modules.attention_block import (
+    input_history_rows,
+    last_history_rows,
+)
 from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
     FeatureNormalizer,
@@ -74,6 +81,12 @@ TRANSPORT_INPUT_VARS = (
 
 # Dataset variables transport_nn_inputs is derived from, the beta-derived slots from the stored energy
 TRANSPORT_NN_INPUT_SOURCE_VARS = (*TRANSPORT_INPUT_VARS, "energy_mhd_MJ")
+
+# Measured profiles of the steps before a sample, attached by the dataloader of a case whose class lists them in HISTORY_VARS
+NE_HISTORY_VAR = f"n_e_1e20{HISTORY_VAR_SUFFIX}"
+TE_HISTORY_VAR = f"t_e_keV{HISTORY_VAR_SUFFIX}"
+# The measured signals a data-driven model with a memory starts from: the profiles and the inputs of the steps before each sample
+MEASURED_HISTORY_VARS = ("n_e_1e20", "t_e_keV", *TRANSPORT_INPUT_VARS)
 
 
 @chex.dataclass
@@ -346,6 +359,120 @@ class TransportPredictor(TimeDepModule, DeclaresModelTypes):
             "te_orig": te,
         }
         return ne_pos, te_pos, debug_info
+
+
+def peak_normalized_rows(profiles: Array, n_rho: int) -> Array:
+    """(rows, 2 * n_rho + 2) network inputs [ne / ne_peak | te / te_peak | ne_peak, te_peak] of raw [ne | te] rows.
+
+    The profile part is in [0, 1] and the peaks carry the scale.
+    The MIN_PROFILE floor keeps a zero row from dividing by 0.
+    """
+    ne_rows = profiles[:, :n_rho]
+    te_rows = profiles[:, n_rho:]
+    ne_peaks = jnp.maximum(jnp.max(ne_rows, axis=1, keepdims=True), MIN_PROFILE)
+    te_peaks = jnp.maximum(jnp.max(te_rows, axis=1, keepdims=True), MIN_PROFILE)
+    return jnp.concatenate([ne_rows / ne_peaks, te_rows / te_peaks, ne_peaks, te_peaks], axis=1)
+
+
+def zeroed_linear(linear: eqx.nn.Linear) -> eqx.nn.Linear:
+    """Return the layer with a zero weight and a zero bias
+
+    As the last layer of a data-driven transport model it changes no profile point and gives both time scales TAU_REF_S,
+    so training starts from persistence.
+    """
+    zero_weight = jnp.zeros_like(linear.weight)
+    zero_bias = jnp.zeros_like(linear.bias)
+    return eqx.tree_at(lambda layer: (layer.weight, layer.bias), linear, (zero_weight, zero_bias))
+
+
+class TransportPredictorDataDriven(TransportPredictor):
+    """Base of the data-driven transport models, which carry the profiles as state and predict their change
+
+    Every model reads the normalized transport features of the step and the peak-normalized profiles with their two peaks,
+    no n_e_line_average or te_approx scale, and its last layer gives 2 n_rho + 2 change outputs (advanced_profiles).
+    The last layer starts at zero (zeroed_linear), so an untrained model holds the measured profile.
+    The profiles are DISCRETE state: the simple-Euler stepper integrates only continuous state
+    and takes a discrete field as the next state directly (see popsim.simulate._single_step),
+    so each call returns the profiles of the next step and the model MUST run under a SIMPLE_EULER stepper.
+    """
+
+    PARADIGM: ClassVar[str] = "dd"
+    # Fields of the class that hold its trained layers, every other float leaf stays frozen
+    TRAINED_FIELDS: ClassVar[tuple[str, ...]]
+
+    # Per-device stat stage (CORAL or z-score) over the 11 transport_nn_inputs
+    # Frozen like every normalizer, trainable_leaves never includes it
+    normalizer: FeatureNormalizer
+    rhogrid: tuple = eqx.field(static=True)
+
+    def step_features(self, ne: Array, te: Array, inputs: Inputs) -> tuple[Array, ArrayLike]:
+        """Normalized transport features of a step and the stored energy [MJ] its profiles imply, which drives every beta-derived feature"""
+        rho = jnp.array(self.rhogrid)
+        energy_mhd_MJ = energy_mhd_from_profiles(ne, te, rho, inputs.volume_approx)
+        transport_nn_inputs = inputs.transport_nn_inputs(energy_mhd_MJ)
+        features = self.normalizer(transport_nn_inputs, inputs.ds_source_idx)
+        return features, energy_mhd_MJ
+
+    def advanced_profiles(self, ne_now: Array, te_now: Array, change_outputs: Array) -> tuple[Array, Array, dict]:
+        """Profiles of the next step from the change outputs of the network, and a debug dict
+
+        change_outputs: the change of every ne point, of every te point,
+            then the log multipliers of TAU_REF_S into the time scales tau_ne and tau_te.
+        The next profile is the current one plus UNIFORM_TIMEBASE_DT / tau times its change, kept positive by the leaky floor.
+        The change is in profile units, not relative to the current profile, so a profile that got small can still grow back.
+        The time scales let the network learn a confinement-like time per channel.
+        """
+        n_rho = len(self.rhogrid)
+        ne_change = change_outputs[:n_rho]
+        te_change = change_outputs[n_rho : 2 * n_rho]
+        tau_ne_s = TAU_REF_S * jnp.exp(change_outputs[2 * n_rho])
+        tau_te_s = TAU_REF_S * jnp.exp(change_outputs[2 * n_rho + 1])
+        ne_next = ne_now + UNIFORM_TIMEBASE_DT / tau_ne_s * ne_change
+        te_next = te_now + UNIFORM_TIMEBASE_DT / tau_te_s * te_change
+        # Floored values are carried on so the state stays physical
+        ne_next, te_next, debug_info = self.positive_profiles(ne_next, te_next)
+        debug_info.update(tau_ne_s=tau_ne_s, tau_te_s=tau_te_s)
+        return ne_next, te_next, debug_info
+
+    def measured_history(self, observations: dict[str, ArrayLike], num_rows: int) -> tuple[Array, Array, Array]:
+        """Measured steps before a sample, most recent last, for a model whose HISTORY_VARS are MEASURED_HISTORY_VARS
+
+        Returns the (num_rows, 2 * n_rho) raw [ne | te] profiles,
+        the (num_rows, N_TRANSPORT_NN_INPUTS) normalized features of the same steps,
+        from their measured inputs and the stored energy their measured profiles imply,
+        and the (num_rows,) validity of each row (popsim HISTORY_VALID_VAR).
+        The dataloader repeats the first step of a shot where the shot has no earlier step, and marks those rows invalid.
+        """
+        ne_before = last_history_rows(observations, NE_HISTORY_VAR, num_rows)
+        te_before = last_history_rows(observations, TE_HISTORY_VAR, num_rows)
+        profiles_before = jnp.concatenate([ne_before, te_before], axis=-1)
+        valid_before = last_history_rows(observations, HISTORY_VALID_VAR, num_rows)
+        input_rows = input_history_rows(observations, TRANSPORT_INPUT_VARS, num_rows)
+        inputs_before = Inputs(**input_rows)
+        features_before, _ = jax.vmap(self.step_features)(ne_before, te_before, inputs_before)
+        return profiles_before, features_before, valid_before
+
+    @staticmethod
+    def measured_start_profiles(observations: dict[str, ArrayLike]) -> Array:
+        """(2 * n_rho,) measured raw [ne | te] profiles of the first step of a sample"""
+        # asarray: eager callers hand numpy-backed xr data
+        ne0 = jnp.asarray(observations["n_e_1e20"].data)
+        te0 = jnp.asarray(observations["t_e_keV"].data)
+        return jnp.concatenate([ne0, te0])
+
+    @abc.abstractmethod
+    def last_layer(self) -> eqx.nn.Linear:
+        """Layer that gives the change outputs, the only one a transfer finetune trains"""
+
+    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
+        if transfer:
+            last_layer = self.last_layer()
+            return [last_layer.weight, last_layer.bias]
+        trainable = {}
+        for name in self.TRAINED_FIELDS:
+            part = getattr(self, name)
+            trainable[name] = eqx.filter(part, eqx.is_inexact_array)
+        return trainable
 
 
 class TransportPredictorEnv(ModuleTrainingEnv):

@@ -56,6 +56,21 @@ def test_locked_field_change_is_refused(study, tmp_path):
         build_study(study, make_config(study, tmp_path, max_epochs=400, finetune_max_epochs=500))
 
 
+def test_locked_field_missing_from_lock_compared_at_default(study, tmp_path):
+    """A locked field the lock does not hold is read at its default, so only another value than the default is refused"""
+    cfg = make_config(study, tmp_path)
+    build_study(study, cfg)
+    lock_path = cfg.working_dir_base / cfg.study_name / CONFIG_LOCK_FILENAME
+    lock_lines = lock_path.read_text().splitlines(keepends=True)
+    lines_kept = [line for line in lock_lines if not line.startswith("ema_horizon_epochs")]
+    assert len(lines_kept) == len(lock_lines) - 1
+    lock_path.write_text("".join(lines_kept))
+
+    build_study(study, cfg)
+    with pytest.raises(RuntimeError, match="ema_horizon_epochs"):
+        build_study(study, make_config(study, tmp_path, ema_horizon_epochs=2.0))
+
+
 def test_case_axis_change_is_accepted_and_recorded(study, tmp_path):
     """Adding cases must not invalidate a study, and the orchestrator's lock rewrite records the new grid."""
     build_study(study, make_config(study, tmp_path))

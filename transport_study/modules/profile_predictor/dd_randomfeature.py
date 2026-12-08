@@ -3,7 +3,6 @@ from typing import ClassVar
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
 import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim.ml import DataLoader
@@ -18,6 +17,7 @@ from transport_study.modules.profile_predictor.module import (
     ProfilePredictor,
     static_rhogrid,
 )
+from transport_study.modules.reservoir_weights import scaled_to_spectral_radius
 
 # The per-sample reservoir states ProfilePredictorTRB.model_init caches on the training and validation loaders,
 # and the fingerprint of the frozen leaves that made them (ProfilePredictorRandomFeature.frozen_fingerprint)
@@ -77,12 +77,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
         key_in, key_res, key_bias, key_out = jax.random.split(prng_key, 4)
         w_in = input_scaling * jax.random.uniform(key_in, (reservoir_size, N_NN_INPUTS), minval=-1.0, maxval=1.0)
         w_res_unscaled = jax.random.normal(key_res, (reservoir_size, reservoir_size))
-        # Rescale the recurrent weights to the requested spectral radius (max |eigenvalue|).
-        # A radius below 1 is the standard echo state heuristic for fading memory of the initial state,
-        # though only a largest singular value below 1 guarantees a contracting update.
-        # numpy at init time, general eigvals is host-side anyway.
-        eig_max = float(np.max(np.abs(np.linalg.eigvals(np.asarray(w_res_unscaled)))))
-        w_res = w_res_unscaled * (model_init_config["spectral_radius"] / eig_max)
+        w_res = scaled_to_spectral_radius(w_res_unscaled, model_init_config["spectral_radius"])
         res_bias = input_scaling * jax.random.uniform(key_bias, (reservoir_size,), minval=-1.0, maxval=1.0)
 
         # depth=0 makes RtdMLP a single Linear layer

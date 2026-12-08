@@ -5,26 +5,39 @@ The identity and locked fields (see transport_study/config.py) must match on eve
 The case-grid axes are kept current by the orchestrator as the record of the study's grid.
 Orchestration fields are left out, they never change what a case produces.
 
-The [lock] table, written last, holds the study type, a stamp and the parent's stamp.
+The [lock] table, written last, holds the study type, a stamp, the parent's stamp,
+and the code the lock was created on (code_commits).
 The lock is deleted whenever models or results are cleaned and written fresh with a new stamp,
 so a stamp identifies one consistent set of results.
 A child study records its parent's stamp when its own lock is created (see lineage.py),
 so a reset parent is caught by every descendant.
 """
 
+import functools
+import hashlib
+import os
+import subprocess
 import tomllib
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import popsim
 import toml
+import transport_validation_datasets
 from loguru import logger
 
+import transport_study
 from transport_study.config import ROLE_TABLES, FieldRole, StudyConfig
 
 CONFIG_LOCK_FILENAME = "config_lock.toml"
 LOCK_TABLE = "lock"
 LOCK_ROLES = (FieldRole.IDENTITY, FieldRole.LOCKED, FieldRole.CASE_AXIS)
+# The packages whose code a config lock records
+CODE_PACKAGES = {"transport_study": transport_study, "popsim": popsim, "transport_validation_datasets": transport_validation_datasets}
+# A git call answers in well under a second, the timeout only keeps a hung filesystem from stalling a study
+GIT_TIMEOUT_S = 60
+DIRTY_DIGEST_LENGTH = 12
 
 
 @dataclass(frozen=True)
@@ -34,10 +47,72 @@ class ConfigLock:
     stamp: str
     # The parent study's stamp when this lock was created, None without a parent
     parent_stamp: str | None
+    # code_commits() when this lock was created
+    code_commits: dict[str, str]
 
 
 def new_stamp() -> str:
     return uuid.uuid4().hex
+
+
+def _git_output(directory: Path, *args: str) -> str | None:
+    """Output of a git command run in directory, None when git refuses it (no checkout there, or a path it does not track)
+
+    A git that cannot run, or that does not answer within GIT_TIMEOUT_S, is logged and gives None too.
+    """
+    # No optional lock: no call writes the index of a checkout that jobs are reading
+    git_env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    command = ["git", "-C", str(directory), *args]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=GIT_TIMEOUT_S, env=git_env, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        logger.warning(f"{' '.join(command)} did not run: {error!r}")
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def _uncommitted_digest(package_dir: Path) -> str | None:
+    """Digest of the uncommitted code under package_dir, None when there is none
+
+    Covers the changes to tracked files against HEAD, and the name and content of every file git neither tracks nor ignores.
+    """
+    tracked_changes = _git_output(package_dir, "diff", "HEAD", "--", ".")
+    untracked_listing = _git_output(package_dir, "ls-files", "--others", "--exclude-standard", "-z", "--", ".")
+    untracked_names = sorted(name for name in (untracked_listing or "").split("\0") if name)
+    if not tracked_changes and not untracked_names:
+        return None
+    digest = hashlib.sha1((tracked_changes or "").encode())
+    for name in untracked_names:
+        digest.update(name.encode())
+        untracked_path = package_dir / name
+        digest.update(untracked_path.read_bytes())
+    return digest.hexdigest()[:DIRTY_DIGEST_LENGTH]
+
+
+@functools.cache
+def code_commits() -> dict[str, str]:
+    """Commit of the git checkout each of the CODE_PACKAGES is imported from, read once per process
+
+    Uncommitted code under the package directory adds +dirty.<digest> (_uncommitted_digest),
+    so two states of one checkout read the same only when their code is the same.
+    A package git does not track has no entry: one imported from outside a checkout, or a copy in an ignored directory of one.
+    """
+    commits = {}
+    for name, package in CODE_PACKAGES.items():
+        package_file = package.__file__
+        assert package_file is not None
+        package_dir = Path(package_file).parent
+        if _git_output(package_dir, "ls-files", "--error-unmatch", "__init__.py") is None:
+            continue
+        head_output = _git_output(package_dir, "rev-parse", "HEAD")
+        if head_output is None:
+            continue
+        head = head_output.strip()
+        digest = _uncommitted_digest(package_dir)
+        commits[name] = head if digest is None else f"{head}+dirty.{digest}"
+    return commits
 
 
 def config_from_lock_data(current_config: StudyConfig, data: dict) -> StudyConfig:
@@ -77,9 +152,9 @@ def read_config_lock(path: Path, current_config: StudyConfig, study_type: str) -
     with open(path, "rb") as f:
         data = tomllib.load(f)
     lock_table = data.pop(LOCK_TABLE, None)
-    if lock_table is None:
+    if lock_table is None or "code_commits" not in lock_table:
         raise RuntimeError(
-            f"Config lock {path} has no [{LOCK_TABLE}] table. "
+            f"Config lock {path} has no [{LOCK_TABLE}] table with code_commits. "
             "Start the study over with clean_models, or with reset_study for a parallel study."
         )
     if lock_table["study_type"] != study_type:
@@ -93,13 +168,14 @@ def read_config_lock(path: Path, current_config: StudyConfig, study_type: str) -
         study_type=lock_table["study_type"],
         stamp=lock_table["stamp"],
         parent_stamp=lock_table.get("parent_stamp"),
+        code_commits=lock_table["code_commits"],
     )
 
 
 def write_config_lock(path: Path, lock: ConfigLock) -> None:
     """Write the lock through a uniquely named temporary file, so a concurrent reader never sees a partial lock."""
     lock_data = lock.config.toml_data(LOCK_ROLES)
-    lock_data[LOCK_TABLE] = {"study_type": lock.study_type, "stamp": lock.stamp}
+    lock_data[LOCK_TABLE] = {"study_type": lock.study_type, "stamp": lock.stamp, "code_commits": dict(lock.code_commits)}
     if lock.parent_stamp is not None:
         lock_data[LOCK_TABLE]["parent_stamp"] = lock.parent_stamp
     write_toml_atomic(path, lock_data)

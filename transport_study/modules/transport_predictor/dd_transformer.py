@@ -6,14 +6,10 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
 from popsim import discrete_no_save_field
-from popsim.ml.dataloading import HISTORY_VALID_VAR, HISTORY_VAR_SUFFIX
-from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.modules.attention_block import (
     AttentionBlock,
     history_buffer_len,
-    input_history_rows,
-    last_history_rows,
     shifted_buffer,
 )
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
@@ -21,34 +17,17 @@ from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import TAU_REF_S
 from transport_study.modules.transport_predictor.module import (
-    MIN_PROFILE,
+    MEASURED_HISTORY_VARS,
     N_TRANSPORT_NN_INPUTS,
-    TRANSPORT_INPUT_VARS,
     Inputs,
     Output,
-    TransportPredictor,
-    energy_mhd_from_profiles,
+    TransportPredictorDataDriven,
+    peak_normalized_rows,
+    zeroed_linear,
 )
 
-# Measured profiles of the steps before a sample, attached by the dataloader of a transformer case (history_vars)
-NE_HISTORY_VAR = f"n_e_1e20{HISTORY_VAR_SUFFIX}"
-TE_HISTORY_VAR = f"t_e_keV{HISTORY_VAR_SUFFIX}"
 
-
-def _peak_normalized_rows(profiles: Array, n_rho: int) -> Array:
-    """(rows, 2 * n_rho + 2) history tokens [ne / ne_peak | te / te_peak | ne_peak, te_peak] of raw [ne | te] rows.
-
-    The profile part is in [0, 1] and the peaks carry the scale history.
-    The MIN_PROFILE floor keeps a zero seed row from dividing by 0.
-    """
-    ne_rows = profiles[:, :n_rho]
-    te_rows = profiles[:, n_rho:]
-    ne_peaks = jnp.maximum(jnp.max(ne_rows, axis=1, keepdims=True), MIN_PROFILE)
-    te_peaks = jnp.maximum(jnp.max(te_rows, axis=1, keepdims=True), MIN_PROFILE)
-    return jnp.concatenate([ne_rows / ne_peaks, te_rows / te_peaks, ne_peaks, te_peaks], axis=1)
-
-
-class TransportPredictorTransformer(TransportPredictor):
+class TransportPredictorTransformer(TransportPredictorDataDriven):
     """Transport predictor using a fully data-driven transformer architecture, one attention block over the recent steps
 
     A rolling buffer of the profiles and of the normalized features of the last steps is carried in the module State as DISCRETE fields.
@@ -69,13 +48,10 @@ class TransportPredictorTransformer(TransportPredictor):
     plus the embedded features of its step plus a learned per-slot position embedding
     4: one AttentionBlock, where the token of the current step is the residual stream and attends over the valid tokens
     (causal by construction, the buffer only ever holds current and past steps)
-    5: an MLP head reads the latent and gives the change of every profile point,
-    then the log multipliers of TAU_REF_S into the ne and te time scales tau_ne and tau_te
-    6: the next profile is the current one plus UNIFORM_TIMEBASE_DT / tau times its change, kept positive by the leaky floor,
-    and it is rolled into the buffer
-    The change is in profile units, not relative to the current profile, so a profile that got small can still grow back.
-    The time scales let the network learn a confinement-like time per channel, which the features let vary by device and state
-    The last layer of the head starts at zero, so an untrained model holds the measured profile at tau = TAU_REF_S.
+    5: an MLP head reads the latent and gives the change outputs (TransportPredictorDataDriven.advanced_profiles)
+    6: the next profile is rolled into the buffer
+    The time scales of the change outputs let the network learn a confinement-like time per channel,
+    which the features let vary by device and state
     Only the normalized features and the normalized history enter the network, no n_e_line_average or te_approx scale.
 
     A buffer row is valid when it holds a step of the shot: a measured step up to the sample start (popsim HISTORY_VALID_VAR) or a step of the rollout.
@@ -91,22 +67,18 @@ class TransportPredictorTransformer(TransportPredictor):
     The reported Output is the profile currently stored for time t
     """
 
-    PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
     # The stored energy and the ohmic power the two extra head outputs of a multiobjective case predict
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW")
     # The buffers start as the measured profiles and the measured inputs of the steps before each sample
-    HISTORY_VARS: ClassVar[tuple[str, ...]] = ("n_e_1e20", "t_e_keV", *TRANSPORT_INPUT_VARS)
+    HISTORY_VARS: ClassVar[tuple[str, ...]] = MEASURED_HISTORY_VARS
+    TRAINED_FIELDS: ClassVar[tuple[str, ...]] = ("feature_embed", "profile_embed", "pos_embed", "block", "head")
 
-    # Per-device stat stage (CORAL or z-score) over the 11 transport_nn_inputs
-    # Frozen like every normalizer, trainable_leaves never includes it
-    normalizer: FeatureNormalizer
     feature_embed: eqx.nn.Linear
     profile_embed: eqx.nn.Linear
     pos_embed: Array
     block: AttentionBlock
     head: eqx.nn.MLP
-    rhogrid: tuple = eqx.field(static=True)
     # Number of history tokens, every history_stride-th buffered step with the current one included
     history_len: int = eqx.field(static=True)
     history_stride: int = eqx.field(static=True)
@@ -124,14 +96,6 @@ class TransportPredictorTransformer(TransportPredictor):
         # (buffer_len,) bool on the profile rows, False on a row that holds no step of the shot
         history_valid: Array = discrete_no_save_field(default=None)
 
-    def step_features(self, ne: Array, te: Array, inputs: Inputs) -> tuple[Array, ArrayLike]:
-        """Normalized transport features of a step and the stored energy [MJ] its profiles imply, which drives every beta-derived feature"""
-        rho = jnp.array(self.rhogrid)
-        energy_mhd_MJ = energy_mhd_from_profiles(ne, te, rho, inputs.volume_approx)
-        transport_nn_inputs = inputs.transport_nn_inputs(energy_mhd_MJ)
-        features = self.normalizer(transport_nn_inputs, inputs.ds_source_idx)
-        return features, energy_mhd_MJ
-
     def __call__(self, state: "TransportPredictorTransformer.State", inputs: Inputs) -> tuple:
         n_rho = len(self.rhogrid)
         rho = jnp.array(self.rhogrid)
@@ -144,23 +108,15 @@ class TransportPredictorTransformer(TransportPredictor):
 
         # Every history_stride-th row is a token, the current one included.
         # Buffer rows are raw physical profiles, the tokens see their shapes and peaks
-        profile_tokens = _peak_normalized_rows(state.profiles[:: self.history_stride], n_rho)
+        profile_tokens = peak_normalized_rows(state.profiles[:: self.history_stride], n_rho)
         profiles_embedded = jax.vmap(self.profile_embed)(profile_tokens)
         features_embedded = jax.vmap(self.feature_embed)(feature_rows[:: self.history_stride])
         tokens = profiles_embedded + features_embedded + self.pos_embed
         latent = self.block(tokens, state.history_valid[:: self.history_stride])
         nn_out = self.head(latent)
 
-        # The change of every profile point, then the log multipliers of TAU_REF_S into the time scale of each channel
-        ne_change = nn_out[:n_rho]
-        te_change = nn_out[n_rho : 2 * n_rho]
-        tau_ne_s = TAU_REF_S * jnp.exp(nn_out[2 * n_rho])
-        tau_te_s = TAU_REF_S * jnp.exp(nn_out[2 * n_rho + 1])
-        ne_next = ne_now + UNIFORM_TIMEBASE_DT / tau_ne_s * ne_change
-        te_next = te_now + UNIFORM_TIMEBASE_DT / tau_te_s * te_change
-        # Floored values enter the buffer so the carried state stays physical
-        ne_next, te_next, debug_info = self.positive_profiles(ne_next, te_next)
-        debug_info.update(energy_mhd_MJ_state=energy_mhd_MJ, tau_ne_s=tau_ne_s, tau_te_s=tau_te_s)
+        ne_next, te_next, debug_info = self.advanced_profiles(ne_now, te_now, nn_out[: 2 * n_rho + 2])
+        debug_info.update(energy_mhd_MJ_state=energy_mhd_MJ)
 
         # Shift the buffers by one and insert the newest profile at the end
         new_row = jnp.concatenate([ne_next, te_next])
@@ -225,11 +181,8 @@ class TransportPredictorTransformer(TransportPredictor):
             depth=model_init_config["nn_depth"],
             key=key_head,
         )
-        # A zero last layer changes no profile point and gives both time scales TAU_REF_S, so training starts from persistence
-        last_layer = head.layers[-1]
-        zero_weight = jnp.zeros_like(last_layer.weight)
-        zero_bias = jnp.zeros_like(last_layer.bias)
-        head = eqx.tree_at(lambda mlp: (mlp.layers[-1].weight, mlp.layers[-1].bias), head, (zero_weight, zero_bias))
+        last_layer_zeroed = zeroed_linear(head.layers[-1])
+        head = eqx.tree_at(lambda mlp: mlp.layers[-1], head, last_layer_zeroed)
         return cls(
             model_type=model_type,
             normalizer=normalizer,
@@ -247,32 +200,13 @@ class TransportPredictorTransformer(TransportPredictor):
 
     def initial_state(self, observations: dict[str, ArrayLike]) -> "TransportPredictorTransformer.State":
         buffer_len = history_buffer_len(self.history_len, self.history_stride)
-        # asarray: eager callers hand numpy-backed xr data
-        ne0 = jnp.asarray(observations["n_e_1e20"].data)
-        te0 = jnp.asarray(observations["t_e_keV"].data)
-        # The measured steps before the sample, most recent last.
-        # The dataloader repeats the first step of a shot where the shot has no earlier step, and marks those rows invalid
-        ne_before = last_history_rows(observations, NE_HISTORY_VAR, buffer_len)
-        te_before = last_history_rows(observations, TE_HISTORY_VAR, buffer_len)
-        profiles_before = jnp.concatenate([ne_before, te_before], axis=-1)
-        valid_before = last_history_rows(observations, HISTORY_VALID_VAR, buffer_len)
-        input_rows = input_history_rows(observations, TRANSPORT_INPUT_VARS, buffer_len)
-        inputs_before = Inputs(**input_rows)
-        # The features of a buffered step, from its measured inputs and the stored energy its measured profile implies
-        feature_history, _ = jax.vmap(self.step_features)(ne_before, te_before, inputs_before)
+        profiles_before, feature_history, valid_before = self.measured_history(observations, buffer_len)
 
         # The last profile row is the current step, the measured one at the sample start, and always valid
-        row_now = jnp.concatenate([ne0, te0])
+        row_now = self.measured_start_profiles(observations)
         profiles = shifted_buffer(profiles_before, row_now)
         history_valid = shifted_buffer(valid_before, True)
         return TransportPredictorTransformer.State(profiles=profiles, feature_history=feature_history, history_valid=history_valid)
 
-    def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
-        if transfer:
-            return [self.head.layers[-1].weight, self.head.layers[-1].bias]
-        trained_parts = ("feature_embed", "profile_embed", "pos_embed", "block", "head")
-        trainable = {}
-        for name in trained_parts:
-            part = getattr(self, name)
-            trainable[name] = eqx.filter(part, eqx.is_inexact_array)
-        return trainable
+    def last_layer(self) -> eqx.nn.Linear:
+        return self.head.layers[-1]

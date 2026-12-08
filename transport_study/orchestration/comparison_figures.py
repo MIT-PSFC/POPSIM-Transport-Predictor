@@ -113,6 +113,8 @@ MODEL_COLORS = {
     "dd-mlp": "#ebe61b",
     "dd-transformer": "#f87103",
     "dd-randomfeature": "#c86556",
+    "dd-reservoir": "#bf0000",
+    "dd-cnn": "#fff4d9",
     "sciml-taue-scalinglaw": "#29d2c4",
     "sciml-taue-nn": "#5f8df3",
     "sciml-shape-pca": "#32cc3f",
