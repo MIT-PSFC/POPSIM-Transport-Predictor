@@ -18,16 +18,18 @@ from transport_study.plot_style import (
 )
 
 
-def seeded_states(env, dl) -> list:
-    """Seed the env state of every sample of a dataloader, one sample at a time"""
+def seeded_buffers(env, dl, buffer_names: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """Seed the env state of every sample of a dataloader, and return the named state buffers on (sample, buffer rows, ...)"""
     env_input, _ = dl.dataset.get_inputs_and_targets()
-    states = []
+    sample_buffers: dict[str, list] = {buffer_name: [] for buffer_name in buffer_names}
     for sample_idx in range(dl.ds.sizes["sample"]):
         observations = env_input.initial_state.isel(sample=sample_idx)
         inputs = env_input.inputs.isel(sample=sample_idx)
         state = env.create_state(observations, inputs)
-        states.append(state)
-    return states
+        for buffer_name in buffer_names:
+            buffer = getattr(state, buffer_name)
+            sample_buffers[buffer_name].append(np.asarray(buffer))
+    return {buffer_name: np.stack(buffers) for buffer_name, buffers in sample_buffers.items()}
 
 
 def measured_shot_series(

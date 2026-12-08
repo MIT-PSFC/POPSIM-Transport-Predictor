@@ -9,6 +9,7 @@ import pytest
 from popsim.ml.train_config import load_dict
 
 from transport_study.config import load_config
+from transport_study.modules.attention_block import history_buffer_len
 from transport_study.modules.trb_utils import HISTORY_LENGTH, OPTIMIZER_CONFIG_KEYS
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.profile_transfer.profile_study import ProfileStudy
@@ -109,15 +110,16 @@ def test_swept_optimizer_keys_reach_the_optimizer(study, path):
     assert not unread_keys, f"{path.name}: the optimizer never reads, or the study locks, {sorted(unread_keys)}"
 
 
-def test_swept_history_len_within_dataloader_history():
-    """A history_len above the history the dataloaders attach raises when the env seeds its buffer"""
-    largest_history_lens = {}
+def test_swept_history_buffer_within_dataloader_history():
+    """A buffer longer than the history the dataloaders attach raises when the env seeds it"""
+    longest_buffer_lens = {}
     for study, path in SWEEP_CONFIG_PATHS:
         cfg = load_dict(str(path))
         model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
         if "history_len" in model_init_parameters:
-            swept_history_lens = model_init_parameters["history_len"]["values"]
-            largest_history_lens[f"{study.STUDY_TYPE}-{path.stem}"] = max(swept_history_lens)
-    assert largest_history_lens, "no sweep varies history_len"
-    sweeps_beyond_history = {sweep: largest for sweep, largest in largest_history_lens.items() if largest > HISTORY_LENGTH}
-    assert not sweeps_beyond_history, f"history_len above HISTORY_LENGTH = {HISTORY_LENGTH}: {sweeps_beyond_history}"
+            largest_history_len = max(model_init_parameters["history_len"]["values"])
+            largest_history_stride = max(model_init_parameters["history_stride"]["values"])
+            longest_buffer_lens[f"{study.STUDY_TYPE}-{path.stem}"] = history_buffer_len(largest_history_len, largest_history_stride)
+    assert longest_buffer_lens, "no sweep varies history_len"
+    sweeps_beyond_history = {sweep: longest for sweep, longest in longest_buffer_lens.items() if longest > HISTORY_LENGTH}
+    assert not sweeps_beyond_history, f"history buffer longer than HISTORY_LENGTH = {HISTORY_LENGTH}: {sweeps_beyond_history}"

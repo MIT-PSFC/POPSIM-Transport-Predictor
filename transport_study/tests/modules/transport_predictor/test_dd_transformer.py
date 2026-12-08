@@ -1,12 +1,11 @@
 """Tests of the transport transformer
 
-Covers the history buffer semantics and the change head of the module,
-and the history buffer under the study dataloaders:
-the buffer of a training segment starts as the measured profiles of the steps before the segment, then its first step,
-and the buffer of a whole-shot validation sample as its first step repeated.
+Covers the buffer semantics, the validity mask, and the change head of the module,
+and the buffers under the study dataloaders:
+the buffers of a training segment start as the measured steps before the segment, the profile buffer then its first step,
+and those of a whole-shot validation sample as its first step repeated and masked.
 """
 
-import dataclasses
 from pathlib import Path
 
 import equinox as eqx
@@ -14,14 +13,16 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from popsim.ml.dataloading import DEFAULT_HISTORY_DIM, HISTORY_VALID_VAR
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD
+from transport_study.modules.attention_block import history_buffer_len
 from transport_study.modules.torax_common import TAU_REF_S
-from transport_study.modules.transport_predictor.dd_transformer import (
-    TransportPredictorTransformer,
-)
 from transport_study.modules.transport_predictor.module import (
+    N_TRANSPORT_NN_INPUTS,
+    TRANSPORT_INPUT_VARS,
+    Inputs,
     TransportPredictorEnv,
     energy_mhd_from_profiles,
 )
@@ -30,12 +31,13 @@ from transport_study.tests.datasets.synthetic_store import write_synthetic_store
 from transport_study.tests.modules.history_buffers import (
     measured_shot_series,
     plot_buffer_seed,
-    seeded_states,
+    seeded_buffers,
     steps_before,
 )
 from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     D_MODEL,
     HISTORY_LEN,
+    N_HISTORY_STEPS,
     N_RHO,
     NE0,
     RHO,
@@ -43,19 +45,22 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     fresh_transformer,
     make_inputs,
     make_observations,
+    with_random_head,
 )
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
 OUTPUT_DIR = Path(__file__).parents[2] / "test_outputs" / "modules" / "transport_predictor" / "test_dd_transformer"
 SEGMENT_LENGTH = 10
 SEGMENT_STRIDE = 5
+HISTORY_STRIDE = 2
+BUFFER_NAMES = ("profiles", "feature_history", "history_valid")
 
 
 def test_transformer_position_embedding_orders_history(transformer_module):
-    """The transformer output must change when the profile history buffer is
-    reversed (position embedding breaks permutation invariance), and
-    pos_embed has shape (history_len, d_model) with a small nonzero init so
-    the constant buffer of a sample at the start of a shot still yields slot-distinguishable tokens."""
+    """The transformer output must change when rows of the profile history buffer swap
+    (position embedding breaks permutation invariance), and
+    pos_embed has shape (history_len, d_model) with a small nonzero init,
+    so the tokens of a steady plasma are still told apart by slot."""
     pos_embed = np.asarray(transformer_module.pos_embed)
     assert pos_embed.shape == (HISTORY_LEN, D_MODEL)
     assert np.any(pos_embed != 0.0)
@@ -69,8 +74,8 @@ def test_transformer_position_embedding_orders_history(transformer_module):
     # the current profile (and the features derived from it) stay identical
     profiles = seeded.profiles.at[0].mul(1.2).at[1].mul(0.8)
     permuted = profiles.at[0].set(profiles[1]).at[1].set(profiles[0])
-    state = TransportPredictorTransformer.State(profiles=profiles)
-    state_perm = TransportPredictorTransformer.State(profiles=permuted)
+    state = seeded.replace(profiles=profiles)
+    state_perm = seeded.replace(profiles=permuted)
 
     next_state, output = transformer_module(state, inputs)
     next_state_perm, output_perm = transformer_module(state_perm, inputs)
@@ -95,31 +100,95 @@ def test_transformer_position_embedding_orders_history(transformer_module):
     )
 
 
-def test_transformer_history_holds_profiles_only(transformer_module):
-    """The rolling State buffer contains only ne/te profile rows,
-    (history_len, 2 n_rho): past input features are never stored, only the
-    current timestep's features form the attention query."""
-    field_names = [f.name for f in dataclasses.fields(TransportPredictorTransformer.State)]
-    assert field_names == ["profiles"]
+def test_transformer_buffers_shift_by_one_step(transformer_module):
+    """Every call drops the oldest row of each buffer and appends the current step
 
+    The profile buffer gains the predicted next profile, the feature buffer the features of the current step,
+    and the validity buffer a valid row. The rows carried over are unchanged whatever the current inputs.
+    """
     obs = make_observations()
     state = TransportPredictorEnv(module=transformer_module, domain_adaptation=None).create_state(obs, obs)
     assert state.profiles.shape == (HISTORY_LEN, 2 * N_RHO)
+    assert state.feature_history.shape == (HISTORY_LEN, N_TRANSPORT_NN_INPUTS)
+    assert state.history_valid.shape == (HISTORY_LEN,)
 
-    # The buffer update is a pure shift plus the newest prediction: the rows
-    # carried over are byte-identical to the old rows regardless of the
-    # current input features, so no feature values ever enter the buffer
-    next_a, _ = transformer_module(state, make_inputs(power_additional_MW=0.0))
-    next_b, _ = transformer_module(state, make_inputs(power_additional_MW=6.0))
-    np.testing.assert_array_equal(np.asarray(next_a.profiles[:-1]), np.asarray(state.profiles[1:]))
-    np.testing.assert_array_equal(np.asarray(next_b.profiles[:-1]), np.asarray(state.profiles[1:]))
-    # Only the newest row responds to the changed features (via the query)
-    assert not np.allclose(np.asarray(next_a.profiles[-1]), np.asarray(next_b.profiles[-1]))
+    inputs_unheated = make_inputs(power_additional_MW=0.0)
+    inputs_heated = make_inputs(power_additional_MW=6.0)
+    next_unheated, _ = transformer_module(state, inputs_unheated)
+    next_heated, _ = transformer_module(state, inputs_heated)
+    for next_state, inputs in ((next_unheated, inputs_unheated), (next_heated, inputs_heated)):
+        np.testing.assert_array_equal(np.asarray(next_state.profiles[:-1]), np.asarray(state.profiles[1:]))
+        np.testing.assert_array_equal(np.asarray(next_state.feature_history[:-1]), np.asarray(state.feature_history[1:]))
+        features_now, _ = transformer_module.step_features(state.profiles[-1, :N_RHO], state.profiles[-1, N_RHO:], inputs)
+        np.testing.assert_array_equal(np.asarray(next_state.feature_history[-1]), np.asarray(features_now))
+        assert np.all(np.asarray(next_state.history_valid))
+    # Only the newest rows respond to the changed inputs
+    assert not np.allclose(np.asarray(next_unheated.profiles[-1]), np.asarray(next_heated.profiles[-1]))
+    assert not np.allclose(np.asarray(next_unheated.feature_history[-1]), np.asarray(next_heated.feature_history[-1]))
 
     # The next call reads its Output from the newest buffered profile
-    _, output = transformer_module(next_a, make_inputs())
-    np.testing.assert_array_equal(np.asarray(output.ne), np.asarray(next_a.profiles[-1, :N_RHO]))
-    np.testing.assert_array_equal(np.asarray(output.te), np.asarray(next_a.profiles[-1, N_RHO:]))
+    _, output = transformer_module(next_unheated, make_inputs())
+    np.testing.assert_array_equal(np.asarray(output.ne), np.asarray(next_unheated.profiles[-1, :N_RHO]))
+    np.testing.assert_array_equal(np.asarray(output.te), np.asarray(next_unheated.profiles[-1, N_RHO:]))
+
+
+def test_rows_before_shot_start_masked_until_rollout_replaces_them():
+    """A sample at the start of a shot holds one valid row, its first step, and every step of the rollout adds one
+
+    The rows before the shot start are copies of its first step that the attention never reads:
+    other values there change no prediction, while other values in a row of the rollout do.
+    """
+    fresh_module = fresh_transformer(history_stride=HISTORY_STRIDE)
+    module = with_random_head(fresh_module)
+    buffer_len = history_buffer_len(HISTORY_LEN, HISTORY_STRIDE)
+    no_step_valid = np.zeros(N_HISTORY_STEPS, dtype=bool)
+    obs = make_observations(**{HISTORY_VALID_VAR: (DEFAULT_HISTORY_DIM, no_step_valid)})
+    state = TransportPredictorEnv(module=module, domain_adaptation=None).create_state(obs, obs)
+    inputs = make_inputs()
+    assert state.profiles.shape == (buffer_len, 2 * N_RHO)
+
+    for num_steps_taken in range(buffer_len + 1):
+        mask_valid = np.asarray(state.history_valid)
+        num_rows_valid = min(num_steps_taken + 1, buffer_len)
+        # The valid rows are the most recent ones
+        np.testing.assert_array_equal(mask_valid, np.arange(buffer_len) >= buffer_len - num_rows_valid)
+
+        mask_masked = jnp.asarray(~mask_valid)
+        # A feature row is one step behind the profile row of its step
+        mask_masked_features = jnp.concatenate([jnp.array([True]), mask_masked[:-1]])
+        profiles_changed = jnp.where(mask_masked[:, jnp.newaxis], 2.0 * state.profiles + 0.5, state.profiles)
+        features_changed = jnp.where(mask_masked_features[:, jnp.newaxis], state.feature_history + 3.0, state.feature_history)
+        state_changed = state.replace(profiles=profiles_changed, feature_history=features_changed)
+        state_next, _ = module(state, inputs)
+        state_next_changed, _ = module(state_changed, inputs)
+        np.testing.assert_array_equal(np.asarray(state_next_changed.profiles[-1]), np.asarray(state_next.profiles[-1]))
+        state = state_next
+
+    # Every row now holds a step of the rollout, and the oldest one is a token the attention reads
+    assert np.all(np.asarray(state.history_valid))
+    profiles_changed = state.profiles.at[0].mul(2.0)
+    state_next, _ = module(state, inputs)
+    state_next_changed, _ = module(state.replace(profiles=profiles_changed), inputs)
+    assert np.any(np.asarray(state_next_changed.profiles[-1]) != np.asarray(state_next.profiles[-1]))
+
+
+def test_gradients_finite_at_shot_start():
+    """Every array of the model has a finite gradient where the attention reads the current step alone"""
+    fresh_module = fresh_transformer(multiobjective=True, history_stride=HISTORY_STRIDE)
+    module = with_random_head(fresh_module)
+    no_step_valid = np.zeros(N_HISTORY_STEPS, dtype=bool)
+    obs = make_observations(**{HISTORY_VALID_VAR: (DEFAULT_HISTORY_DIM, no_step_valid)})
+    state = TransportPredictorEnv(module=module, domain_adaptation=None).create_state(obs, obs)
+    inputs = make_inputs()
+
+    def summed_outputs(module_differentiated):
+        state_out, output = module_differentiated(state, inputs)
+        return jnp.sum(state_out.profiles[-1]) + output.energy_mhd_MJ_pred + output.power_ohm_MW_pred
+
+    grads = eqx.filter_grad(summed_outputs)(module)
+    for grad_leaf in jax.tree_util.tree_leaves(grads):
+        assert np.all(np.isfinite(np.asarray(grad_leaf)))
+    assert np.any(np.asarray(grads.block.attention.value_proj.weight) != 0)
 
 
 def test_transformer_multiobjective_heads_leave_the_profiles_alone(transformer_module):
@@ -190,14 +259,7 @@ def test_transformer_starts_at_persistence_and_steps_by_its_time_scales():
     np.testing.assert_allclose(np.asarray(next_stepped.profiles[-1, N_RHO:]), te_now + te_step, rtol=1e-12)
 
 
-def _seeded_buffers(env, dl) -> np.ndarray:
-    """Profile buffer the env seeds for every sample of a dataloader, on (sample, history_len, 2 n_rho)"""
-    states = seeded_states(env, dl)
-    buffers = [np.asarray(state.profiles) for state in states]
-    return np.stack(buffers)
-
-
-def test_buffer_starts_as_measured_profiles_before_segment(tmp_path, make_synthetic_study):
+def test_buffers_start_as_measured_steps_before_segment(tmp_path, make_synthetic_study):
     # Stores whose profiles grow in time, so the measured past of a segment differs from its first step repeated
     store_paths = {device: tmp_path / "stores" / f"{device}.zarr" for device in ("cmod", "mast")}
     for store_path in store_paths.values():
@@ -213,10 +275,12 @@ def test_buffer_starts_as_measured_profiles_before_segment(tmp_path, make_synthe
     case = next(case for case in study.cases if case.model_type == "dd-transformer" and not case.multiobjective)
     train_config = study.make_train_config(case)
     _, train_dl, val_dl, _ = TransportPredictorTRB.get_dataloaders(train_config.dataloader_config)
-    env = TransportPredictorTRB.model_init(train_dl, train_config.model_init_config)
-    history_len = env.module.history_len
+    # A buffer over a stride, shorter than the first segment starts of a synthetic shot
+    model_init_config = {**train_config.model_init_config, "history_len": HISTORY_LEN, "history_stride": HISTORY_STRIDE}
+    env = TransportPredictorTRB.model_init(train_dl, model_init_config)
+    buffer_len = history_buffer_len(HISTORY_LEN, HISTORY_STRIDE)
 
-    buffers_train = _seeded_buffers(env, train_dl)
+    buffers_train = seeded_buffers(env, train_dl, BUFFER_NAMES)
     sample_shots = train_dl.ds[EPISODE_DIM].values
     sample_starts = train_dl.ds["input_batch"].values * SEGMENT_STRIDE
     # Profiles sit on (sample, time, rho)
@@ -232,18 +296,36 @@ def test_buffer_starts_as_measured_profiles_before_segment(tmp_path, make_synthe
         (shot_sample_idxs,) = np.nonzero(sample_shots == shot)
         profiles = measured_shot_series(sample_profiles, sample_starts, shot_sample_idxs, SEGMENT_LENGTH)
         time_s = measured_shot_series(sample_time, sample_starts, shot_sample_idxs, SEGMENT_LENGTH)
+        # Features of every step of the shot, from its measured inputs and the stored energy its measured profile implies
+        input_series = {}
+        for input_var in (*TRANSPORT_INPUT_VARS, "ds_source_idx"):
+            input_series[input_var] = measured_shot_series(train_dl.ds[input_var].values, sample_starts, shot_sample_idxs, SEGMENT_LENGTH)
+        inputs_shot = Inputs(**input_series)
+        features_shot, _ = jax.vmap(env.module.step_features)(
+            jnp.asarray(profiles[:, :n_rho]), jnp.asarray(profiles[:, n_rho:]), inputs_shot
+        )
+        features_shot = np.asarray(features_shot)
         for sample_idx in shot_sample_idxs:
             start = int(sample_starts[sample_idx])
-            # The last buffer row is the current step, the first step of the segment
-            buffer_steps = steps_before(start + 1, history_len)
-            np.testing.assert_allclose(buffers_train[sample_idx], profiles[buffer_steps], rtol=1e-12)
-            if start >= history_len:
+            # The last profile row is the current step, the first step of the segment
+            buffer_steps = steps_before(start + 1, buffer_len)
+            profiles_seeded = buffers_train["profiles"][sample_idx]
+            np.testing.assert_allclose(profiles_seeded, profiles[buffer_steps], rtol=1e-12)
+            # A row is valid when its step is a step of the shot
+            steps_unclipped = np.arange(start + 1 - buffer_len, start + 1)
+            np.testing.assert_array_equal(buffers_train["history_valid"][sample_idx], steps_unclipped >= 0)
+            # The feature rows hold the steps before the current one
+            feature_steps = steps_before(start, buffer_len)
+            np.testing.assert_allclose(buffers_train["feature_history"][sample_idx], features_shot[feature_steps], rtol=1e-12)
+            if start >= buffer_len:
                 num_mid_shot_samples += 1
                 # The measured past differs from the first step of the segment repeated
-                ne_axis_buffer = buffers_train[sample_idx][:, 0]
-                te_axis_buffer = buffers_train[sample_idx][:, n_rho]
+                ne_axis_buffer = profiles_seeded[:, 0]
+                te_axis_buffer = profiles_seeded[:, n_rho]
                 assert np.ptp(ne_axis_buffer) > 0
                 assert np.ptp(te_axis_buffer) > 0
+                # The stored energy slots of the features follow the growing profiles
+                assert np.ptp(buffers_train["feature_history"][sample_idx], axis=0).max() > 0
                 if start > plotted_start:
                     plotted_start = start
                     traces = [
@@ -251,14 +333,19 @@ def test_buffer_starts_as_measured_profiles_before_segment(tmp_path, make_synthe
                         ("T_e on axis [keV]", profiles[:, n_rho], buffer_steps, te_axis_buffer),
                     ]
                     title = "History buffer of the transport transformer at a mid-shot segment start"
-                    output_path = OUTPUT_DIR / "test_buffer_starts_as_measured_profiles_before_segment" / "buffer_seed.png"
+                    output_path = OUTPUT_DIR / "test_buffers_start_as_measured_steps_before_segment" / "buffer_seed.png"
                     plot_buffer_seed(time_s, start, SEGMENT_LENGTH, traces, title, output_path)
     assert num_mid_shot_samples > 0
 
-    # A validation sample is a whole shot, its buffer is the first step of the shot repeated
-    buffers_val = _seeded_buffers(env, val_dl)
+    # A validation sample is a whole shot, its buffers are the first step of the shot repeated, valid in the current row alone
+    buffers_val = seeded_buffers(env, val_dl, BUFFER_NAMES)
     first_ne = val_dl.ds["n_e_1e20"].values[:, :1]
     first_te = val_dl.ds["t_e_keV"].values[:, :1]
     first_steps = np.concatenate([first_ne, first_te], axis=2)
-    first_steps_repeated = np.repeat(first_steps, history_len, axis=1)
-    np.testing.assert_allclose(buffers_val, first_steps_repeated, rtol=1e-12)
+    first_steps_repeated = np.repeat(first_steps, buffer_len, axis=1)
+    np.testing.assert_allclose(buffers_val["profiles"], first_steps_repeated, rtol=1e-12)
+    mask_current_row = np.arange(buffer_len) == buffer_len - 1
+    num_val_samples = buffers_val["history_valid"].shape[0]
+    np.testing.assert_array_equal(buffers_val["history_valid"], np.tile(mask_current_row, (num_val_samples, 1)))
+    first_features_repeated = np.repeat(buffers_val["feature_history"][:, :1], buffer_len, axis=1)
+    np.testing.assert_array_equal(buffers_val["feature_history"], first_features_repeated)

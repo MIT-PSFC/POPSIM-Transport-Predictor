@@ -9,6 +9,7 @@ from popsim.ml import DataLoader, IntegralLoss, TrainRunBuilder
 from popsim.ml.eval import EvaluationSuite
 
 from transport_study.config import config
+from transport_study.modules.attention_block import LAYER_NORM_FIELDS
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.power_balance.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.power_balance.module import (
@@ -39,6 +40,10 @@ from transport_study.modules.trb_utils import (
     target_device_idx,
     transfer_checkpoint_to_restore,
 )
+
+# Fields whose leaves train without weight decay, in the power balance and transport optimizers:
+# the scaling law coefficients and the LayerNorms of the transformers
+NO_DECAY_FIELDS = (*SCALING_LAW_FIELDS, *LAYER_NORM_FIELDS)
 
 
 def _prereq_submodules(train_dl: DataLoader, model_init_config: dict) -> tuple:
@@ -214,7 +219,7 @@ class PowerBalanceTRB(TrainRunBuilder):
 
     @staticmethod
     def get_optimizer(optimizer_config: dict) -> optax.GradientTransformation:
-        return make_grouped_exponential_adamw(optimizer_config, no_decay_names=SCALING_LAW_FIELDS)
+        return make_grouped_exponential_adamw(optimizer_config, no_decay_names=NO_DECAY_FIELDS)
 
     @staticmethod
     def get_test_eval_suite(suite_config) -> EvaluationSuite | None:

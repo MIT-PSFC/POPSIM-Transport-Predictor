@@ -25,6 +25,7 @@ from transport_study.modules.transport_predictor.models import (
     MULTIOBJECTIVE_MODEL_TYPES,
     SUBMODULE_MODEL_TYPES,
 )
+from transport_study.modules.transport_predictor.module import TRANSPORT_INPUT_VARS
 from transport_study.modules.trb_utils import (
     MAX_PADDING_FRACTION_TRAIN,
     SEGMENT_LENGTH_TRAIN,
@@ -56,22 +57,6 @@ from transport_study.profile_transfer.profile_study import (
 from transport_study.transport_transfer.data_visualization import DataVisualization
 from transport_study.transport_transfer.plotting import COMPARISON_FAMILIES, LAYOUT
 from transport_study.transport_transfer.tables import SPEC as TABLE_SPEC
-
-# The physical inputs every transport predictor model consumes (the TRB adds ds_source_idx itself).
-# Normalization happens inside the modules.
-# There is deliberately no beta_tor_norm, beta quantities come from the evolving state Wtot.
-TRANSPORT_INPUT_VARS = [
-    "ip_MA",
-    "b0",
-    "b_geo",
-    "n_e_line_average_1e20",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation",
-    "triangularity_upper",
-    "triangularity_lower",
-    "power_additional_MW",
-]
 
 # Predicted profile channels (the loss and test eval compare against these)
 TRANSPORT_PROFILE_TARGETS = ["n_e_1e20", "t_e_keV"]
@@ -187,7 +172,7 @@ class TransportStudy(Study):
         """The transport case, see Study.Case for the shared axes. Normalization is study-wide, never an axis.
 
         model_type:
-        - dd-transformer: recurrent causal attention over a rolling buffer of past predicted profiles
+        - dd-transformer: one attention block over the profiles and input features of the recent steps
         - sciml-taue-shape: a time-dependent power balance evolves the stored energy,
           a time-independent profile predictor maps the state-implied beta_tor_norm to profiles
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call
@@ -412,7 +397,7 @@ class TransportStudy(Study):
         # The anchored signals are targets, so the training loss anchors the predictions of the model to them
         target_vars = [*TRANSPORT_TARGET_VARS, *anchored_signals]
         dataloader_config = {
-            "input_vars": TRANSPORT_INPUT_VARS,
+            "input_vars": list(TRANSPORT_INPUT_VARS),
             "target_vars": target_vars,
             "state_vars": TRANSPORT_STATE_VARS,
             # The measured powers a case does not anchor are loaded too, only to keep the segments of every case identical

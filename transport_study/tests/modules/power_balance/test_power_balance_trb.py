@@ -13,9 +13,9 @@ import xarray as xr
 from popsim.ml.partition import make_partition_by_members
 
 from transport_study.config import StudyConfig, config, load_config
+from transport_study.modules.attention_block import LAYER_NORM_FIELDS
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
-from transport_study.modules.power_balance.dd_transformer import PowerBalanceTransformer
 from transport_study.modules.power_balance.module import (
     PowerBalance,
     TauePredictorOutputs,
@@ -32,9 +32,12 @@ from transport_study.modules.trb_utils import (
     make_grouped_exponential_adamw,
 )
 from transport_study.tests.modules.power_balance.small_models import (
+    N_HISTORY_STEPS,
     SMALL_NN_CONFIG,
     make_submodules,
+    make_transformer,
     scalar_inputs,
+    transformer_observations,
 )
 
 ##################
@@ -223,10 +226,11 @@ def test_structured_outputs_carry_submodule_predictions():
     assert np.isnan(float(output.power_ohm_MW_pred))
     assert np.isnan(float(output.power_radiated_MW_pred))
 
-    transformer_state = PowerBalanceTransformer.State(energy_mhd_MJ=jnp.asarray(0.1), history=jnp.full((4,), 0.1))
+    every_step_valid = np.ones(N_HISTORY_STEPS, dtype=bool)
+    observations = transformer_observations(every_step_valid)
     for predicts_powers in (False, True):
-        transformer_config = {"d_model": 8, "num_heads": 2, "history_len": 4, **SMALL_NN_CONFIG, "multiobjective": predicts_powers}
-        transformer = PowerBalanceTransformer.init("dd-transformer", transformer_config, energy_normalizer, None)
+        transformer = make_transformer(multiobjective=predicts_powers)
+        transformer_state = transformer.initial_state(observations)
         _, output = transformer(transformer_state, inputs)
         # Only the multiobjective head predicts the powers the training loss anchors
         assert np.isfinite(float(output.power_ohm_MW_pred)) == predicts_powers
@@ -349,3 +353,22 @@ def test_scaling_law_coefficients_skip_weight_decay():
         scaling_updates = getattr(updates.taue_predictor, name)
         assert all(float(update) == 0.0 for update in scaling_updates.values())
     assert float(jnp.abs(updates.p_oh_predictor.nn.layers[0].weight).max()) > 0.0
+
+
+def test_transformer_layer_norms_skip_weight_decay():
+    """With zero gradients the AdamW step is pure weight decay, which the attention and the head take and the LayerNorms do not."""
+    model = make_transformer()
+    trainable, _ = make_partition_by_members(lambda m: m.trainable_leaves(False, []))(model)
+    optimizer = PowerBalanceTRB.get_optimizer({**OPTIMIZER_CONFIG, "weight_decay": 0.1})
+    opt_state = optimizer.init(trainable)
+    zero_grads = jax.tree.map(jnp.zeros_like, trainable)
+
+    updates, _ = optimizer.update(zero_grads, opt_state, trainable)
+
+    for name in LAYER_NORM_FIELDS:
+        norm_updates = getattr(updates.block, name)
+        assert float(jnp.abs(norm_updates.weight).max()) == 0.0
+        assert float(jnp.abs(norm_updates.bias).max()) == 0.0
+    assert float(jnp.abs(updates.block.attention.value_proj.weight).max()) > 0.0
+    assert float(jnp.abs(updates.block.feedforward.layers[0].weight).max()) > 0.0
+    assert float(jnp.abs(updates.head.layers[0].weight).max()) > 0.0

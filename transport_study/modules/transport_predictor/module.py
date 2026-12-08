@@ -56,9 +56,10 @@ N_TRANSPORT_NN_INPUTS = N_NN_INPUTS + 1
 # The beta-derived slots keep the profile predictor's names even though they come from Wtot here
 TRANSPORT_NN_INPUT_NAMES = (*NN_INPUT_NAMES, "paux_norm")
 
-# Dataset variables transport_nn_inputs is derived from (no beta_tor_norm - the
-# beta-derived slots come from the stored energy)
-TRANSPORT_NN_INPUT_SOURCE_VARS = (
+# The physical inputs every transport predictor model consumes (the TRB adds ds_source_idx itself).
+# Normalization happens inside the modules.
+# There is deliberately no beta_tor_norm, beta quantities come from the evolving state Wtot.
+TRANSPORT_INPUT_VARS = (
     "ip_MA",
     "b0",
     "b_geo",
@@ -69,8 +70,10 @@ TRANSPORT_NN_INPUT_SOURCE_VARS = (
     "triangularity_upper",
     "triangularity_lower",
     "power_additional_MW",
-    "energy_mhd_MJ",
 )
+
+# Dataset variables transport_nn_inputs is derived from, the beta-derived slots from the stored energy
+TRANSPORT_NN_INPUT_SOURCE_VARS = (*TRANSPORT_INPUT_VARS, "energy_mhd_MJ")
 
 
 @chex.dataclass

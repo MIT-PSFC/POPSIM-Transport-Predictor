@@ -797,7 +797,8 @@ SEGMENT_LENGTH_TRAIN = 200
 SEGMENT_OVERLAP_TRAIN = 100
 
 # Time steps of measured past the dataloaders attach to every sample of a case with history_vars, one training window.
-# No sweep changes a dataloader, so it is at least the largest history_len of every sweep grid (test_sweep_configs)
+# No sweep changes a dataloader, so it is at least the longest buffer of every sweep grid,
+# attention_block.history_buffer_len at the largest history_len and history_stride (test_sweep_configs)
 HISTORY_LENGTH = SEGMENT_LENGTH_TRAIN
 
 # Largest padded fraction of a training segment, one that reaches further past the end of its shot is dropped.

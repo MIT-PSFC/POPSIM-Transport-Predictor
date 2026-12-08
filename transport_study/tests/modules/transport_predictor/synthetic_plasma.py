@@ -4,7 +4,11 @@ import equinox as eqx
 import jax
 import numpy as np
 import xarray as xr
-from popsim.ml.dataloading import DEFAULT_HISTORY_DIM
+from popsim.ml.dataloading import (
+    DEFAULT_HISTORY_DIM,
+    HISTORY_VALID_VAR,
+    HISTORY_VAR_SUFFIX,
+)
 
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
@@ -14,6 +18,7 @@ from transport_study.modules.transport_predictor.dd_transformer import (
     TransportPredictorTransformer,
 )
 from transport_study.modules.transport_predictor.module import (
+    TRANSPORT_INPUT_VARS,
     Inputs,
     make_transport_nn_input_normalizer,
 )
@@ -29,8 +34,8 @@ N_RHO = len(RHO)
 
 HISTORY_LEN = 4
 D_MODEL = 8
-# Steps of profile history in the observations, more than a buffer of HISTORY_LEN rows takes
-N_HISTORY_STEPS = 6
+# Steps of history in the observations, more than the buffer of HISTORY_LEN tokens at a stride of 2 takes
+N_HISTORY_STEPS = 8
 
 # Measured t0 profiles with exact-zero edge points, as GP-fit rampdown
 # timeslices produce, so the TORAX seed floors are exercised
@@ -55,16 +60,23 @@ INPUT_SCALARS = {
 
 
 def make_observations(**overrides) -> xr.Dataset:
-    """Build what the dataloader hands create_state: the t0 slice of the state_init_vars and the profile history
+    """Build what the dataloader hands create_state: the t0 slice of the state_init_vars and the history of the steps before it
 
-    The history is the t0 profiles repeated, as for a sample at the start of a shot.
+    The history repeats the t0 values and every step of it is valid, as for a sample within a steady plasma.
+    A sample at the start of a shot overrides HISTORY_VALID_VAR with False.
     """
+    input_histories = {
+        f"{input_var}{HISTORY_VAR_SUFFIX}": (DEFAULT_HISTORY_DIM, np.full(N_HISTORY_STEPS, INPUT_SCALARS[input_var]))
+        for input_var in TRANSPORT_INPUT_VARS
+    }
     data = {
         "n_e_1e20": (RADIAL_DIM, NE0.copy()),
         "t_e_keV": (RADIAL_DIM, TE0.copy()),
         NE_HISTORY_VAR: ((DEFAULT_HISTORY_DIM, RADIAL_DIM), np.tile(NE0, (N_HISTORY_STEPS, 1))),
         TE_HISTORY_VAR: ((DEFAULT_HISTORY_DIM, RADIAL_DIM), np.tile(TE0, (N_HISTORY_STEPS, 1))),
+        HISTORY_VALID_VAR: (DEFAULT_HISTORY_DIM, np.ones(N_HISTORY_STEPS, dtype=bool)),
         "energy_mhd_MJ": 0.15,
+        **input_histories,
         **INPUT_SCALARS,
         **overrides,
     }
@@ -80,12 +92,13 @@ def scalar(value) -> float:
     return float(np.squeeze(np.asarray(value)))
 
 
-def fresh_transformer(multiobjective: bool = False) -> TransportPredictorTransformer:
+def fresh_transformer(multiobjective: bool = False, history_stride: int = 1) -> TransportPredictorTransformer:
     """A small transformer as init builds it, its head's last layer zero."""
     model_init_config = {
         "d_model": D_MODEL,
         "num_heads": 2,
         "history_len": HISTORY_LEN,
+        "history_stride": history_stride,
         "nn_width": 8,
         "nn_depth": 1,
         "prng_seed": 0,

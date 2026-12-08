@@ -12,10 +12,7 @@ from popsim.ml.eval import EvaluationSuite
 from transport_study import RADIAL_DIM
 from transport_study.config import config
 from transport_study.modules.power_balance.module import FREEZABLE_SUBMODULES
-from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
-    SCALING_LAW_FIELDS,
-)
-from transport_study.modules.power_balance.trb import PowerBalanceTRB
+from transport_study.modules.power_balance.trb import NO_DECAY_FIELDS, PowerBalanceTRB
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 from transport_study.modules.transport_predictor.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.transport_predictor.module import (
@@ -265,7 +262,7 @@ class TransportPredictorTRB(TrainRunBuilder):
         # both no-ops for model types without a matching pytree path.
         # popsim masks a diverged sample out of its step (its training loss is non-finite),
         # a non-finite gradient of an all-finite batch still reaches its NaN skip count and TrainingDivergedError abort
-        return make_grouped_exponential_adamw(optimizer_config, no_decay_names=SCALING_LAW_FIELDS)
+        return make_grouped_exponential_adamw(optimizer_config, no_decay_names=NO_DECAY_FIELDS)
 
     @staticmethod
     def get_test_eval_suite(suite_config) -> EvaluationSuite | None:

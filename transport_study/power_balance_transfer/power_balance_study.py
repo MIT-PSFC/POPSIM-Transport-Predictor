@@ -167,6 +167,8 @@ def power_balance_train_spec(
         dataloader_config["extra_vars"] = unanchored_power_vars
     if model_class.HISTORY_VARS:
         dataloader_config["history_vars"] = list(model_class.HISTORY_VARS)
+        # The inputs of the steps before a sample are normalized at the state seed, which needs the device of the sample
+        dataloader_config["state_vars"].append("ds_source_idx")
     model_init_config = {
         "model_type": model_type,
         "data_normalization": data_normalization,
@@ -230,7 +232,7 @@ class PowerBalanceStudy(Study):
         - sciml-taue-scalinglaw: H89, H98 and P_LH scaling laws predict tau_e
         - sciml-taue-nn: a neural network predicts tau_e, the power balance does the rest
         - dd-mlp: an MLP predicts the stored-energy evolution from the inputs and its own predicted stored energy
-        - dd-transformer: the current inputs attend over a buffer of past predicted stored energies
+        - dd-transformer: one attention block over the stored energies and input features of the recent steps
         - p_oh / p_rad: the submodule predictors, prereq cases of the sciml-taue-* types alone
 
         data_normalization: the input normalization of the model's NN,

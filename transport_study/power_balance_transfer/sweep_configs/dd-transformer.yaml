@@ -13,8 +13,11 @@ parameters:
         values: [4, 8, 16, 32, 48]
       num_heads:
         values: [1, 2, 4]
+      # Tokens of history, each history_stride steps after the one before: the largest pair spans 197 of the 200 attached steps
       history_len:
         values: [5, 10, 20, 50]
+      history_stride:
+        values: [1, 2, 4]
       nn_width:
         values: [4, 8, 16, 24, 40]
       nn_depth:

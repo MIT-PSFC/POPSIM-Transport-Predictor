@@ -211,11 +211,19 @@ def test_real_debug_segments_match_merged_dataloader(study_rel, case_name):
     its reference merges every source with the target and strips the sources again, as the merged path did.
     Prints the wall times and the process peak RSS after each path (cumulative, the segmented path runs first), -s shows them.
     """
+    from transport_study.modules.power_balance.dd_transformer import (
+        PowerBalanceTransformer,
+    )
+    from transport_study.modules.transport_predictor.dd_transformer import (
+        TransportPredictorTransformer,
+    )
+    from transport_study.modules.transport_predictor.module import (
+        TRANSPORT_INPUT_VARS,
+    )
     from transport_study.power_balance_transfer.power_balance_study import (
         PowerBalanceStudy,
     )
     from transport_study.transport_transfer.transport_transfer_study import (
-        TRANSPORT_INPUT_VARS,
         TransportStudy,
     )
 
@@ -243,14 +251,13 @@ def test_real_debug_segments_match_merged_dataloader(study_rel, case_name):
     if study_cls is PowerBalanceStudy:
         dataloader_config = {
             "target_vars": ["energy_mhd_MJ", "power_ohm_MW", "power_radiated_MW", "ds_source_idx"],
-            "state_vars": ["energy_mhd_MJ"],
+            "state_vars": ["energy_mhd_MJ", "ds_source_idx"],
             "extra_vars": None,
-            "history_vars": ["energy_mhd_MJ"],
+            "history_vars": list(PowerBalanceTransformer.HISTORY_VARS),
         }
         input_vars = ["ip_MA", "b_geo", "geometric_axis_r", "minor_radius", "elongation", "n_e_line_average_1e20", "power_additional_MW"]
     else:
         from transport_study.transport_transfer.transport_transfer_study import (
-            TRANSPORT_PROFILE_TARGETS,
             TRANSPORT_STATE_VARS,
             TRANSPORT_TARGET_VARS,
         )
@@ -259,7 +266,7 @@ def test_real_debug_segments_match_merged_dataloader(study_rel, case_name):
             "target_vars": TRANSPORT_TARGET_VARS,
             "state_vars": TRANSPORT_STATE_VARS,
             "extra_vars": ["power_ohm_MW", "power_radiated_MW"],
-            "history_vars": TRANSPORT_PROFILE_TARGETS,
+            "history_vars": list(TransportPredictorTransformer.HISTORY_VARS),
         }
         input_vars = list(TRANSPORT_INPUT_VARS)
     dataloader_config |= {

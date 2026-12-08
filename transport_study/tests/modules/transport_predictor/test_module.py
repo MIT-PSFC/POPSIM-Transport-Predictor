@@ -135,14 +135,16 @@ def test_env_get_trainable_selections(transformer_module, sciml_module, torax_mo
     For transfer it returns only last-layer leaves (transformer head, the three torax MLPs, sciml-taue-shape taue/profile last layers).
     For sciml-taue-shape with freeze_submodules only the p_oh / p_rad predictors drop out,
     the tau_E network and the profile predictor still train.
-    For the transformer at da=none the selection is exactly feature_embed, profile_embed, pos_embed, attention and head.
+    For the transformer at da=none the selection is every float array of the model but the normalizer statistics.
     """
-    # Transformer, da=none: exactly the five architecture components
+    # Transformer, da=none: every float array but the normalizer statistics
     sel_tf = TransportPredictorEnv(module=transformer_module, domain_adaptation=None).get_trainable()
-    assert sorted(sel_tf.keys()) == ["attention", "feature_embed", "head", "pos_embed", "profile_embed"]
-    assert _leaf_in_selection(sel_tf, transformer_module.pos_embed)
-    for leaf in _normalizer_leaves(transformer_module):
-        assert not _leaf_in_selection(sel_tf, leaf)
+    selection_ids = {id(leaf) for leaf in jax.tree_util.tree_leaves(sel_tf)}
+    float_arrays = eqx.filter(transformer_module, eqx.is_inexact_array)
+    float_array_ids = {id(leaf) for leaf in jax.tree_util.tree_leaves(float_arrays)}
+    normalizer_ids = {id(leaf) for leaf in _normalizer_leaves(transformer_module)}
+    assert len(normalizer_ids) > 0
+    assert selection_ids == float_array_ids - normalizer_ids
 
     # Transformer, transfer: only the head's last layer
     sel_tf_transfer = TransportPredictorEnv(module=transformer_module, domain_adaptation="transfer").get_trainable()
