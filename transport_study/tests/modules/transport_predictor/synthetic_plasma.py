@@ -149,19 +149,20 @@ def with_random_head(
 
 def fresh_cnn() -> TransportPredictorCNN:
     """Build a small CNN model as init does, the last layer of its head zero"""
-    model_init_config = {"bottleneck_size": 4, "nn_width": 8, "nn_depth": 2, "prng_seed": 0}
+    model_init_config = {"conv_channels": 4, "bottleneck_size": 4, "nn_width": 8, "nn_depth": 2, "prng_seed": 0}
     normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
     return TransportPredictorCNN.init("dd-cnn", model_init_config, RHO, normalizer, None)
 
 
 RESERVOIR_SIZE = 24
+RESERVOIR_SPECTRAL_RADIUS = 0.9
 
 
-def fresh_reservoir(memory_time_ms: float = 5.0) -> TransportPredictorReservoir:
+def fresh_reservoir(memory_time_ms: float = 20.0) -> TransportPredictorReservoir:
     """Build a small reservoir model as init does, its readout zero"""
     model_init_config = {
         "reservoir_size": RESERVOIR_SIZE,
-        "spectral_radius": 0.9,
+        "spectral_radius": RESERVOIR_SPECTRAL_RADIUS,
         "input_scaling": 0.5,
         "memory_time_ms": memory_time_ms,
         "prng_seed": 0,

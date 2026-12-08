@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from popsim.ml.train_config import load_dict
+from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.config import load_config
 from transport_study.modules.attention_block import history_buffer_len
@@ -123,3 +124,17 @@ def test_swept_history_buffer_within_dataloader_history():
     assert longest_buffer_lens, "no sweep varies history_len"
     sweeps_beyond_history = {sweep: longest for sweep, longest in longest_buffer_lens.items() if longest > HISTORY_LENGTH}
     assert not sweeps_beyond_history, f"history buffer longer than HISTORY_LENGTH = {HISTORY_LENGTH}: {sweeps_beyond_history}"
+
+
+def test_swept_reservoir_memory_within_dataloader_history():
+    """A reservoir warmed on the attached history is driven over at least two of its memory times, and its spectral radius is below 1"""
+    history_duration_ms = 1e3 * UNIFORM_TIMEBASE_DT * HISTORY_LENGTH
+    reservoir_sweeps = []
+    for _, path in SWEEP_CONFIG_PATHS:
+        cfg = load_dict(str(path))
+        model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
+        if "memory_time_ms" in model_init_parameters:
+            reservoir_sweeps.append(path.stem)
+            assert model_init_parameters["memory_time_ms"]["max"] <= history_duration_ms / 2, path.name
+            assert model_init_parameters["spectral_radius"]["max"] < 1.0, path.name
+    assert reservoir_sweeps, "no sweep varies memory_time_ms"

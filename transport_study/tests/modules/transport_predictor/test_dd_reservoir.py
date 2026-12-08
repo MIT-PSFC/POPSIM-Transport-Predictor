@@ -24,6 +24,7 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     N_RHO,
     NE0,
     RESERVOIR_SIZE,
+    RESERVOIR_SPECTRAL_RADIUS,
     TE0,
     fresh_reservoir,
     make_inputs,
@@ -83,20 +84,29 @@ def test_reservoir_warmed_on_valid_history_rows_alone():
     np.testing.assert_array_equal(np.asarray(state_shot_start.reservoir), 0.0)
 
 
-def test_leak_alone_forgets_in_memory_time():
-    """Without input, recurrent, and bias weights the reservoir falls by 1 / e over one memory time of 1 [ms] steps"""
-    memory_time_ms = 5.0
+def test_linear_reservoir_forgets_in_memory_time_at_bound():
+    """Recurrent weights with every eigenvalue at the spectral radius forget a small undriven state by 1 / e in one memory time
+
+    That is the slowest reservoir the bound of the leak allows, and a memory time no leak can reach gives a leak of 1.
+    """
+    memory_time_ms = 20.0
     module = fresh_reservoir(memory_time_ms)
-    zero_weights = (jnp.zeros_like(module.w_in), jnp.zeros_like(module.w_res), jnp.zeros_like(module.res_bias))
-    leak_only = eqx.tree_at(lambda m: (m.w_in, m.w_res, m.res_bias), module, zero_weights)
+    assert 0.0 < module.leak_rate < 1.0
+    w_res_at_bound = RESERVOIR_SPECTRAL_RADIUS * jnp.eye(RESERVOIR_SIZE)
+    undriven_weights = (jnp.zeros_like(module.w_in), w_res_at_bound, jnp.zeros_like(module.res_bias))
+    undriven = eqx.tree_at(lambda m: (m.w_in, m.w_res, m.res_bias), module, undriven_weights)
     obs = make_observations()
-    state = TransportPredictorEnv(module=leak_only, domain_adaptation=None).create_state(obs, obs)
-    reservoir_start = jnp.linspace(-1.0, 1.0, RESERVOIR_SIZE)
+    state = TransportPredictorEnv(module=undriven, domain_adaptation=None).create_state(obs, obs)
+    # Small enough that every tanh is linear to rounding
+    reservoir_start = 1e-9 * jnp.linspace(-1.0, 1.0, RESERVOIR_SIZE)
     state = state.replace(reservoir=reservoir_start)
     inputs = make_inputs()
     for _ in range(int(memory_time_ms)):
-        state, _ = leak_only(state, inputs)
-    np.testing.assert_allclose(np.asarray(state.reservoir), np.asarray(reservoir_start) / np.e, rtol=1e-12)
+        state, _ = undriven(state, inputs)
+    np.testing.assert_allclose(np.asarray(state.reservoir), np.asarray(reservoir_start) / np.e, rtol=1e-9)
+
+    module_fast = fresh_reservoir(memory_time_ms=1.0)
+    assert module_fast.leak_rate == 1.0
 
 
 def test_fresh_reservoir_holds_measured_profile_while_reservoir_moves():

@@ -52,15 +52,23 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
     The gradient of a readout weight is smaller by the reservoir size too,
     and Adam steps by less than the learning rate once its eps is above that gradient.
 
-    The leak is set by a memory time: leak = 1 - exp(-UNIFORM_TIMEBASE_DT / memory time),
-    so the leak alone lets a state decay by 1 / e in one memory time whatever the step of the data.
-    The recurrent weights hold a state longer, about memory time / (1 - spectral radius) while the tanh is near linear.
+    The leak is set by a memory time, an upper bound of the time over which the reservoir forgets a state.
+    With every tanh in its linear range a step multiplies a state by (1 - leak) I + leak w_res,
+    whose eigenvalues are at most 1 - leak (1 - spectral radius) in magnitude,
+    and the leak is the one that makes this bound exp(-UNIFORM_TIMEBASE_DT / memory time):
+    leak = (1 - exp(-UNIFORM_TIMEBASE_DT / memory time)) / (1 - spectral radius).
+    So a state falls by at least 1 / e per memory time once its transient is over.
+    The drawn weights forget faster than the bound, which only an eigenvalue at the spectral radius on the positive real axis reaches,
+    and the update is not normal, so the first 1 / e of a state can take longer than one memory time.
+    The spectral radius, which must be below 1, sets how much of the memory the recurrent weights hold and how much the leak.
+    Where a leak of 1 cannot forget that fast (a memory time below UNIFORM_TIMEBASE_DT / -ln(spectral radius), 19.5 [ms] at 0.95),
+    the leak is 1 and the recurrent weights alone set the memory, whatever the memory time.
 
     The reservoir of a sample starts at zero and is driven over the measured steps before the sample, valid rows only
     (the dataloader marks the rows before the start of a shot invalid).
     So a training segment within a shot starts warm, and a whole-shot sample starts from zero at the start of its shot.
-    The warm-up covers the attached history alone,
-    so a reservoir that remembers longer starts a segment within a shot colder than a whole-shot rollout carries it at the same time.
+    The sweep keeps the memory time at or below half the attached history (test_sweep_configs),
+    so the warm-up of a segment within a shot is at least twice the memory time.
     """
 
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-reservoir": "Data-driven reservoir"}
@@ -116,7 +124,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
             "reservoir_size": 128,  # Reservoir vector dimension
             "spectral_radius": 0.9,  # Largest eigenvalue magnitude of the recurrent weights
             "input_scaling": 0.5,  # Scale of the random input weights and bias
-            "memory_time_ms": 25.0,  # Time over which the leak alone lets a state decay by 1 / e [ms]
+            "memory_time_ms": 25.0,  # Upper bound of the time over which the linear reservoir forgets a state by 1 / e [ms]
         }
 
     @classmethod
@@ -130,6 +138,9 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
     ) -> "TransportPredictorReservoir":
         reservoir_size = model_init_config["reservoir_size"]
         input_scaling = model_init_config["input_scaling"]
+        spectral_radius = model_init_config["spectral_radius"]
+        if not 0.0 < spectral_radius < 1.0:
+            raise ValueError(f"spectral_radius must be between 0 and 1 for the reservoir to forget, got {spectral_radius}")
         rhogrid_tuple = static_rhogrid(rhogrid)
         n_rho = len(rhogrid_tuple)
         # The drive is the peak-normalized [ne | te] points, then the scalar inputs: the two peaks and the features
@@ -146,7 +157,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
         w_in = jnp.concatenate([w_profile, w_scalar], axis=1)
         w_res_dense = jax.random.normal(key_res, (reservoir_size, reservoir_size))
         w_res_sparse = sparse_rows(key_res_sparse, w_res_dense, RESERVOIR_ROW_NONZEROS)
-        w_res = scaled_to_spectral_radius(w_res_sparse, model_init_config["spectral_radius"])
+        w_res = scaled_to_spectral_radius(w_res_sparse, spectral_radius)
         res_bias_unit = jax.random.uniform(key_bias, (reservoir_size,), minval=-1.0, maxval=1.0)
         res_bias = input_scaling * res_bias_unit
 
@@ -154,8 +165,9 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
         readout = eqx.nn.Linear(reservoir_size, 2 * n_rho + 2, key=key_readout)
         readout_zeroed = zeroed_linear(readout)
         memory_time_s = 1e-3 * model_init_config["memory_time_ms"]
-        leak_decay = math.exp(-UNIFORM_TIMEBASE_DT / memory_time_s)
-        leak_rate = 1.0 - leak_decay
+        memory_decay = math.exp(-UNIFORM_TIMEBASE_DT / memory_time_s)
+        leak_rate_unbounded = (1.0 - memory_decay) / (1.0 - spectral_radius)
+        leak_rate = min(leak_rate_unbounded, 1.0)
         return cls(
             model_type=model_type,
             normalizer=normalizer,

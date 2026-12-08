@@ -19,22 +19,25 @@ from transport_study.modules.transport_predictor.module import (
     zeroed_linear,
 )
 
-# Output channels of the two convolution blocks over the profile
-CONV_CHANNELS = (16, 32)
+# Output channels of the two convolution blocks over the profile, as multiples of conv_channels
+CONV_CHANNEL_MULTIPLES = (1, 2)
 CONV_KERNEL_SIZE = 3
+# Slope of the convolution activation below 0, so a unit that starts off keeps a gradient.
+# With a plain ReLU the whole encoding of a plasma starts at zero in about 1 of 1000 inits at conv_channels 4, and in 1 of 5 at 1
+CONV_LEAK_SLOPE = 0.01
 POOL_SIZE = 2
 # use_ceil keeps a last window shorter than POOL_SIZE, so no point of the profile is dropped
 PROFILE_POOL = eqx.nn.MaxPool1d(kernel_size=POOL_SIZE, stride=POOL_SIZE, use_ceil=True)
 
 
-def _encoded_profile_size(n_rho: int) -> int:
+def _encoded_profile_size(n_rho: int, conv_channels: int) -> int:
     """Flattened size of a profile of n_rho points after the convolution blocks, each an unpadded convolution and a max pool"""
     num_points = n_rho
-    for _ in CONV_CHANNELS:
+    for _ in CONV_CHANNEL_MULTIPLES:
         num_points_convolved = num_points - (CONV_KERNEL_SIZE - 1)
         # Ceiling division, the pool keeps a last short window
         num_points = -(-num_points_convolved // POOL_SIZE)
-    return CONV_CHANNELS[-1] * num_points
+    return CONV_CHANNEL_MULTIPLES[-1] * conv_channels * num_points
 
 
 class TransportPredictorCNN(TransportPredictorDataDriven):
@@ -44,7 +47,8 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
     Each step
     1: derive the normalized transport features of the current step from the current profiles and the inputs
     2: the peak-normalized ne and te profiles are the two channels of a 1D signal over rho,
-    encoded by two blocks of an unpadded convolution, a ReLU, and a max pool (51 points to 25 to 12),
+    encoded by two blocks of an unpadded convolution, a leaky ReLU, and a max pool (51 points to 25 to 12),
+    the first of conv_channels channels and the second of twice as many,
     the pool keeping a last short window so that every point of the profile reaches the encoding
     3: a linear bottleneck reads the flattened encoding
     4: an MLP head reads the bottleneck, the features, and the two profile peaks,
@@ -73,7 +77,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
         encoding = profile_channels
         for conv in self.conv_blocks:
             convolved = conv(encoding)
-            activated = jax.nn.relu(convolved)
+            activated = jax.nn.leaky_relu(convolved, negative_slope=CONV_LEAK_SLOPE)
             encoding = PROFILE_POOL(activated)
         return encoding.reshape(-1)
 
@@ -103,6 +107,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
     @classmethod
     def model_init_defaults(cls, model_type: str) -> dict:
         return {
+            "conv_channels": 16,  # Channels of the first convolution block, the second has twice as many
             "bottleneck_size": 16,  # Width of the linear layer that reads the encoded profiles
             **NN_INIT_DEFAULTS,
         }
@@ -116,20 +121,22 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
         normalizer: FeatureNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictorCNN":
+        conv_channels = model_init_config["conv_channels"]
         bottleneck_size = model_init_config["bottleneck_size"]
         rhogrid_tuple = static_rhogrid(rhogrid)
         n_rho = len(rhogrid_tuple)
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
-        key_bottleneck, key_head, *conv_keys = jax.random.split(prng_key, 2 + len(CONV_CHANNELS))
+        key_bottleneck, key_head, *conv_keys = jax.random.split(prng_key, 2 + len(CONV_CHANNEL_MULTIPLES))
 
         conv_blocks = []
         # The ne and te profiles are the two input channels
         in_channels = 2
-        for out_channels, conv_key in zip(CONV_CHANNELS, conv_keys, strict=True):
+        for channel_multiple, conv_key in zip(CONV_CHANNEL_MULTIPLES, conv_keys, strict=True):
+            out_channels = channel_multiple * conv_channels
             conv = eqx.nn.Conv1d(in_channels, out_channels, kernel_size=CONV_KERNEL_SIZE, key=conv_key)
             conv_blocks.append(conv)
             in_channels = out_channels
-        encoded_size = _encoded_profile_size(n_rho)
+        encoded_size = _encoded_profile_size(n_rho, conv_channels)
         bottleneck = eqx.nn.Linear(encoded_size, bottleneck_size, key=key_bottleneck)
         head = eqx.nn.MLP(
             # The bottleneck, the features, and the ne and te peaks

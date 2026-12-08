@@ -13,6 +13,7 @@ import pytest
 import xarray as xr
 from popsim.ml.dataloading import DEFAULT_HISTORY_DIM
 from popsim.simulate import StepperType
+from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import RADIAL_DIM
 from transport_study.modules.normalization import (
@@ -29,6 +30,7 @@ from transport_study.modules.transport_predictor.dd_transformer import (
     TransportPredictorTransformer,
 )
 from transport_study.modules.transport_predictor.module import (
+    LOG_TAU_MULTIPLIER_LIMIT,
     MIN_PROFILE,
     MIN_W_MJ,
     N_TRANSPORT_NN_INPUTS,
@@ -238,6 +240,30 @@ def test_positive_profiles_leak_below_the_floor():
 
     gradient = jax.grad(floored_sum)(profile)
     np.testing.assert_allclose(np.asarray(gradient), [PROFILE_LEAK_SLOPE] * 3 + [1.0] * 3)
+
+
+def test_runaway_time_scale_output_keeps_profiles_moving(transformer_module):
+    """Time scale outputs far past their limits still move both profiles and leave the change outputs a gradient"""
+    n_rho = len(RHO)
+    profile = jnp.asarray(NE0 + 0.1)
+    profile_changes = jnp.full(2 * n_rho, 0.5)
+    tau_longest_s = TAU_REF_S * np.exp(LOG_TAU_MULTIPLIER_LIMIT)
+
+    def advanced_profile_sum(changes, log_tau_multipliers):
+        change_outputs = jnp.concatenate([changes, log_tau_multipliers])
+        ne_next, te_next, _ = transformer_module.advanced_profiles(profile, profile, change_outputs)
+        return jnp.sum(ne_next) + jnp.sum(te_next)
+
+    # ne at the longest time scale and te at the shortest, one step of the data, then the other way round
+    for runaway_outputs, tau_limits_s in (
+        ((1e3, -1e3), (tau_longest_s, UNIFORM_TIMEBASE_DT)),
+        ((-1e3, 1e3), (UNIFORM_TIMEBASE_DT, tau_longest_s)),
+    ):
+        log_tau_multipliers = jnp.asarray(runaway_outputs)
+        change_gradient = jax.grad(advanced_profile_sum)(profile_changes, log_tau_multipliers)
+        change_gradient_host = np.asarray(change_gradient)
+        np.testing.assert_allclose(change_gradient_host[:n_rho], UNIFORM_TIMEBASE_DT / tau_limits_s[0], rtol=1e-12)
+        np.testing.assert_allclose(change_gradient_host[n_rho:], UNIFORM_TIMEBASE_DT / tau_limits_s[1], rtol=1e-12)
 
 
 @requires_sample_data

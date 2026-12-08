@@ -25,7 +25,8 @@ def test_sparse_rows_scaled_to_spectral_radius():
     weights_scaled = scaled_to_spectral_radius(weights_sparse, 0.7)
     eigenvalues = np.linalg.eigvals(np.asarray(weights_scaled))
     largest_magnitude = np.max(np.abs(eigenvalues))
-    np.testing.assert_allclose(largest_magnitude, 0.7, rtol=1e-10)
+    # The module reads the magnitude from matrix products, the eigenvalue solve here is the independent check
+    np.testing.assert_allclose(largest_magnitude, 0.7, rtol=1e-7)
     np.testing.assert_array_equal(np.asarray(weights_scaled) != 0, mask_kept)
 
 

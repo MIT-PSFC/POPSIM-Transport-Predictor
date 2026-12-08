@@ -1,4 +1,5 @@
 import abc
+import math
 from typing import ClassVar
 
 import chex
@@ -9,7 +10,7 @@ import numpy as np
 import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, no_save_field
-from popsim.math_utils import safe_log
+from popsim.math_utils import identity_clamp, safe_log
 from popsim.ml.dataloading import HISTORY_VALID_VAR, HISTORY_VAR_SUFFIX
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
@@ -374,6 +375,14 @@ def peak_normalized_rows(profiles: Array, n_rho: int) -> Array:
     return jnp.concatenate([ne_rows / ne_peaks, te_rows / te_peaks, ne_peaks, te_peaks], axis=1)
 
 
+# Largest magnitude of the log multipliers of TAU_REF_S into the time scales of the data-driven models:
+# the shortest time scale is one step of the data, at which a profile takes its whole change in a step,
+# and the longest is as far above TAU_REF_S, 2.5 [s]
+LOG_TAU_MULTIPLIER_LIMIT = math.log(TAU_REF_S / UNIFORM_TIMEBASE_DT)
+# A log multiplier further than this from both limits is unchanged (popsim identity_clamp)
+LOG_TAU_MULTIPLIER_KNEE_WIDTH = 1.0
+
+
 def zeroed_linear(linear: eqx.nn.Linear) -> eqx.nn.Linear:
     """Return the layer with a zero weight and a zero bias
 
@@ -421,12 +430,25 @@ class TransportPredictorDataDriven(TransportPredictor):
         The next profile is the current one plus UNIFORM_TIMEBASE_DT / tau times its change, kept positive by the leaky floor.
         The change is in profile units, not relative to the current profile, so a profile that got small can still grow back.
         The time scales let the network learn a confinement-like time per channel.
+        The log multipliers are bounded to -LOG_TAU_MULTIPLIER_LIMIT to LOG_TAU_MULTIPLIER_LIMIT by popsim identity_clamp,
+        unchanged further than LOG_TAU_MULTIPLIER_KNEE_WIDTH from both limits.
+        A step moves a profile by UNIFORM_TIMEBASE_DT / tau times its change, and the gradient of the change outputs carries the same factor,
+        so at the longest time scale the profiles still move and the change outputs keep a fiftieth of their gradient at TAU_REF_S.
+        A log multiplier past a knee keeps a gradient that falls as exp(-overshoot), so a time scale deep in a limit stays there.
+        Only change / tau moves a profile and the change is not bounded, so the bound excludes no evolution.
         """
         n_rho = len(self.rhogrid)
         ne_change = change_outputs[:n_rho]
         te_change = change_outputs[n_rho : 2 * n_rho]
-        tau_ne_s = TAU_REF_S * jnp.exp(change_outputs[2 * n_rho])
-        tau_te_s = TAU_REF_S * jnp.exp(change_outputs[2 * n_rho + 1])
+        log_tau_multipliers = identity_clamp(
+            change_outputs[2 * n_rho : 2 * n_rho + 2],
+            -LOG_TAU_MULTIPLIER_LIMIT,
+            LOG_TAU_MULTIPLIER_LIMIT,
+            LOG_TAU_MULTIPLIER_KNEE_WIDTH,
+            LOG_TAU_MULTIPLIER_KNEE_WIDTH,
+        )
+        tau_ne_s = TAU_REF_S * jnp.exp(log_tau_multipliers[0])
+        tau_te_s = TAU_REF_S * jnp.exp(log_tau_multipliers[1])
         ne_next = ne_now + UNIFORM_TIMEBASE_DT / tau_ne_s * ne_change
         te_next = te_now + UNIFORM_TIMEBASE_DT / tau_te_s * te_change
         # Floored values are carried on so the state stays physical

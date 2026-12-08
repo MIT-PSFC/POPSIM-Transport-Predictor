@@ -11,15 +11,17 @@ parameters:
     parameters:
       reservoir_size:
         values: [16, 32, 64, 128, 256, 512, 1024, 1920]
+      # Below 1: it sets how much of the memory the recurrent weights hold, the leak takes the rest
       spectral_radius:
         distribution: uniform
         min: 0.5
-        max: 1.2
+        max: 0.95
       input_scaling:
         distribution: log_uniform_values
         min: 0.05
         max: 2.0
-      # Time over which the leak alone lets a state decay by 1 / e [ms], the leak is 1 - exp(-1 ms / memory time).
+      # Upper bound of the time over which the linear reservoir forgets a state by 1 / e [ms], recurrent weights and leak together.
+      # Below 1 ms / -ln(spectral radius), 19.5 ms at 0.95, the leak is 1 and the recurrent weights alone set the memory.
       # At most half the 200 steps of measured history a sample is warmed on
       memory_time_ms:
         distribution: log_uniform_values
@@ -27,11 +29,13 @@ parameters:
         max: 100.0
   optimizer_config:
     parameters:
-      # Two decades up to 1e-1, the first apsdpp power balance launch tuned lr0 into the top third of [1e-5, 1e-2]
+      # A step moves every change output by about lr0 at any reservoir size, the two log time scales among them.
+      # At 3e-2 both time scales lengthen severalfold and the loss stalls near that of holding the measured profile,
+      # so the two decades end at 1e-2
       lr0:
         distribution: log_uniform_values
         min: 1.0e-4
-        max: 1.0e-1
+        max: 1.0e-2
       # Final learning rate as a fraction of lr0, never above it
       lrf_frac:
         distribution: log_uniform_values

@@ -136,9 +136,9 @@ DOMAIN_ADAPTATION_METHODS = (None, "weighted", "addition", "transfer")
 MODEL_SIZES = ("sweep", "min", "max", "half", "quarter", "eighth")
 BASE_MODEL_SIZE = "sweep"
 # The hyperparameters min / max move to the ends of their sweep grids
-SIZE_HYPERPARAMETERS = ("nn_width", "nn_depth", "d_model", "reservoir_size", "bottleneck_size")
+SIZE_HYPERPARAMETERS = ("nn_width", "nn_depth", "d_model", "reservoir_size", "bottleneck_size", "conv_channels")
 # The ones the width sizes divide, depth stays tuned
-WIDTH_HYPERPARAMETERS = ("nn_width", "d_model", "reservoir_size", "bottleneck_size")
+WIDTH_HYPERPARAMETERS = ("nn_width", "d_model", "reservoir_size", "bottleneck_size", "conv_channels")
 # What each width size divides the tuned widths by
 WIDTH_DIVISORS = {"half": 2, "quarter": 4, "eighth": 8}
 
