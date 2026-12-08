@@ -106,7 +106,7 @@ def _pred_and_targ(fresh: float, offset: float = 0.3, grad_offset: float = 0.0, 
     """Single-timeslice prediction/target pair with a nonzero profile residual.
 
     fresh sets the fresh_profile flag on the target side. pred_extra sets
-    extra Output fields by name (the sciml anchor predictions).
+    extra Output fields by name (the sciml-taue-shape anchor predictions).
     """
     pred = Output(
         ne=jnp.asarray(NE_TARG + offset),

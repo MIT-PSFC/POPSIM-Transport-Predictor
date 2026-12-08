@@ -18,7 +18,7 @@ def _config(tmp_path, **overrides) -> PowerBalanceStudy.Config:
         target_device="cmod-high",
         working_dir_base=tmp_path / "working_dir_base",
         training_datasets=("cmod-low",),
-        model_types=("mlp",),
+        model_types=("dd-mlp",),
         domain_adaptation_methods=("none",),
         num_target_shots_options=(0,),
         target_test_set_size=60,

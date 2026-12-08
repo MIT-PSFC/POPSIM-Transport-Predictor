@@ -289,9 +289,9 @@ def test_torax_absorption_fraction_nn(torax_module):
     # 0.9 in the shared config skeleton, never overridden by their provider
     assert TORAX_CONFIG_BASE["sources"]["generic_heat"]["absorption_fraction"] == 0.9
     assert make_transport_torax_config("constant")["sources"]["generic_heat"]["absorption_fraction"] == 0.9
-    profile_config = {**ProfilePredictorSciMLTorax.model_init_defaults("torax-constant"), "geometry_builder": "circular"}
+    profile_config = {**ProfilePredictorSciMLTorax.model_init_defaults("sciml-torax-constant"), "geometry_builder": "circular"}
     profile_normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
-    profile_module = ProfilePredictorSciMLTorax.init("torax-constant", profile_config, RHO, profile_normalizer, None)
+    profile_module = ProfilePredictorSciMLTorax.init("sciml-torax-constant", profile_config, RHO, profile_normalizer, None)
     profile_inputs = inputs.to_profile_predictor_inputs(rho=jnp.asarray(RHO), beta_tor_norm=1.5)
     profile_coeffs = profile_module.nn_coefficients(profile_inputs)
     profile_provider = profile_module.build_provider(profile_inputs, profile_coeffs)

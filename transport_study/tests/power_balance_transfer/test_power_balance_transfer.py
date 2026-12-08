@@ -47,7 +47,7 @@ def _make_config(study_name: str, **overrides) -> PowerBalanceStudy.Config:
         patience=2,
         # One seed, so every case trains once as before seeds
         num_seeds=1,
-        model_types=("sciml-taue-nn", "mlp"),
+        model_types=("sciml-taue-nn", "dd-mlp"),
         training_datasets=("cmod-low1", "cmod-low1_cmod-low2"),
         data_normalization_methods=("coral",),
         domain_adaptation_methods=(None, "weighted", "addition", "transfer"),
@@ -102,7 +102,7 @@ def test_power_balance_transfer_cases(tmp_path):
         _make_config(
             "xfer_test",
             working_dir_base=tmp_path,
-            model_types=("sciml-taue-nn", "mlp", "transformer"),
+            model_types=("sciml-taue-nn", "dd-mlp", "dd-transformer"),
             data_normalization_methods=("raw", "coral"),
             freeze_submodules_options=(True, False),
             num_target_shots_options=(0, 1),
@@ -131,7 +131,7 @@ def test_power_balance_transfer_cases(tmp_path):
 
     # Models without submodules only get one freeze variant
     for case in study.cases:
-        if case.model_type in ("mlp", "transformer"):
+        if case.model_type in ("dd-mlp", "dd-transformer"):
             assert case.freeze_submodules == config.hyperparam_freeze_submodules
 
     # No impossible cases survive
@@ -155,7 +155,7 @@ def test_power_balance_transfer_cases(tmp_path):
     # For every case, check the prereqs match the hand-derived expectation
     for case in study.cases:
         if case.is_hyperparam_case():
-            if case.model_type in ("p_oh", "p_rad", "mlp", "transformer"):
+            if case.model_type in ("p_oh", "p_rad", "dd-mlp", "dd-transformer"):
                 assert case.prereqs is None, f"Hyperparameter case {case} should have no prereqs, has {case.prereqs}"
                 continue
             expected_prereqs = _submodule_prereqs(case)
@@ -242,7 +242,7 @@ def test_addition_no_device_weights(tmp_path):
         _make_config(
             "test_addition_no_device_weights",
             working_dir_base=tmp_path,
-            model_types=("mlp",),
+            model_types=("dd-mlp",),
             training_datasets=("cmod-low1_cmod-low2",),
             domain_adaptation_methods=("weighted", "addition"),
             num_target_shots_options=(3,),
@@ -251,7 +251,7 @@ def test_addition_no_device_weights(tmp_path):
 
     def _case(domain_adaptation):
         return PowerBalanceStudy.Case(
-            model_type="mlp",
+            model_type="dd-mlp",
             training_data="cmod-low1_cmod-low2",
             data_normalization="coral",
             domain_adaptation=domain_adaptation,
@@ -299,7 +299,7 @@ def test_transformer_training():
     study = PowerBalanceStudy(
         _make_config(
             "test_transformer_training",
-            model_types=("transformer",),
+            model_types=("dd-transformer",),
             training_datasets=("cmod-low1",),
             domain_adaptation_methods=(None,),
             num_target_shots_options=(0,),
@@ -307,7 +307,7 @@ def test_transformer_training():
     )
 
     case = PowerBalanceStudy.Case(
-        model_type="transformer",
+        model_type="dd-transformer",
         training_data="cmod-low1",
         data_normalization="coral",
         domain_adaptation=None,
@@ -403,7 +403,7 @@ def test_transfer_weights():
     study = PowerBalanceStudy(
         _make_config(
             "test_transfer_weights",
-            model_types=("mlp",),
+            model_types=("dd-mlp",),
             training_datasets=("cmod-low1_cmod-low2",),
             domain_adaptation_methods=("transfer",),
             num_target_shots_options=(3,),
@@ -411,7 +411,7 @@ def test_transfer_weights():
     )
 
     case_transfer = PowerBalanceStudy.Case(
-        model_type="mlp",
+        model_type="dd-mlp",
         training_data="cmod-low1_cmod-low2",
         data_normalization="coral",
         domain_adaptation="transfer",

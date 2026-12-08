@@ -28,7 +28,7 @@ def test_diverged_segment_masked_not_skipped(synthetic_device_stores, tmp_path, 
             target_device="mast",
             target_test_set_size=1,
             training_datasets=("cmod",),
-            model_types=("transformer",),
+            model_types=("dd-transformer",),
             domain_adaptation_methods=("none", "weighted"),
             num_target_shots_options=(1,),
         )

@@ -31,7 +31,7 @@ def loaded_config():
 
 def _case(**overrides):
     kwargs = {
-        "model_type": "shape-init-pca",
+        "model_type": "sciml-shape-pca",
         "training_data": "cmod-low1",
         "domain_adaptation": None,
         "freeze_shapes": True,
@@ -42,51 +42,51 @@ def _case(**overrides):
 
 
 def test_source_trained_case_name(loaded_config):
-    assert str(_case()) == "case.shape-init-pca.td_cmod-low1.norm_physics.freeze_True.geom_circular"
+    assert str(_case()) == "case.sciml-shape-pca.td_cmod-low1.norm_physics.freeze_True.geom_circular"
 
 
 def test_exnihilo_case_name(loaded_config):
-    case = _case(model_type="mlp", training_data="exnihilo", num_target_shots=7)
-    assert str(case) == "case.mlp.td_exnihilo.norm_physics.freeze_True.geom_circular.targ_7"
+    case = _case(model_type="dd-mlp", training_data="exnihilo", num_target_shots=7)
+    assert str(case) == "case.dd-mlp.td_exnihilo.norm_physics.freeze_True.geom_circular.targ_7"
 
 
 def test_domain_adaptation_case_name(loaded_config):
-    case = _case(model_type="torax-gyrobohm", domain_adaptation="addition", num_target_shots=10)
-    assert str(case) == "case.torax-gyrobohm.td_cmod-low1.norm_physics.freeze_True.geom_circular.targ_10.da_addition"
+    case = _case(model_type="sciml-torax-gyrobohm", domain_adaptation="addition", num_target_shots=10)
+    assert str(case) == "case.sciml-torax-gyrobohm.td_cmod-low1.norm_physics.freeze_True.geom_circular.targ_10.da_addition"
 
 
 def test_weighted_case_name(loaded_config):
     case = _case(data_normalization="physics-coral", domain_adaptation="weighted", num_target_shots=3)
-    assert str(case) == "case.shape-init-pca.td_cmod-low1.norm_physics-coral.freeze_True.geom_circular.targ_3.da_weighted"
+    assert str(case) == "case.sciml-shape-pca.td_cmod-low1.norm_physics-coral.freeze_True.geom_circular.targ_3.da_weighted"
 
 
 def test_model_size_case_name(loaded_config):
     # The base size leaves no token, every other size follows the geom_ token
     case = _case(domain_adaptation="weighted", num_target_shots=3, model_size="min")
-    assert str(case) == "case.shape-init-pca.td_cmod-low1.norm_physics.freeze_True.geom_circular.size_min.targ_3.da_weighted"
+    assert str(case) == "case.sciml-shape-pca.td_cmod-low1.norm_physics.freeze_True.geom_circular.size_min.targ_3.da_weighted"
 
 
 def test_target_shot_order_case_name(loaded_config):
-    case = _case(model_type="mlp", training_data="exnihilo", num_target_shots=7, target_shot_order="descending")
-    assert str(case) == "case.mlp.td_exnihilo.norm_physics.freeze_True.geom_circular.targ_7.order_descending"
+    case = _case(model_type="dd-mlp", training_data="exnihilo", num_target_shots=7, target_shot_order="descending")
+    assert str(case) == "case.dd-mlp.td_exnihilo.norm_physics.freeze_True.geom_circular.targ_7.order_descending"
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
         {},
-        {"model_type": "mlp", "training_data": "exnihilo", "num_target_shots": 7},
-        {"model_type": "torax-gyrobohm", "domain_adaptation": "transfer", "num_target_shots": 3},
+        {"model_type": "dd-mlp", "training_data": "exnihilo", "num_target_shots": 7},
+        {"model_type": "sciml-torax-gyrobohm", "domain_adaptation": "transfer", "num_target_shots": 3},
         {"data_normalization": "physics-coral", "domain_adaptation": "weighted", "num_target_shots": 3},
-        {"model_type": "torax-qlknn", "geometry_builder": "miller", "domain_adaptation": "addition", "num_target_shots": 1},
+        {"model_type": "sciml-torax-qlknn", "geometry_builder": "miller", "domain_adaptation": "addition", "num_target_shots": 1},
         # Unfrozen shapes leave no freeze token
         {"freeze_shapes": False},
         {"freeze_shapes": False, "domain_adaptation": "transfer", "num_target_shots": 3},
         {"domain_adaptation": "weighted", "num_target_shots": 3, "target_shot_order": "spanning"},
-        {"model_type": "mlp", "training_data": "exnihilo", "num_target_shots": 7, "target_shot_order": "descending"},
+        {"model_type": "dd-mlp", "training_data": "exnihilo", "num_target_shots": 7, "target_shot_order": "descending"},
         {"model_size": "max"},
         {
-            "model_type": "reservoir",
+            "model_type": "dd-randomfeature",
             "domain_adaptation": "weighted",
             "num_target_shots": 3,
             "target_shot_order": "spanning",

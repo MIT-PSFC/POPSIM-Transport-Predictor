@@ -205,12 +205,12 @@ def test_buffer_starts_as_measured_profiles_before_segment(tmp_path, make_synthe
     study = make_synthetic_study(
         TransportStudy,
         store_paths,
-        "transformer",
+        "dd-transformer",
         "addition",
         segment_length=SEGMENT_LENGTH,
         segment_overlap=SEGMENT_LENGTH - SEGMENT_STRIDE,
     )
-    case = next(case for case in study.cases if case.model_type == "transformer" and not case.multiobjective)
+    case = next(case for case in study.cases if case.model_type == "dd-transformer" and not case.multiobjective)
     train_config = study.make_train_config(case)
     _, train_dl, val_dl, _ = TransportPredictorTRB.get_dataloaders(train_config.dataloader_config)
     env = TransportPredictorTRB.model_init(train_dl, train_config.model_init_config)

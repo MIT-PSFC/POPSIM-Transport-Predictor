@@ -25,7 +25,7 @@ def make_config(tmp_path, study_name, parent_study=None, **overrides):
         working_dir_base=tmp_path,
         training_datasets=("cmod-low",),
         domain_adaptation_methods=("none", "weighted"),
-        model_types=("mlp",),
+        model_types=("dd-mlp",),
         data_normalization_methods=("physics",),
         num_target_shots_options=(0, 1),
         target_test_set_size=10,
@@ -58,7 +58,7 @@ def snapshot(directory):
 def test_child_borrows_the_parent_grid_and_trains_only_new_cases(tmp_path):
     parent = build(make_config(tmp_path, "primary"))
     parent_names = set(cases_by_name(parent))
-    child = build(make_config(tmp_path, "secondary", parent_study="primary", model_types=("mlp", "transformer")))
+    child = build(make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer")))
 
     for name, case in cases_by_name(child).items():
         borrowed = name in parent_names
@@ -72,7 +72,7 @@ def test_child_borrows_the_parent_grid_and_trains_only_new_cases(tmp_path):
 def test_child_waits_for_borrowed_cases_and_launches_only_its_own(tmp_path, monkeypatch):
     parent = build(make_config(tmp_path, "primary"))
     parent_cases = list(parent.cases)
-    child = build(make_config(tmp_path, "secondary", parent_study="primary", model_types=("mlp", "transformer")))
+    child = build(make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer")))
 
     launched = []
 
@@ -88,7 +88,7 @@ def test_child_waits_for_borrowed_cases_and_launches_only_its_own(tmp_path, monk
     monkeypatch.setattr(study_module.time, "sleep", parent_finishes_while_child_sleeps)
     child.run_unfinished_cases(skip_tuning=True, enable_parallelism=False)
 
-    assert sorted(launched) == sorted(str(case) for case in child.cases if case.model_type == "transformer")
+    assert sorted(launched) == sorted(str(case) for case in child.cases if case.model_type == "dd-transformer")
     assert child.get_unfinished_cases() == []
     with pytest.raises(RuntimeError, match="must not write it"):
         child.launch_train(parent_cases[0], 0)
@@ -96,15 +96,17 @@ def test_child_waits_for_borrowed_cases_and_launches_only_its_own(tmp_path, monk
 
 def test_tertiary_resolves_each_case_to_the_root_most_claimant(tmp_path):
     build(make_config(tmp_path, "primary"))
-    build(make_config(tmp_path, "secondary", parent_study="primary", model_types=("mlp", "transformer")))
+    build(make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer")))
     tertiary = build(
-        make_config(tmp_path, "tertiary", parent_study="secondary", model_types=("mlp", "transformer"), num_target_shots_options=(0, 1, 3))
+        make_config(
+            tmp_path, "tertiary", parent_study="secondary", model_types=("dd-mlp", "dd-transformer"), num_target_shots_options=(0, 1, 3)
+        )
     )
 
     for case in tertiary.cases:
         if case.num_target_shots == 3:
             expected_home = "tertiary"
-        elif case.model_type == "mlp":
+        elif case.model_type == "dd-mlp":
             expected_home = "primary"
         else:
             expected_home = "secondary"
@@ -113,7 +115,7 @@ def test_tertiary_resolves_each_case_to_the_root_most_claimant(tmp_path):
 
 def test_reset_ancestor_stops_every_descendant(tmp_path):
     primary_cfg = make_config(tmp_path, "primary")
-    secondary_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("mlp", "transformer"))
+    secondary_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer"))
     tertiary_cfg = make_config(tmp_path, "tertiary", parent_study="secondary", num_target_shots_options=(0, 1, 3))
     build(primary_cfg)
     build(secondary_cfg)
@@ -142,12 +144,12 @@ def test_locked_field_mismatch_with_parent_is_refused(tmp_path):
 def test_ancestor_grid_growing_over_a_trained_case_is_a_conflict(tmp_path):
     """Root-first ownership would silently swap the secondary's own case for the primary's, so it raises instead."""
     build(make_config(tmp_path, "primary"))
-    secondary_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("mlp", "transformer"))
+    secondary_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer"))
     secondary = build(secondary_cfg)
-    transformer_case = next(case for case in secondary.cases if case.model_type == "transformer")
+    transformer_case = next(case for case in secondary.cases if case.model_type == "dd-transformer")
     finish(secondary, transformer_case)
 
-    build(make_config(tmp_path, "primary", model_types=("mlp", "transformer"))).record_case_grid()
+    build(make_config(tmp_path, "primary", model_types=("dd-mlp", "dd-transformer"))).record_case_grid()
     with pytest.raises(RuntimeError, match="holds its own copy"):
         build(secondary_cfg)
 
@@ -158,7 +160,7 @@ def test_child_never_writes_into_its_parent(tmp_path):
         finish(parent, case)
     parent_tree = snapshot(tmp_path / "primary")
 
-    child_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("mlp", "transformer"))
+    child_cfg = make_config(tmp_path, "secondary", parent_study="primary", model_types=("dd-mlp", "dd-transformer"))
     child = build(child_cfg)
     child.record_case_grid()
     child.setup_directories()

@@ -13,7 +13,8 @@ from transport_study.transport_transfer.transport_transfer_study import Transpor
 
 
 def test_sciml_power_balance_subtree_runs_at_the_submodule_lr(sciml_module, tmp_path):
-    """The study's submodule_lr_factors keys must name the sciml pytree paths, or the subtree silently trains at the full rate.
+    """The submodule_lr_factors keys of the study must name the pytree paths of sciml-taue-shape,
+    or the subtree silently trains at the full rate.
 
     Adam normalizes the first-step update to the learning rate, so the update ratio between the groups is the factor.
     """

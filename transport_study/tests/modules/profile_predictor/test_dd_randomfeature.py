@@ -47,13 +47,13 @@ def loaded_config():
 def make_module():
     def _make(**overrides) -> ProfilePredictorRandomFeature:
         model_init_config = {
-            **ProfilePredictorRandomFeature.model_init_defaults("reservoir"),
+            **ProfilePredictorRandomFeature.model_init_defaults("dd-randomfeature"),
             "reservoir_size": RESERVOIR_SIZE,
             "prng_seed": 0,
             **overrides,
         }
         normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
-        return ProfilePredictorRandomFeature.init("reservoir", model_init_config, RHO_GRID, normalizer, None)
+        return ProfilePredictorRandomFeature.init("dd-randomfeature", model_init_config, RHO_GRID, normalizer, None)
 
     return _make
 
@@ -99,7 +99,7 @@ def test_reservoir_state_deterministic_and_input_sensitive(make_module):
 def test_reservoir_trainable_getter_only_readout(make_module):
     """The reservoir tensors must never appear in the trainable selection."""
     module = make_module()
-    trainable = ProfilePredictorTRB.get_trainable_getter({"model_type": "reservoir", "domain_adaptation": None})(module)
+    trainable = ProfilePredictorTRB.get_trainable_getter({"model_type": "dd-randomfeature", "domain_adaptation": None})(module)
 
     trainable_ids = {id(leaf) for leaf in trainable}
     nn_ids = {id(leaf) for leaf in jax.tree.leaves(module.nn)}
@@ -122,7 +122,7 @@ def _sample_reservoir_study(study_name: str, working_dir_base) -> ProfileStudy:
         max_ds_size=10,
         max_epochs=2,
         epochs_per_val=1,
-        model_types=("reservoir",),
+        model_types=("dd-randomfeature",),
         data_normalization_methods=("physics-coral",),
         hyperparam_data_normalization="physics-coral",
         training_datasets=("cmod-low1",),
@@ -166,7 +166,7 @@ def test_cached_states_refuse_other_reservoir(cached_reservoir_run):
     train_config, train_dl, _, module = cached_reservoir_run
     other_seed_config = {**train_config.model_init_config, "prng_seed": train_config.model_init_config["prng_seed"] + 1}
     rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
-    other_seed_module = ProfilePredictorRandomFeature.init("reservoir", other_seed_config, rhogrid, module.normalizer, None)
+    other_seed_module = ProfilePredictorRandomFeature.init("dd-randomfeature", other_seed_config, rhogrid, module.normalizer, None)
     loss_fn = ProfilePredictorTRB.get_loss_fn(train_config.loss_config)
     batch = next(iter(train_dl))
     inputs, targets = batch.get_inputs_and_targets()

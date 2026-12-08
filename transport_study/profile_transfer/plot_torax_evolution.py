@@ -8,7 +8,7 @@ and plots the density and temperature evolution against the measured target prof
 Example:
     python -m transport_study.profile_transfer.plot_torax_evolution \
         --study_config studies/icddps2/profile_predictor.toml \
-        --case case.torax-gyrobohm.td_cmod.norm_physics.freeze_True.geom_circular.targ_10.da_transfer \
+        --case case.sciml-torax-gyrobohm.td_cmod.norm_physics.freeze_True.geom_circular.targ_10.da_transfer \
         --shot 1160920013 --timestep 264 \
         --prescribed '{"chi_bohm_multiplier": 2.0, "S_total": 1.0}'
 """

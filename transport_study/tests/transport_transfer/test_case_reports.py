@@ -118,7 +118,7 @@ def test_every_case_kind_gets_a_report(tmp_path, monkeypatch):
     """The profile results get the transport page ranked by chi,
     the scalar prereq cases the power balance page instead of failing on missing profile targets."""
     monkeypatch.setattr(study_metrics, "load_stage_dataset", lambda device: _device_ds())
-    for case, result_ds in (("case.p_oh.td_cmod.freeze_True", _scalar_result_ds()), ("case.transformer.td_cmod", _profile_result_ds())):
+    for case, result_ds in (("case.p_oh.td_cmod.freeze_True", _scalar_result_ds()), ("case.dd-transformer.td_cmod", _profile_result_ds())):
         result_path = tmp_path / case / "result_data.nc"
         result_path.parent.mkdir(parents=True)
         result_ds.to_netcdf(result_path)

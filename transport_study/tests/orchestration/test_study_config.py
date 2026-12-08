@@ -146,4 +146,4 @@ def test_base_config_rejects_study_specific_fields():
     """The base StudyConfig forbids extra fields, so it can never stand in for
     a study Config and silently drop its case-grid axes."""
     with pytest.raises(ValidationError):
-        StudyConfig(study_name="x", target_device="y", model_types=("sciml",))
+        StudyConfig(study_name="x", target_device="y", model_types=("dd-mlp",))

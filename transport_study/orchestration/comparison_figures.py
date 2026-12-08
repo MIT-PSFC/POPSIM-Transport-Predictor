@@ -110,17 +110,17 @@ TD_LABELS = {
 # and at least 20 apart under normal vision
 PARADIGM_HUE_RANGES = {"dd": (0.0, 70.0), "sciml": (70.0, 300.0)}
 MODEL_COLORS = {
-    "mlp": "#ebe61b",
-    "transformer": "#f87103",
-    "reservoir": "#c86556",
+    "dd-mlp": "#ebe61b",
+    "dd-transformer": "#f87103",
+    "dd-randomfeature": "#c86556",
     "sciml-taue-scalinglaw": "#29d2c4",
     "sciml-taue-nn": "#5f8df3",
-    "shape-init-pca": "#32cc3f",
-    "shape-init-kmeans": "#5df9f4",
-    "sciml": "#8eff61",
-    "torax-constant": "#cda5e6",
-    "torax-gyrobohm": "#2795ac",
-    "torax-qlknn": "#9d5bf4",
+    "sciml-shape-pca": "#32cc3f",
+    "sciml-shape-kmeans": "#5df9f4",
+    "sciml-taue-shape": "#8eff61",
+    "sciml-torax-constant": "#cda5e6",
+    "sciml-torax-gyrobohm": "#2795ac",
+    "sciml-torax-qlknn": "#9d5bf4",
 }
 
 # Boolean case axes: the default False against the alternative

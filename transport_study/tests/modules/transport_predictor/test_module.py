@@ -73,7 +73,7 @@ def _normalizer_leaves(module) -> list:
 def test_env_create_state_per_model_type(transformer_module, sciml_module, torax_module):
     """TransportPredictorEnv.create_state seeds the right state per module, under the stepper of the module:
     transformer gets a (history_len, 2 n_rho) buffer of the measured profiles of the last steps before the sample, then its t0 profiles,
-    sciml gets PowerBalance.State with the measured energy_mhd_MJ,
+    sciml-taue-shape gets PowerBalance.State with the measured energy_mhd_MJ,
     and torax gets a TORAX state seeded from the floored profiles with the edge faces pinned to the NN boundary conditions,
     T_i equal to T_e, and psi from the current-profile formula."""
     # A history that differs from step to step, so the rows the transformer keeps and their order are pinned
@@ -132,8 +132,9 @@ def test_env_create_state_per_model_type(transformer_module, sciml_module, torax
 def test_env_get_trainable_selections(transformer_module, sciml_module, torax_module):
     """get_trainable never includes normalizer statistics.
 
-    For transfer it returns only last-layer leaves (transformer head, the three torax MLPs, sciml taue/profile last layers).
-    For sciml with freeze_submodules only the p_oh / p_rad predictors drop out, the tau_E network and the profile predictor still train.
+    For transfer it returns only last-layer leaves (transformer head, the three torax MLPs, sciml-taue-shape taue/profile last layers).
+    For sciml-taue-shape with freeze_submodules only the p_oh / p_rad predictors drop out,
+    the tau_E network and the profile predictor still train.
     For the transformer at da=none the selection is exactly feature_embed, profile_embed, pos_embed, attention and head.
     """
     # Transformer, da=none: exactly the five architecture components

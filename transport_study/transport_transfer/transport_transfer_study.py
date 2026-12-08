@@ -90,16 +90,17 @@ MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
 
 # Segment batch of the top-level cases, 22 batches per epoch on the hyperparam case.
 # No transport model's critical batch size was measured,
-# 1024 sits below the gradient noise scale of the power balance transformer, 2,017 / 4,121 plain / Adam at its best epoch.
+# 1024 sits below the gradient noise scale of the power balance dd-transformer, 2,017 / 4,121 plain / Adam at its best epoch.
 # The epoch times and the largest batches here were measured on 100-step windows at stride 50.
-# On an A100-80GB, torax-gyrobohm takes 268 s and torax-qlknn 347 s per epoch at 1024, against 155 and 221 s at 2048.
+# On an A100-80GB, sciml-torax-gyrobohm takes 268 s and sciml-torax-qlknn 347 s per epoch at 1024, against 155 and 221 s at 2048.
 # For reference, the largest batches at the sweep maxima in the 90 percent XLA pool of slurm_utils.GPU_JOB_ENV:
-# the transformer 2048 (72 GB, 3072 runs out of memory), torax-gyrobohm 10240 (73.6 GB), torax-qlknn 8192 (66.2 GB), sciml 32768 (43.6 GB).
+# dd-transformer 2048 (72 GB, 3072 runs out of memory), sciml-torax-gyrobohm 10240 (73.6 GB),
+# sciml-torax-qlknn 8192 (66.2 GB), sciml-taue-shape 32768 (43.6 GB).
 TRANSPORT_BATCH_SIZE = 1024
 
 # Everything the env may need to seed a state at the segment start: the
 # measured profiles (last transformer buffer row / torax initial condition), the stored
-# energy (sciml power balance state), and every scalar input plus the device
+# energy (sciml-taue-shape power balance state), and every scalar input plus the device
 # index (the torax sim-state variant builds a full TORAX initial state, which
 # needs the t0 inputs, see TransportPredictorSciMLTorax.initial_state)
 TRANSPORT_STATE_VARS = ["energy_mhd_MJ", *TRANSPORT_PROFILE_TARGETS, *TRANSPORT_INPUT_VARS, "ds_source_idx"]
@@ -109,12 +110,12 @@ STUDY_MODEL_TYPES = (*MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
 # The submodule cases that train with power_balance_data_normalization instead of the study-wide data_normalization
 POWER_BALANCE_SUBMODULE_TYPES = ("power_balance", "p_oh", "p_rad")
 
-# Power balance variants allowed as the sciml stored-energy submodule (the
+# Power balance variants allowed as the sciml-taue-shape stored-energy submodule (the
 # structured ones, so profile-loss gradients flow into physical parameters)
 VALID_POWER_BALANCE_MODEL_TYPES = power_balance_models.MODEL_TYPES_WITH_SUBMODULES
-# Profile predictor variants allowed as the sciml profile submodule
-VALID_PROFILE_MODEL_TYPES = (*profile_models.MODEL_TYPES_WITH_SHAPES, "mlp")
-# The shapes of a shape-init profile submodule are an initial-guess basis, not physics the sciml fine-tunes, so they stay frozen
+# Profile predictor variants allowed as the sciml-taue-shape profile submodule, the shape variants alone
+VALID_PROFILE_MODEL_TYPES = profile_models.MODEL_TYPES_WITH_SHAPES
+# The shapes of a sciml-shape profile submodule are an initial-guess basis, not physics the sciml-taue-shape fine-tunes, so they stay frozen
 PROFILE_SUBMODULE_FREEZE_SHAPES = True
 
 
@@ -142,7 +143,7 @@ class TransportStudy(Study):
         # The different cases being compared in this study
         model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: MODEL_TYPES)
         freeze_submodules_options: Annotated[tuple[bool, ...], CaseAxis("freeze_submodules")] = Field(default_factory=lambda: (False,))
-        # Per-sample geometry builders to compare for torax-* model types,
+        # Per-sample geometry builders to compare for sciml-torax-* model types,
         # ignored by every other model type (see VALID_GEOMETRY_BUILDERS)
         geometry_builders: Annotated[tuple[str, ...], CaseAxis("geometry_builder")] = Field(default_factory=lambda: ("circular",))
         # Whether the MULTIOBJECTIVE_MODEL_TYPES also anchor their stored energy and ohmic power, ignored by every other model type
@@ -162,7 +163,7 @@ class TransportStudy(Study):
         # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
         hyperparam_freeze_submodules: bool = False
         hyperparam_multiobjective: bool = False
-        # Which variants back the sciml prereq submodules.
+        # Which variants back the sciml-taue-shape prereq submodules.
         # Study-wide settings rather than case axes.
         # They change model semantics under unchanged case names, so they are locked.
         power_balance_model_type: str = "sciml-taue-nn"
@@ -170,7 +171,7 @@ class TransportStudy(Study):
         # Whether the power balance prereq case freezes ITS p_oh/p_rad
         # submodules during training (the power balance study default)
         power_balance_freeze_submodules: bool = False
-        profile_model_type: str = "shape-init-pca"
+        profile_model_type: str = "sciml-shape-pca"
 
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(STUDY_MODEL_TYPES),
@@ -186,25 +187,25 @@ class TransportStudy(Study):
         """The transport case, see Study.Case for the shared axes. Normalization is study-wide, never an axis.
 
         model_type:
-        - transformer: recurrent causal attention over a rolling buffer of past predicted profiles
-        - sciml: a time-dependent power balance evolves the stored energy,
+        - dd-transformer: recurrent causal attention over a rolling buffer of past predicted profiles
+        - sciml-taue-shape: a time-dependent power balance evolves the stored energy,
           a time-independent profile predictor maps the state-implied beta_tor_norm to profiles
-        - torax-constant / torax-gyrobohm / torax-qlknn: one differentiable TORAX step per call
+        - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call
           with NN-predicted transport, source shape and edge parameters
-        - power_balance / profile / p_oh / p_rad: the submodule predictors, prereq cases of sciml alone
+        - power_balance / profile / p_oh / p_rad: the submodule predictors, prereq cases of sciml-taue-shape alone
           (power_balance itself chains p_oh and p_rad)
 
-        freeze_submodules: whether the sciml keeps the p_oh / p_rad predictors of its power balance fixed,
+        freeze_submodules: whether the sciml-taue-shape keeps the p_oh / p_rad predictors of its power balance fixed,
         as the power balance study's freeze does.
         Its tau_E network and the profile predictor always train.
         Pinned to the hyperparam value for every other model type
 
-        geometry_builder: the per-sample TORAX geometry of the torax-* types, pinned to circular for the rest
+        geometry_builder: the per-sample TORAX geometry of the sciml-torax-* types, pinned to circular for the rest
         - circular: TORAX's large-aspect-ratio analytic geometry
         - miller: the shaped Miller geometry driven by the triangularities
 
         multiobjective: whether the training loss also anchors the stored energy and the ohmic power
-        to the measured signals (MULTIOBJECTIVE_MODEL_TYPES alone, sciml always anchors its submodules).
+        to the measured signals (MULTIOBJECTIVE_MODEL_TYPES alone, sciml-taue-shape always anchors its submodules).
         The transformer predicts them with two more head outputs, TORAX infers them from its own state.
         Shares the plain case's sweep, named mo_True
         """
@@ -214,7 +215,7 @@ class TransportStudy(Study):
         multiobjective: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
-        # The power balance and profile predictors sciml restores, and the p_oh / p_rad predictors the power balance restores
+        # The power balance and profile predictors sciml-taue-shape restores, and the p_oh / p_rad predictors the power balance restores
         RESTORED_MODEL_TYPES = SUBMODULE_MODEL_TYPES
         # Unfrozen submodules and the geometry_builder default are suppressed from the case name,
         # so the default grid keeps clean case names and new axes never rename pre-existing cases
@@ -283,7 +284,7 @@ class TransportStudy(Study):
             return []
 
         def submodule_prereqs(self) -> list[Study.Case]:
-            # sciml restores a pre-trained power balance and profile predictor.
+            # sciml-taue-shape restores a pre-trained power balance and profile predictor.
             # The power balance itself restores pre-trained p_oh/p_rad.
             # Every prereq is built at the case's own model size, so a sized case sizes the whole model.
             if self.model_type in MODEL_TYPES_WITH_SUBMODULES:
@@ -341,7 +342,7 @@ class TransportStudy(Study):
             # The validation chi is ~1 per fresh timeslice, so one diverged timeslice in a thousand adds ~10 to it.
             # Training has no penalty, popsim masks a diverged sample out of its step
             "divergence_penalty_val": 1e4,
-            # Anchor terms keeping the sciml submodule predictions close to
+            # Anchor terms keeping the sciml-taue-shape submodule predictions close to
             # the measured signals while the whole module trains on the
             # profiles: the power balance's Wtot plus its own p_oh/p_rad
             # submodules. A multiobjective case anchors its own Wtot and P_oh with the same weights.
@@ -356,7 +357,7 @@ class TransportStudy(Study):
     def base_optimizer_config(self) -> dict:
         return {
             **super().base_optimizer_config(),
-            # During joint sciml training the restored power balance submodule
+            # During joint sciml-taue-shape training the restored power balance submodule
             # (including its own p_oh/p_rad submodules underneath) trains at a
             # reduced rate so profile-loss gradients do not pull the
             # stored-energy dynamics far from their pretrained behavior. The

@@ -246,7 +246,8 @@ class Output:
     te: Array  # Electron temperature profile on rho [keV]
     rho: Array  # The rho grid the profiles are evaluated on
     # Predictions the training loss can anchor to the measured signals (see TransportPredictorTRB):
-    # the sciml submodules', a multiobjective transformer's heads, TORAX's own stored energy and ohmic power.
+    # those of the sciml-taue-shape submodules, the extra heads of a multiobjective transformer,
+    # and the stored energy and ohmic power TORAX computes.
     # NaN where a model type predicts none
     energy_mhd_MJ_pred: float = float("nan")
     power_ohm_MW_pred: float = float("nan")

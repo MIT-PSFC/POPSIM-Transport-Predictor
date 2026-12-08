@@ -366,7 +366,7 @@ class TestGetDsSyntheticStore:
         ds = get_ds("synthetic", study_type)
 
         np.testing.assert_allclose(ds[RADIAL_DIM].values, RHO_GRID)
-        # Only the profile view's shape-init families read the shapes
+        # Only the profile view's sciml-shape families read the shapes
         if study_type == "profile_transfer":
             assert set(PROFILE_SHAPE_VARS) <= set(ds.data_vars)
         else:

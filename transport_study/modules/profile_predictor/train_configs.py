@@ -252,7 +252,7 @@ _PROFILE_PREDICTOR_TORAX_CONFIG_BASE: dict[str, Any] = {
         "target_vars": [*PROFILE_TARGET_VARS, "ds_source_idx"],
     },
     "model_init_config": {
-        "model_type": "torax-gyrobohm",  # Overridden per transport model by the builder below
+        "model_type": "sciml-torax-gyrobohm",  # Overridden per transport model by the builder below
         "nn_depth": 2,
         "nn_width": 16,
         # The builder deep-copies the whole config, so the shared skeleton
@@ -289,13 +289,13 @@ def make_profile_predictor_torax_config(
     """Train config for the torax profile predictor with the given transport model.
 
     transport_model is one of "constant", "gyrobohm", "qlknn"
-    the corresponding model_type is "torax-<transport_model>".
+    the corresponding model_type is "sciml-torax-<transport_model>".
     """
     if transport_model not in TORAX_TRANSPORT_BLOCKS:
         raise ValueError(f"Unknown transport model '{transport_model}', valid: {sorted(TORAX_TRANSPORT_BLOCKS)}")
     cfg = copy.deepcopy(_PROFILE_PREDICTOR_TORAX_CONFIG_BASE)
     cfg["project"] = f"profile_predictor_torax_{transport_model}"
-    cfg["model_init_config"]["model_type"] = f"torax-{transport_model}"
+    cfg["model_init_config"]["model_type"] = f"sciml-torax-{transport_model}"
     cfg["model_init_config"]["torax_config"]["transport"] = copy.deepcopy(TORAX_TRANSPORT_BLOCKS[transport_model])
     cfg["model_init_config"]["geometry_builder"] = geometry_builder
     cfg["model_init_config"]["delta_exponent"] = delta_exponent

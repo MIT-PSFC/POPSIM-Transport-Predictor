@@ -77,7 +77,7 @@ def _smoke_train_config(study: ProfileStudy) -> TrainConfig:
 @requires_sample_data
 @pytest.mark.parametrize("transport_model", ["constant", "gyrobohm", "qlknn"])
 def test_torax_predictor(tmp_path, transport_model):
-    study = _smoke_study(tmp_path, f"torax-{transport_model}", "cmod")
+    study = _smoke_study(tmp_path, f"sciml-torax-{transport_model}", "cmod")
     launch_train(_smoke_train_config(study))
 
 
@@ -87,7 +87,7 @@ def test_torax_predictor(tmp_path, transport_model):
 @requires_sample_data
 @pytest.mark.parametrize("transport_model", ["gyrobohm", "qlknn"])
 def test_torax_predictor_mast_miller(tmp_path, transport_model):
-    study = _smoke_study(tmp_path, f"torax-{transport_model}", "mast", geometry_builder="miller")
+    study = _smoke_study(tmp_path, f"sciml-torax-{transport_model}", "mast", geometry_builder="miller")
     launch_train(_smoke_train_config(study))
 
 

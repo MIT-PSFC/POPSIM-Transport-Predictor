@@ -12,7 +12,7 @@ from transport_study.power_balance_transfer.plotting import COMPARISON_FAMILIES,
 def results_ds() -> xr.Dataset:
     """Synthetic collected_results.nc matching PowerBalanceStudy.collect_results:
     one row per case along case_idx with the case-grid coords and err_E_D_S vars."""
-    model_types = ["sciml-taue-scalinglaw", "sciml-taue-nn", "mlp", "transformer", "p_oh"]
+    model_types = ["sciml-taue-scalinglaw", "sciml-taue-nn", "dd-mlp", "dd-transformer", "p_oh"]
     training_datasets = ["cmod", "exnihilo"]
     normalizations = ["raw", "coral"]
     adaptations = ["none", "weighted", "addition", "transfer"]
@@ -33,10 +33,10 @@ def results_ds() -> xr.Dataset:
         # The child-study axes: frozen sciml submodules and multiobjective transformers
         if mt.startswith("sciml"):
             rows.append((mt, td, dn, da, True, shots, "ascending", False, "sweep"))
-        if mt == "transformer":
+        if mt == "dd-transformer":
             rows.append((mt, td, dn, da, False, shots, "ascending", True, "sweep"))
         # The model_size child axis, a halved mlp beside the tuned size
-        if mt == "mlp":
+        if mt == "dd-mlp":
             rows.append((mt, td, dn, da, False, shots, "ascending", False, "half"))
 
     rng = np.random.default_rng(0)

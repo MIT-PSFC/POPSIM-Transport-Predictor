@@ -282,7 +282,7 @@ def render_case_report(result_ds: xr.Dataset, ts_metrics: CaseTimesliceMetrics, 
 def torax_relaxation_report(study, metrics_ds: xr.Dataset, figure_dir: Path):
     """Relaxation figure for the best torax case at its best timeslice.
 
-    Picks the torax-* case with the lowest combined-metric mean over all test
+    Picks the sciml-torax-* case with the lowest combined-metric mean over all test
     timeslices (seed mean), restores its trained module, reruns the TORAX solve step by
     step on the timeslice where the best seed fits best, and plots the profile
     relaxation into the measured target shape.

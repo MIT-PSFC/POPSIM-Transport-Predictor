@@ -70,12 +70,13 @@ PROFILE_INPUT_VARS = list(NN_INPUT_SOURCE_VARS)
 
 # Timeslice batch, shared with the transport study's profile pseudo-type.
 # At or below the critical batch size of every profile model measured (McCandlish et al. 2018).
-# Gradient noise scale at the best-validation epoch, plain / Adam: mlp 1,235 / 1,577, reservoir 3,064 / 2,195,
-# shape-init-kmeans 5,974 / 6,935, shape-init-pca 6,380 / 8,374. The TORAX models were not measured.
+# Gradient noise scale at the best-validation epoch, plain / Adam: dd-mlp 1,235 / 1,577, dd-randomfeature 3,064 / 2,195,
+# sciml-shape-kmeans 5,974 / 6,935, sciml-shape-pca 6,380 / 8,374. The TORAX models were not measured.
 # 1024 gives 194 batches per epoch on the hyperparam case.
 # For reference, the largest batches on an A100-80GB at the sweep maxima:
-# torax-qlknn 81920 (68.5 GB), every other model 262144, the largest tried.
-# The time per sample stops falling near 8192 for torax-qlknn, 16384 for torax-gyrobohm and 65536 for mlp and shape-init.
+# sciml-torax-qlknn 81920 (68.5 GB), every other model 262144, the largest tried.
+# The time per sample stops falling near 8192 for sciml-torax-qlknn, 16384 for sciml-torax-gyrobohm,
+# and 65536 for dd-mlp and sciml-shape-*.
 PROFILE_BATCH_SIZE = 1024
 
 # What collect_results reads of a result file
@@ -175,10 +176,10 @@ class ProfileStudy(Study):
     class Config(CaseGridConfig):
         # The different cases being compared in this study
         model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(
-            default_factory=lambda: ("shape-init-pca", "shape-init-kmeans", "mlp")
+            default_factory=lambda: ("sciml-shape-pca", "sciml-shape-kmeans", "dd-mlp")
         )
         freeze_shapes_options: Annotated[tuple[bool, ...], CaseAxis("freeze_shapes")] = Field(default_factory=lambda: (True,))
-        # Per-sample geometry builders to compare for torax-* model types, ignored
+        # Per-sample geometry builders to compare for sciml-torax-* model types, ignored
         # by every other model type (see VALID_GEOMETRY_BUILDERS)
         geometry_builders: Annotated[tuple[str, ...], CaseAxis("geometry_builder")] = Field(default_factory=lambda: ("circular",))
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(default_factory=lambda: (0, 1, 10))
@@ -201,11 +202,11 @@ class ProfileStudy(Study):
         """The profile case, see Study.Case for the shared axes.
 
         model_type:
-        - shape-init-pca / shape-init-kmeans: point shapes from a PCA or k-means of the training profiles,
+        - sciml-shape-pca / sciml-shape-kmeans: point shapes from a PCA or k-means of the training profiles,
           weighted by an NN
-        - mlp: one network predicts the profile points directly
-        - reservoir: a fixed random reservoir with a trained readout
-        - torax-constant / torax-gyrobohm / torax-qlknn: a TORAX relaxation
+        - dd-mlp: one network predicts the profile points directly
+        - dd-randomfeature: fixed random features of the inputs with a trained linear readout
+        - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: a TORAX relaxation
           with NN-predicted transport, edge and source parameters
 
         data_normalization: the stat stage over the 10 dimensionless nn_inputs,
@@ -214,10 +215,10 @@ class ProfileStudy(Study):
         - physics-coral: per-device CORAL alignment fitted on them
         - physics-zscore: per-device z-score fitted on them
 
-        freeze_shapes: whether the shape-init types keep their initial shape basis fixed in training,
+        freeze_shapes: whether the sciml-shape types keep their initial shape basis fixed in training,
         pinned to the hyperparam value for the types without shapes
 
-        geometry_builder: the per-sample TORAX geometry of the torax-* types, pinned to circular for the rest
+        geometry_builder: the per-sample TORAX geometry of the sciml-torax-* types, pinned to circular for the rest
         - circular: TORAX's large-aspect-ratio analytic geometry
         - miller: the shaped Miller geometry driven by the triangularities
         """

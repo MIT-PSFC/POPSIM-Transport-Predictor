@@ -78,7 +78,7 @@ class TransportPredictorTransformer(TransportPredictor):
     """
 
     PARADIGM: ClassVar[str] = "dd"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"transformer": "Data-driven transformer"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
     # The stored energy and the ohmic power the two extra head outputs of a multiobjective case predict
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW")
     # The profile buffer starts as the measured profiles of the steps before each sample

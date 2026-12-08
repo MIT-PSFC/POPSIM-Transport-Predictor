@@ -92,7 +92,7 @@ def fresh_transformer(multiobjective: bool = False) -> TransportPredictorTransfo
         "multiobjective": multiobjective,
     }
     normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
-    return TransportPredictorTransformer.init("transformer", model_init_config, RHO, normalizer, None)
+    return TransportPredictorTransformer.init("dd-transformer", model_init_config, RHO, normalizer, None)
 
 
 def small_torax(

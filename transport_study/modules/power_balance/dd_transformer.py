@@ -47,7 +47,7 @@ class PowerBalanceTransformer(PowerBalance):
     """
 
     PARADIGM: ClassVar[str] = "dd"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"transformer": "Data-driven transformer"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
     TAKES_ENERGY_INPUT: ClassVar[bool] = True
     # The measured powers the two extra head outputs of a multiobjective case predict
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("power_ohm_MW", "power_radiated_MW")

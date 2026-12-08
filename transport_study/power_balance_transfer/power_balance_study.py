@@ -71,14 +71,14 @@ SCALAR_SUBMODULE_SETTINGS = {
 # Training batches, shared with the transport study's power balance pseudo-types.
 # Each sits at or below its family's critical batch size (McCandlish et al. 2018),
 # past which a larger batch reaches a given loss in about the same steps and wastes the extra samples.
-# Gradient noise scale at the best-validation epoch, plain / Adam: mlp 341 / 534, sciml-taue-nn 284 / 304, transformer 2,017 / 4,121.
-# The mlp's fitted critical batch grows from about 330 to 930 as the loss falls,
+# Gradient noise scale at the best-validation epoch, plain / Adam: dd-mlp 341 / 534, sciml-taue-nn 284 / 304, dd-transformer 2,017 / 4,121.
+# The fitted critical batch of dd-mlp grows from about 330 to 930 as the loss falls,
 # and every batch from 4096 to the full set needed about the same steps to reach the same loss.
 # 512 gives 43 batches per epoch on the hyperparam case.
 # The noise scales and the largest batches here were measured on 100-step windows at stride 50.
 # For reference, the largest batches on an A100-80GB at the sweep maxima:
-# the transformer 8192 (72.6 GB of the 77 GB XLA pool, 12288 runs out of memory),
-# mlp / sciml-taue-nn / sciml-taue-scalinglaw 65536 at 4-13 GB, the largest tried, their time per sample flat past 32768.
+# dd-transformer 8192 (72.6 GB of the 77 GB XLA pool, 12288 runs out of memory),
+# dd-mlp / sciml-taue-nn / sciml-taue-scalinglaw 65536 at 4-13 GB, the largest tried, their time per sample flat past 32768.
 POWER_BALANCE_BATCH_SIZE = 512
 # p_oh / p_rad train on CPU only, on about 2.1 and 2.3M timeslices, so 2048 is about 1,100 steps per epoch.
 # p_rad's noise scale at its best epoch is 2,070 / 2,619 (plain / Adam), p_oh's is unusable, its gradient vanishing at convergence.
@@ -223,9 +223,9 @@ class PowerBalanceStudy(Study):
         model_type:
         - sciml-taue-scalinglaw: H89, H98 and P_LH scaling laws predict tau_e
         - sciml-taue-nn: a neural network predicts tau_e, the power balance does the rest
-        - mlp: an MLP predicts the stored-energy evolution from the inputs and its own predicted stored energy
-        - transformer: the current inputs attend over a buffer of past predicted stored energies
-        - p_oh / p_rad: the submodule predictors, prereq cases of the sciml types alone
+        - dd-mlp: an MLP predicts the stored-energy evolution from the inputs and its own predicted stored energy
+        - dd-transformer: the current inputs attend over a buffer of past predicted stored energies
+        - p_oh / p_rad: the submodule predictors, prereq cases of the sciml-taue-* types alone
 
         data_normalization: the input normalization of the model's NN,
         a POPSIM module fitted on the training data only (transport_study/modules/normalization.py)
@@ -235,7 +235,7 @@ class PowerBalanceStudy(Study):
         - coral: per-device covariance alignment to the target device (https://arxiv.org/abs/1612.01939)
         - physics-coral / physics-zscore: the physics parameters followed by the per-device stage fitted on them
 
-        freeze_submodules: whether the sciml types keep their p_oh / p_rad submodules fixed in joint training,
+        freeze_submodules: whether the sciml-taue-* types keep their p_oh / p_rad submodules fixed in joint training,
         the alternative letting them drift from the measured powers toward a better Wtot
 
         multiobjective: whether the transformer's head also predicts P_oh and P_rad,
@@ -248,7 +248,7 @@ class PowerBalanceStudy(Study):
         multiobjective: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
-        # The p_oh / p_rad predictors the sciml types restore
+        # The p_oh / p_rad predictors the sciml-taue-* types restore
         RESTORED_MODEL_TYPES = COMPONENT_MODEL_TYPES
         # Unfrozen submodules and single-objective training are the defaults, so only the others show in the name
         STR_TOKEN_FIELDS = (

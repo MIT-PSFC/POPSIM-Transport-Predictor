@@ -75,13 +75,13 @@ def test_no_sweep_config_for_unknown_model_type(study):
 
 
 def test_transport_pseudo_types_sweep_with_the_owning_studys_yaml():
-    """A sciml prereq tunes exactly as the owning study's case of the configured variant would."""
-    load_study_config(TransportStudy, power_balance_model_type="sciml-taue-scalinglaw", profile_model_type="mlp")
+    """A sciml-taue-shape prereq tunes exactly as the owning study's case of the configured variant would."""
+    load_study_config(TransportStudy, power_balance_model_type="sciml-taue-scalinglaw", profile_model_type="sciml-shape-kmeans")
     assert TransportStudy.sweep_config("power_balance") == PowerBalanceStudy.sweep_config("sciml-taue-scalinglaw")
     assert TransportStudy.sweep_config("p_oh") == PowerBalanceStudy.sweep_config("p_oh")
-    assert TransportStudy.sweep_config("profile") == ProfileStudy.sweep_config("mlp")
-    transport_transformer = load_dict(str(Path(TransportStudy.SWEEP_CONFIG_DIR) / "transformer.yaml"))
-    assert TransportStudy.sweep_config("transformer") == transport_transformer
+    assert TransportStudy.sweep_config("profile") == ProfileStudy.sweep_config("sciml-shape-kmeans")
+    transport_transformer = load_dict(str(Path(TransportStudy.SWEEP_CONFIG_DIR) / "dd-transformer.yaml"))
+    assert TransportStudy.sweep_config("dd-transformer") == transport_transformer
 
 
 @pytest.mark.parametrize(("study", "path"), SWEEP_CONFIG_PATHS, ids=[f"{s.STUDY_TYPE}-{p.stem}" for s, p in SWEEP_CONFIG_PATHS])

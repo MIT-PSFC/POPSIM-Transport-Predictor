@@ -26,7 +26,7 @@ def study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
             target_device="mast",
             target_test_set_size=1,
             training_datasets=("cmod",),
-            model_types=("mlp",),
+            model_types=("dd-mlp",),
             data_normalization_methods=("physics",),
             domain_adaptation_methods=("none", "addition"),
             num_target_shots_options=(0, 1),

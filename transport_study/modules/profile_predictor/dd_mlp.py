@@ -19,7 +19,7 @@ from transport_study.modules.profile_predictor.module import (
 
 class ProfilePredictorMLP(ProfilePredictor):
     PARADIGM: ClassVar[str] = "dd"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"mlp": "Data-driven MLP"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-mlp": "Data-driven MLP"}
 
     nn: RtdMLP
 

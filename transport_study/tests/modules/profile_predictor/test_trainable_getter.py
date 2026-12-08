@@ -16,10 +16,10 @@ from transport_study.modules.profile_predictor.sciml_shape import (
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 
 # The model classes with one network and their model init configs, small
-MODEL_CLASSES = {"mlp": ProfilePredictorMLP, "reservoir": ProfilePredictorRandomFeature}
+MODEL_CLASSES = {"dd-mlp": ProfilePredictorMLP, "dd-randomfeature": ProfilePredictorRandomFeature}
 MODEL_INIT_CONFIGS = {
-    "mlp": {"nn_width": 4, "nn_depth": 2, "prng_seed": 0},
-    "reservoir": {**ProfilePredictorRandomFeature.model_init_defaults("reservoir"), "reservoir_size": 16, "prng_seed": 0},
+    "dd-mlp": {"nn_width": 4, "nn_depth": 2, "prng_seed": 0},
+    "dd-randomfeature": {**ProfilePredictorRandomFeature.model_init_defaults("dd-randomfeature"), "reservoir_size": 16, "prng_seed": 0},
 }
 
 
@@ -42,9 +42,9 @@ def test_shape_init_trains_the_network_and_unfrozen_shape_points(freeze_shapes):
     never the rho grid a shape is interpolated on or the normalizer statistics."""
     model_init_config = {"n_shapes": 2, "nn_width": 4, "nn_depth": 2, "in_size": N_NN_INPUTS, "prng_seed": 0}
     normalizer = CoralFeatureNormalizer.identity(2, N_NN_INPUTS)
-    module = ProfilePredictorSciMLShape.init("shape-init-kmeans", model_init_config, RHO_GRID, normalizer, None)
+    module = ProfilePredictorSciMLShape.init("sciml-shape-kmeans", model_init_config, RHO_GRID, normalizer, None)
     get_trainable = ProfilePredictorTRB.get_trainable_getter(
-        {"model_type": "shape-init-kmeans", "domain_adaptation": None, "freeze_shapes": freeze_shapes}
+        {"model_type": "sciml-shape-kmeans", "domain_adaptation": None, "freeze_shapes": freeze_shapes}
     )
 
     trainable_ids = {id(leaf) for leaf in get_trainable(module)}

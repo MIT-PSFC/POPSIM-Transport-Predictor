@@ -23,7 +23,7 @@ class PowerBalanceMLP(PowerBalance):
     """
 
     PARADIGM: ClassVar[str] = "dd"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"mlp": "Data-driven MLP"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-mlp": "Data-driven MLP"}
     TAKES_ENERGY_INPUT: ClassVar[bool] = True
 
     nn: eqx.Module

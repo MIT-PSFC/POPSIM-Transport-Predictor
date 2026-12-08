@@ -78,11 +78,11 @@ The goal of the model is then to predict what the 1D profiles of temperature and
 
 Four model architectures are investigated:
 
-1: SciML-Shape-init (K-Means or PCA): From only the training data, determine the dominant profile shapes. Then use a small neural network to determine how they are added together to produce the predicted profile. Since the shapes are normalized, they are scaled back to physical quantities using the inputs (line-averaged density and an estimate of temperature from prescribed betan).
+1: SciML-Shape (K-Means or PCA): From only the training data, determine the dominant profile shapes. Then use a small neural network to determine how they are added together to produce the predicted profile. Since the shapes are normalized, they are scaled back to physical quantities using the inputs (line-averaged density and an estimate of temperature from prescribed betan).
 
 2: MLP: Go directly from inputs to output profiles with an unstructured neural network.
 
-3: Reservoir: Go directly from inputs to output profiles with a reservoir architecture. This has been used for a similar problem setup in the past for DIII-D. The reservoir itself is untrained, only the weights in the readout layer are updated.
+3: Random feature: Go directly from inputs to output profiles through a fixed set of random features of the inputs. The random features are untrained, only the weights in the linear readout layer are updated. It is memoryless: one timeslice of inputs gives one profile, and no state is carried between timeslices.
 
 4: SciML-TORAX: Utilize a fast, differentiable transport code to predict profiles. The inputs to TORAX are geometry, boundary conditions, particle/energy sources and sinks, and the transport coefficients. These are computed from the input features where possible, and predicted with small neural networks otherwise. The kinetic profiles start as an initial parabolic guess, and then the transport solver iterates them for a few timesteps until they relax into the final shape which is taken as the prediction.
 

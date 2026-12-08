@@ -18,7 +18,7 @@ def test_non_torax_cases_survive_any_geometry_axis(tmp_path, geometry_builders):
             dataset_paths={"cmod-low1": Path("path/to/cmod_low1.nc"), "cmod-high": Path("path/to/cmod_high.nc")},
             target_device="cmod-high",
             target_test_set_size=5,
-            model_types=("mlp", "torax-gyrobohm"),
+            model_types=("dd-mlp", "sciml-torax-gyrobohm"),
             training_datasets=("cmod-low1",),
             domain_adaptation_methods=(None,),
             geometry_builders=geometry_builders,
@@ -28,7 +28,7 @@ def test_non_torax_cases_survive_any_geometry_axis(tmp_path, geometry_builders):
 
     cases_by_model = Counter((case.model_type, case.geometry_builder) for case in study.cases)
 
-    assert cases_by_model[("mlp", "circular")] == 1, "every non-torax case appears once, pinned to circular"
-    assert sum(n for (model_type, _), n in cases_by_model.items() if model_type == "mlp") == 1
+    assert cases_by_model[("dd-mlp", "circular")] == 1, "every non-torax case appears once, pinned to circular"
+    assert sum(n for (model_type, _), n in cases_by_model.items() if model_type == "dd-mlp") == 1
     for geometry_builder in geometry_builders:
-        assert cases_by_model[("torax-gyrobohm", geometry_builder)] == 1
+        assert cases_by_model[("sciml-torax-gyrobohm", geometry_builder)] == 1

@@ -184,7 +184,8 @@ class ProfilePredictorTRB(TrainRunBuilder):
 
         The data-driven init (normalizer statistics, PCA / k-means shape guess) is skipped when a restore will overwrite it
         (see trb_utils.module_build_config): for a transfer case,
-        and for a skip_data_init skeleton, which the transport sciml submodule also needs since its dataset cannot support the init.
+        and for a skip_data_init skeleton,
+        which the profile submodule of sciml-taue-shape also needs since its dataset cannot support the init.
         A reservoir caches every training and validation sample's state on the loaders (_attach_reservoir_states).
         """
         build_config = module_build_config(model_init_config)

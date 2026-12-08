@@ -191,12 +191,12 @@ def pca_initial_guess(n_shapes: int, te_data: xr.DataArray, ne_data: xr.DataArra
 
 class ProfilePredictorSciMLShape(ProfilePredictor):
     PARADIGM: ClassVar[str] = "sciml"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"shape-init-pca": "SciML shape (PCA)", "shape-init-kmeans": "SciML shape (k-means)"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-shape-pca": "SciML shape (PCA)", "sciml-shape-kmeans": "SciML shape (k-means)"}
     HAS_SHAPES: ClassVar[bool] = True
     # How the network outputs combine the shapes of each model type, which also names the fit of its shape basis
     SHAPE_TYPES: ClassVar[dict[str, ShapeType]] = {
-        "shape-init-pca": ShapeType.PCA_LIKE,
-        "shape-init-kmeans": ShapeType.CONVEX_COMBINATION,
+        "sciml-shape-pca": ShapeType.PCA_LIKE,
+        "sciml-shape-kmeans": ShapeType.CONVEX_COMBINATION,
     }
 
     nn: RtdMLP

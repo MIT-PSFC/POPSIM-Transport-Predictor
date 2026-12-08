@@ -32,7 +32,7 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
     """
 
     PARADIGM: ClassVar[str] = "sciml"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml": "SciML tau_E + shape"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-shape": "SciML tau_E + shape"}
     TAKES_SUBMODULES: ClassVar[bool] = True
     # Each submodule normalizes its features with the statistics restored with it
     NORMALIZES_INPUTS: ClassVar[bool] = False

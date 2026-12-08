@@ -40,7 +40,7 @@ def _study(
             target_test_set_size=target_test_set_size,
             training_datasets=("cmod",),
             domain_adaptation_methods=("none", "transfer"),
-            model_types=("mlp", "sciml-taue-nn"),
+            model_types=("dd-mlp", "sciml-taue-nn"),
             data_normalization_methods=("physics", "coral"),
             num_target_shots_options=num_target_shots_options,
             **config_overrides,
@@ -56,7 +56,7 @@ def study(synthetic_device_stores, tmp_path) -> PowerBalanceStudy:
 
 def _case(**overrides) -> PowerBalanceStudy.Case:
     kwargs: dict[str, Any] = {
-        "model_type": "mlp",
+        "model_type": "dd-mlp",
         "training_data": "cmod",
         "data_normalization": "physics",
         "domain_adaptation": "transfer",
@@ -86,8 +86,8 @@ def test_case_grid_holds_one_stateless_twin_per_combination(study):
     )
 
     # Both shot counts share the physics twin, coral has one per shot count
-    assert twin_counts[("mlp", "physics")] == 1
-    assert twin_counts[("mlp", "coral")] == 2
+    assert twin_counts[("dd-mlp", "physics")] == 1
+    assert twin_counts[("dd-mlp", "coral")] == 2
 
 
 @pytest.mark.parametrize(

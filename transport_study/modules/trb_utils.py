@@ -47,7 +47,8 @@ PROFILE_SCALE_FLOOR = 1e-2
 # so a single overconfident fit point cannot carry unbounded weight
 CHI_SIGMA_FLOOR_PERCENTILE = 5.0
 # The profile training loss (huber_profile_loss, the huber of chi) is multiplied by this, so an untrained network scores about 1.
-# Measured untrained on the hs2 profile hyperparam cases: mlp 73, shape-init-pca 23, shape-init-kmeans 16, reservoir 272, torax-gyrobohm 7.6.
+# Measured untrained on the hs2 profile hyperparam cases:
+# dd-mlp 73, sciml-shape-pca 23, sciml-shape-kmeans 16, dd-randomfeature 272, sciml-torax-gyrobohm 7.6.
 CHI_TRAINING_LOSS_SCALE = 0.01
 # Profile gradients count below this rho, in the training losses, the validation chi and the analysis chi alike.
 # Beyond it the GP fits extrapolate into the pedestal and scrape-off layer, where the measured gradients are unreliable

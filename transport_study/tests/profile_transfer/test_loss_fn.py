@@ -48,7 +48,7 @@ def study_config(tmp_path) -> ProfileStudy.Config:
             "cmod-high": SAMPLE_DIR / "cmod-high.nc",
         },
         target_device="cmod-high",
-        model_types=("mlp",),
+        model_types=("dd-mlp",),
         training_datasets=("cmod-low1",),
         target_test_set_size=60,
     )

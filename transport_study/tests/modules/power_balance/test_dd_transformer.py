@@ -39,13 +39,13 @@ def test_buffer_starts_as_measured_wtot_before_segment(tmp_path, make_synthetic_
     study = make_synthetic_study(
         PowerBalanceStudy,
         store_paths,
-        "transformer",
+        "dd-transformer",
         "addition",
         segment_length=SEGMENT_LENGTH,
         segment_overlap=SEGMENT_LENGTH - SEGMENT_STRIDE,
         data_normalization_methods=("physics",),
     )
-    case = next(case for case in study.cases if case.model_type == "transformer" and not case.multiobjective)
+    case = next(case for case in study.cases if case.model_type == "dd-transformer" and not case.multiobjective)
     train_config = study.make_train_config(case)
     _, train_dl, val_dl, _ = PowerBalanceTRB.get_dataloaders(train_config.dataloader_config)
     env = PowerBalanceTRB.model_init(train_dl, train_config.model_init_config)

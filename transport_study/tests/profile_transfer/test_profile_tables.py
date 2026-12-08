@@ -25,7 +25,7 @@ FIXED_CASE_FIELDS = {
     "target_shot_order": "ascending",
     "model_size": "sweep",
 }
-MODEL_TYPES = ["shape-init-pca", "mlp"]
+MODEL_TYPES = ["sciml-shape-pca", "dd-mlp"]
 SHOTS = [101, 102, 103]
 
 

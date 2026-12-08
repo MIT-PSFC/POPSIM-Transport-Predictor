@@ -79,7 +79,7 @@ def grid_study(synthetic_device_stores, tmp_path, monkeypatch) -> TransportStudy
             target_device="mast",
             target_test_set_size=1,
             training_datasets=("cmod",),
-            model_types=("sciml", "transformer", "torax-gyrobohm"),
+            model_types=("sciml-taue-shape", "dd-transformer", "sciml-torax-gyrobohm"),
             freeze_submodules_options=(True, False),
             geometry_builders=("circular", "miller"),
             domain_adaptation_methods=("none", "weighted"),
@@ -99,8 +99,8 @@ def grid_study(synthetic_device_stores, tmp_path, monkeypatch) -> TransportStudy
 
 
 def test_case_grid_axes_apply_only_to_their_model_types(grid_study):
-    """freeze_submodules varies only for sciml, geometry_builder only for torax-*,
-    and every sciml variant shares one case of each submodule per domain adaptation."""
+    """freeze_submodules varies only for sciml-taue-shape, geometry_builder only for sciml-torax-*,
+    and every sciml-taue-shape variant shares one case of each submodule per domain adaptation."""
     cases_by_type = Counter(case.model_type for case in grid_study.cases)
     torax_axes = {
         (case.geometry_builder, case.domain_adaptation) for case in grid_study.cases if case.model_type in MODEL_TYPES_WITH_GEOMETRY
@@ -109,18 +109,18 @@ def test_case_grid_axes_apply_only_to_their_model_types(grid_study):
     for case in grid_study.cases:
         if case.model_type not in MODEL_TYPES_WITH_GEOMETRY:
             assert case.geometry_builder == "circular", case
-        if case.model_type != "sciml":
+        if case.model_type != "sciml-taue-shape":
             assert case.freeze_submodules == config.hyperparam_freeze_submodules, case
     assert len(torax_axes) == 2 * 2
     # The hyperparam case pins freeze_submodules, the weighted cases take both values
-    assert cases_by_type["sciml"] == 3
+    assert cases_by_type["sciml-taue-shape"] == 3
     for submodule_type in ("power_balance", "profile", "p_oh", "p_rad"):
         assert cases_by_type[submodule_type] == 2, submodule_type
 
 
 def test_sciml_submodule_configs_nest_two_deep(grid_study):
-    """A sciml case restores its power_balance and profile prereqs, and the power_balance config restores its own p_oh / p_rad."""
-    case = next(case for case in grid_study.cases if case.model_type == "sciml" and case.domain_adaptation is None)
+    """A sciml-taue-shape case restores its power_balance and profile prereqs, and the power_balance config restores its p_oh / p_rad"""
+    case = next(case for case in grid_study.cases if case.model_type == "sciml-taue-shape" and case.domain_adaptation is None)
     prereqs = {prereq.model_type: prereq for prereq in case.prereqs}
     power_balance_prereqs = {prereq.model_type: prereq for prereq in prereqs["power_balance"].prereqs}
 

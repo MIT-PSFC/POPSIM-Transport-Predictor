@@ -239,7 +239,7 @@ def test_structured_outputs_carry_submodule_predictions():
 
     # The models fed their own Wtot take a normalizer built with_energy
     energy_normalizer = make_normalizer("zscore", None, 1, target_idx=0, with_energy=True)
-    mlp = PowerBalanceMLP.init("mlp", SMALL_NN_CONFIG, energy_normalizer, None)
+    mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, energy_normalizer, None)
     _, output = mlp(state, inputs)
     assert np.isnan(float(output.power_ohm_MW_pred))
     assert np.isnan(float(output.power_radiated_MW_pred))
@@ -247,7 +247,7 @@ def test_structured_outputs_carry_submodule_predictions():
     transformer_state = PowerBalanceTransformer.State(energy_mhd_MJ=jnp.asarray(0.1), history=jnp.full((4,), 0.1))
     for predicts_powers in (False, True):
         transformer_config = {"d_model": 8, "num_heads": 2, "history_len": 4, **SMALL_NN_CONFIG, "multiobjective": predicts_powers}
-        transformer = PowerBalanceTransformer.init("transformer", transformer_config, energy_normalizer, None)
+        transformer = PowerBalanceTransformer.init("dd-transformer", transformer_config, energy_normalizer, None)
         _, output = transformer(transformer_state, inputs)
         # Only the multiobjective head predicts the powers the training loss anchors
         assert np.isfinite(float(output.power_ohm_MW_pred)) == predicts_powers
@@ -256,7 +256,7 @@ def test_structured_outputs_carry_submodule_predictions():
 
 def test_mlp_feeds_back_its_predicted_wtot():
     """The mlp's dW/dt depends on its own state, without that feedback a rollout is an open-loop integrator."""
-    mlp = PowerBalanceMLP.init("mlp", SMALL_NN_CONFIG, make_normalizer("raw", None, 1, target_idx=0), None)
+    mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, make_normalizer("raw", None, 1, target_idx=0), None)
     inputs = _scalar_inputs()
 
     state_dot_low, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.05)), inputs)

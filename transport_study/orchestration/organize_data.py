@@ -113,7 +113,7 @@ PROFILE_GRAD_SIGNALS = [f"{v}_gradient" for v in PROFILE_BASE_SIGNALS]
 PROFILE_ERROR_SIGNALS = [f"{v}_error" for v in PROFILE_BASE_SIGNALS] + [f"{v}_gradient_error" for v in PROFILE_BASE_SIGNALS]
 
 # Unit-integral profile shapes to_rho_grid adds, one per PROFILE_BASE_SIGNALS entry,
-# the shape-init families fit their shape basis on them
+# the sciml-shape families fit their shape basis on them
 PROFILE_SHAPE_VARS = ["t_e_shape", "n_e_shape"]
 
 # Everything the profile-predictor loss reads from the target side:
@@ -166,9 +166,10 @@ REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
     "power_additional_MW",
     # Extra
     "time",  # Data variable holding per-shot time values, promoted to the time coordinate downstream
-    "energy_mhd_MJ",  # Seeds the sciml stored-energy state and the normalizer fit, the hazard metric, an anchor target of the sciml training loss
-    "power_ohm_MW",  # Anchor target for the sciml training loss
-    "power_radiated_MW",  # Anchor target for the sciml training loss
+    # Seeds the stored-energy state of sciml-taue-shape and the normalizer fit, the hazard metric, an anchor target of its training loss
+    "energy_mhd_MJ",
+    "power_ohm_MW",  # Anchor target for the sciml-taue-shape training loss
+    "power_radiated_MW",  # Anchor target for the sciml-taue-shape training loss
 ]
 
 REQUIRED_SIGNALS = {
@@ -298,7 +299,7 @@ def _transport_transfer(ds: xr.Dataset) -> xr.Dataset:
     so the forward-filled profile timeslices stay in as targets
     and fresh_profile rides along as data for masking downstream.
     Nothing in the transport study reads the shapes:
-    the sciml profile submodule is restored with the shape basis its profile prereq case fitted on the profile view.
+    the sciml-taue-shape profile submodule is restored with the shape basis its profile prereq case fitted on the profile view.
     """
     return to_rho_grid(ds).drop_vars(PROFILE_SHAPE_VARS)
 

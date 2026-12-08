@@ -44,8 +44,8 @@ def test_source_trained_case_name(loaded_config):
 
 def test_exnihilo_case_name(loaded_config):
     # Unfrozen is the default, so it leaves no freeze token
-    case = _case(model_type="mlp", training_data="exnihilo", data_normalization="raw", freeze_submodules=False, num_target_shots=5)
-    assert str(case) == "case.mlp.td_exnihilo.norm_raw.targ_5"
+    case = _case(model_type="dd-mlp", training_data="exnihilo", data_normalization="raw", freeze_submodules=False, num_target_shots=5)
+    assert str(case) == "case.dd-mlp.td_exnihilo.norm_raw.targ_5"
 
 
 def test_domain_adaptation_case_name(loaded_config):
@@ -67,15 +67,15 @@ def test_cases_are_hashable_and_set_stable(loaded_config):
 def test_multiobjective_case_name_and_shared_sweep(loaded_config):
     """A multiobjective transformer carries mo_True and tunes on the plain transformer's sweep."""
     case = _case(
-        model_type="transformer",
+        model_type="dd-transformer",
         data_normalization="physics",
         freeze_submodules=False,
         domain_adaptation="weighted",
         num_target_shots=3,
         multiobjective=True,
     )
-    assert str(case) == "case.transformer.td_cmod-low1.norm_physics.mo_True.targ_3.da_weighted"
-    assert str(case.prereqs[0]) == "case.transformer.td_cmod-low1.norm_physics"
+    assert str(case) == "case.dd-transformer.td_cmod-low1.norm_physics.mo_True.targ_3.da_weighted"
+    assert str(case.prereqs[0]) == "case.dd-transformer.td_cmod-low1.norm_physics"
 
 
 def test_sciml_rejects_multiobjective(loaded_config):

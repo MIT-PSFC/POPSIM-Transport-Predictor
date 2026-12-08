@@ -30,11 +30,12 @@ RESERVOIR_FINGERPRINT_RTOL = 1e-9
 
 
 class ProfilePredictorRandomFeature(ProfilePredictor):
-    """Reservoir computing (echo state network) profile predictor.
+    """Memoryless random-feature profile predictor
 
+    No echo state network over time: one timeslice of inputs gives one profile, and no state is carried between timeslices.
     Same input/output contract as ProfilePredictorMLP, but instead of an MLP
     the physics inputs are expanded through a fixed random reservoir.
-    The reservoir state is iterated to a washed-out state with a leaky tanh update,
+    The reservoir state of a timeslice is iterated to a washed-out state with a leaky tanh update,
     and only the linear readout (self.nn, an RtdMLP with depth=0) is trained.
     The reservoir weights (w_in, w_res, res_bias) are drawn once at init
     and stay frozen: networks holds the readout alone, so trainable_leaves never selects them.
@@ -44,7 +45,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
     """
 
     PARADIGM: ClassVar[str] = "dd"
-    MODEL_TYPES: ClassVar[dict[str, str]] = {"reservoir": "Data-driven random features"}
+    MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-randomfeature": "Data-driven random features"}
 
     nn: RtdMLP  # Trainable linear readout
     w_in: Array  # Fixed random input weights (reservoir_size, 10)

@@ -4,7 +4,7 @@ The reference is the path the time-dependent TRBs took before the parts were kep
 merge the raw parts with NaN padding, prepare the merged dataset, then one popsim make_dataloaders call.
 Every case asserts the same samples in the same order with every coordinate and variable identical,
 and one shuffled epoch of identical batches.
-The slow test runs the same check on the real hs1 debug data of every time-dependent domain adaptation path.
+The slow test runs the same check on the real debug data of every time-dependent domain adaptation path.
 """
 
 import resource
@@ -175,7 +175,7 @@ def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_
     study = make_synthetic_study(
         PowerBalanceStudy,
         synthetic_device_stores,
-        "mlp",
+        "dd-mlp",
         domain_adaptation,
         segment_length=20,
         segment_overlap=10,
@@ -189,23 +189,23 @@ def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_
     assert train_device_idxs.tolist() == [config.ds_source_to_idx["cmod"]]
 
 
-HS1_TOMLS = Path(__file__).parents[3] / "studies" / "hs1"
+PREFLIGHT_TOMLS = Path(__file__).parents[3] / "studies" / "preflight"
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
     ("study_rel", "case_name"),
     [
-        ("power_balance/hs1_pb_primary.toml", "none"),
-        ("power_balance/hs1_pb_primary.toml", "weighted"),
-        ("power_balance/hs1_pb_primary.toml", "transfer_pretrain"),
-        ("power_balance/hs1_pb_primary.toml", "exnihilo"),
-        ("transport/hs1_transport_primary.toml", "none"),
-        ("transport/hs1_transport_primary.toml", "weighted_spanning_115"),
+        ("power_balance/preflight_pb_primary.toml", "none"),
+        ("power_balance/preflight_pb_primary.toml", "weighted"),
+        ("power_balance/preflight_pb_primary.toml", "transfer_pretrain"),
+        ("power_balance/preflight_pb_primary.toml", "exnihilo"),
+        ("transport/preflight_transport_primary.toml", "none"),
+        ("transport/preflight_transport_primary.toml", "weighted_spanning_115"),
     ],
 )
-def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
-    """The hs1 debug data of every time-dependent domain adaptation path, against the merged reference.
+def test_real_debug_segments_match_merged_dataloader(study_rel, case_name):
+    """The debug data of the preflight studies on every time-dependent domain adaptation path, against the merged reference.
 
     exnihilo (like transfer) trains on the target part alone,
     its reference merges every source with the target and strips the sources again, as the merged path did.
@@ -221,7 +221,10 @@ def test_real_hs1_segments_match_merged_dataloader(study_rel, case_name):
 
     study_cls = PowerBalanceStudy if study_rel.startswith("power_balance") else TransportStudy
     reset_config()
-    cfg = load_config(study_cls.Config.from_toml(HS1_TOMLS / study_rel))
+    toml_config = study_cls.Config.from_toml(PREFLIGHT_TOMLS / study_rel)
+    # debug caps every source device at its most recent shots
+    debug_config = toml_config.model_copy(update={"debug": True})
+    cfg = load_config(debug_config)
     sources = TrainingData(sources=sorted(set(cfg.dataset_paths) - {cfg.target_device}))
     study_type = study_cls.STUDY_TYPE
     if case_name == "none":

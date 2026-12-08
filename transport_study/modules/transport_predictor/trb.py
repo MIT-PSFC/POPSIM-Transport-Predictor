@@ -46,7 +46,7 @@ from transport_study.modules.trb_utils import (
 
 
 def _sciml_submodules(train_dl: DataLoader, model_init_config: dict) -> tuple:
-    """The power balance module and the profile predictor of a sciml case, restored from their prereq case checkpoints.
+    """The power balance module and the profile predictor of a sciml-taue-shape case, restored from their prereq case checkpoints.
 
     The skeletons come from the submodules' own TRBs under skip_data_init,
     and the power balance one is a whole PowerBalanceEnv, as its case checkpointed.
@@ -71,7 +71,7 @@ class TransportPredictorTRB(TrainRunBuilder):
     # The organize_data prep its dataloaders load every device with
     STUDY_TYPE: ClassVar[str] = "transport_transfer"
 
-    # Anchor terms in the training loss (sciml and multiobjective cases), keyed by measured target signal:
+    # Anchor terms in the training loss (sciml-taue-shape and multiobjective cases), keyed by measured target signal:
     # (Output attribute holding the model's own prediction, loss_config key for the weight)
     ANCHOR_SIGNALS: ClassVar[dict[str, tuple[str, str]]] = {
         "energy_mhd_MJ": ("energy_mhd_MJ_pred", "anchor_weight_energy_mhd"),
@@ -106,15 +106,15 @@ class TransportPredictorTRB(TrainRunBuilder):
 
     @staticmethod
     def model_init(train_dl: DataLoader, model_init_config: dict) -> TransportPredictorEnv:
-        """The TransportPredictorEnv of a case, the sciml submodules restored from their prereq cases.
+        """The TransportPredictorEnv of a case, the sciml-taue-shape submodules restored from their prereq cases.
 
         A transfer case builds a skeleton (see trb_utils.module_build_config),
         restores the whole env from its transfer_pretrain checkpoint,
-        then a sciml case puts back the submodules of its own power_balance / profile prereq cases,
+        then a sciml-taue-shape case puts back the submodules of its own power_balance / profile prereq cases,
         which ran their own pretrain and finetune on the target device.
         Under skip_data_init it is an unrestored skeleton.
         """
-        # A frozen sciml case keeps its power balance's p_oh / p_rad predictors fixed, as the power balance study's freeze does
+        # A frozen sciml-taue-shape case keeps the p_oh / p_rad predictors of its power balance fixed, as a frozen power balance case does
         freeze_submodules = list(FREEZABLE_SUBMODULES) if model_init_config.get("freeze_submodules", False) else []
         build_config = module_build_config(model_init_config)
         env = TransportPredictorEnv(
@@ -154,14 +154,14 @@ class TransportPredictorTRB(TrainRunBuilder):
         so popsim's train step masks that sample and steps on the rest of the batch.
         Validation replaces the non-finite values by the target and charges divergence_penalty_val at the fresh slices instead.
 
-        The anchor terms pull the sciml submodule predictions (the power balance Wtot and its own p_oh / p_rad)
+        The anchor terms pull the sciml-taue-shape submodule predictions (the power balance Wtot and its own p_oh / p_rad)
         and a multiobjective case's stored energy and ohmic power toward the measured signals,
         weighted by the anchor_weight_* loss_config keys.
         They are training only, the stored energy and ohmic power counted at the fresh equilibrium timeslices
         and P_rad at every one (trb_utils.freshness_weight).
         Each is a huber on the residual over the device's typical value (loss_config residual_scales),
         with the delta tuned on the study's hyperparam case of the model predicting it (loss_config anchor_huber_deltas),
-        and drops out at trace time for cases whose target_vars lack the signal (the plain transformer and torax-*).
+        and drops out at trace time for cases whose target_vars lack the signal (the plain transformer and sciml-torax-*).
         """
         device_weights = loss_config.get("device_weights", {})
         gradient_weight = loss_config["gradient_weight"]
@@ -260,7 +260,7 @@ class TransportPredictorTRB(TrainRunBuilder):
     @staticmethod
     def get_optimizer(optimizer_config: dict) -> optax.GradientTransformation:
         # The grouped schedule of the power balance study, after the gradient guard popsim chains before it (clip_by_running_norm):
-        # submodule_lr_factors runs the sciml power_balance subtree at a reduced learning rate,
+        # submodule_lr_factors runs the sciml-taue-shape power_balance subtree at a reduced learning rate,
         # and its scaling-law coefficients skip the weight decay,
         # both no-ops for model types without a matching pytree path.
         # popsim masks a diverged sample out of its step (its training loss is non-finite),
