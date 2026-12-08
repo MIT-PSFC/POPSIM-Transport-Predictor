@@ -6,7 +6,7 @@ import equinox as eqx
 import jax.numpy as jnp
 from jaxtyping import ArrayLike
 from popsim import TimeDepModule
-from popsim.math_utils import smooth_clamp
+from popsim.math_utils import identity_clamp
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
 
@@ -17,9 +17,10 @@ MIN_POWER = -40  # Lower bound on the predicted dW/dt [MW]
 MAX_POWER = 40  # Upper bound on the predicted dW/dt [MW]
 MIN_WTOT_MJ = 0.001  # Floor for predicted stored energy [MJ], keeps Wtot strictly positive
 
-# Smoothing width of every smooth_clamp bound, as a fraction of the bound range.
-# smooth_clamp is identity inside (min+width, max-width) and its gradient tail
-# decays as exp(-overshoot/width), staying alive ~10x further out than tanh soft_clip
+# Width of the bend at an identity_clamp bound, as a fraction of the bound range
+# (the floor of the scaling-law tau_e takes TAUE_CLAMP_MIN_WIDTH instead).
+# A value passes through unchanged between the knees, one width inside each bound,
+# and past a knee its gradient decays as exp(-overshoot / width)
 BOUND_CLAMP_WIDTH_FRAC = 0.1
 
 
@@ -113,18 +114,19 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
 
     @staticmethod
     def bound_wtot_dot(wtot_mj: ArrayLike, wtot_mj_dot: ArrayLike) -> ArrayLike:
-        """The single dW/dt path every model type routes through.
+        """dW/dt as every model type integrates it
 
-        Smooth-clamps the raw dW/dt to [MIN_POWER, MAX_POWER]
-        (identity in the interior, only the edges smooth),
-        then blocks further decrease once the integrated state is
-        at the Wtot floor so the raw state cannot run away to large negative values.
+        Clamps the raw dW/dt to [MIN_POWER, MAX_POWER] with identity_clamp:
+        a dW/dt between -32 and 32 [MW] is returned unchanged,
+        and one beyond approaches the bound exponentially over a width of 8 [MW].
+        Then blocks further decrease once the integrated state is at the Wtot floor,
+        so the raw state cannot run away to large negative values.
         The clamp is the same physical prior for all model types:
         the structured models can otherwise emit unbounded dW/dt
         (P_cond at the tau_e floor, the unbounded leaky softplus P_oh/P_rad submodules).
         """
         width = BOUND_CLAMP_WIDTH_FRAC * (MAX_POWER - MIN_POWER)
-        bounded = smooth_clamp(wtot_mj_dot, MIN_POWER, MAX_POWER, width, width)
+        bounded = identity_clamp(wtot_mj_dot, MIN_POWER, MAX_POWER, width, width)
         return jnp.where(wtot_mj <= MIN_WTOT_MJ, jnp.maximum(bounded, 0.0), bounded)
 
 

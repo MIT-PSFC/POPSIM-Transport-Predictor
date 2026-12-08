@@ -3,7 +3,7 @@ from typing import ClassVar
 import equinox as eqx
 import jax
 from jaxtyping import Array, ArrayLike
-from popsim.math_utils import smooth_clamp
+from popsim.math_utils import identity_clamp
 
 from transport_study.modules.normalization import N_FEATURES, InputNormalizer
 from transport_study.modules.power_balance.module import (
@@ -20,7 +20,11 @@ from transport_study.modules.power_balance.sciml_taue import (
 
 
 class TaueNN(eqx.Module):
-    """tau_e from an NN over the normalized input features, smooth-clamped to [min_val, max_val]."""
+    """tau_e from an NN over the normalized input features, clamped to [min_val, max_val]
+
+    The network output is tau_e itself [s] between the knees of identity_clamp,
+    BOUND_CLAMP_WIDTH_FRAC of the range inside each bound, and approaches the bound exponentially beyond.
+    """
 
     nn: eqx.Module
     min_val: float = eqx.field(static=True)
@@ -29,7 +33,8 @@ class TaueNN(eqx.Module):
     def __call__(self, feature_vec: Array) -> TauePredictorOutputs:
         nn_out = self.nn(feature_vec)
         width = BOUND_CLAMP_WIDTH_FRAC * (self.max_val - self.min_val)
-        bounded_out = smooth_clamp(nn_out, self.min_val, self.max_val, width, width).squeeze()
+        bounded = identity_clamp(nn_out, self.min_val, self.max_val, width, width)
+        bounded_out = bounded.squeeze()
 
         output = TauePredictorOutputs(
             taue_pred=bounded_out,

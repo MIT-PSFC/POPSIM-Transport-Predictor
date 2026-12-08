@@ -29,10 +29,10 @@ def _tau_e_models(submodules: tuple) -> list[PowerBalance]:
 
 
 def test_step_without_dedicated_p_rad_drops_only_radiated_power():
-    """Both steps share P_oh and tau_e, so their raw dW/dt differ by the predicted P_rad alone"""
+    """Both steps share P_oh and tau_e, so their dW/dt differ by the predicted P_rad alone"""
     p_oh, p_rad = make_submodules()
     inputs = scalar_inputs()
-    # Small enough that Wtot / tau_e of the untrained tau_e network stays off the dW/dt bounds
+    # Small enough that Wtot / tau_e of the untrained tau_e network keeps dW/dt between the knees of its bound
     state = PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.01))
     p_rad_output = p_rad(inputs)
     power_radiated_MW = float(p_rad_output.power_radiated_MW_pred)
@@ -46,15 +46,12 @@ def test_step_without_dedicated_p_rad_drops_only_radiated_power():
         P_cond_MW = float(output_classic.P_cond_MW)
         assert P_cond_MW == pytest.approx(float(output_dedicated.P_cond_MW))
 
-        # dW/dt = P_aux + P_oh - Wtot / tau_e, less P_rad with a dedicated P_rad, both through the shared dW/dt bound
+        # dW/dt = P_aux + P_oh - Wtot / tau_e, less P_rad with a dedicated P_rad.
+        # The dW/dt bound returns a value between its knees unchanged
         power_absorbed_MW = float(inputs.power_additional_MW) + float(output_classic.power_ohm_MW_pred)
         energy_dot_raw_classic = power_absorbed_MW - P_cond_MW
-        energy_dot_raw_dedicated = energy_dot_raw_classic - power_radiated_MW
-        energy_dot_expected_classic = float(PowerBalance.bound_wtot_dot(state.energy_mhd_MJ, energy_dot_raw_classic))
-        energy_dot_expected_dedicated = float(PowerBalance.bound_wtot_dot(state.energy_mhd_MJ, energy_dot_raw_dedicated))
-        assert energy_dot_classic == pytest.approx(energy_dot_expected_classic)
-        assert energy_dot_dedicated == pytest.approx(energy_dot_expected_dedicated)
-        assert energy_dot_classic - energy_dot_dedicated > 0.5 * power_radiated_MW
+        assert energy_dot_classic == pytest.approx(energy_dot_raw_classic, rel=1e-12)
+        assert energy_dot_classic - energy_dot_dedicated == pytest.approx(power_radiated_MW, rel=1e-12)
         # Nothing predicts the radiated power, so the anchor has nothing to read
         assert np.isnan(output_classic.power_radiated_MW_pred)
 
