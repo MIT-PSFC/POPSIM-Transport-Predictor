@@ -44,11 +44,16 @@ from transport_study.modules.trb_utils import (
 def _prereq_submodules(train_dl: DataLoader, model_init_config: dict) -> tuple:
     """The p_oh and p_rad predictors, built by their own TRBs as skeletons and restored from their prereq case checkpoints.
 
+    The p_rad predictor is None for a case without a dedicated P_rad, whose submodules config holds no p_rad_predictor.
     A skip_data_init model_init_config gets the unrestored skeletons, its caller restores them (see trb_utils.module_build_config).
     """
-    submodules = []
+    submodule_configs = model_init_config["submodules"]
+    submodules: list[eqx.Module | None] = []
     for name, submodule_trb in (("p_oh_predictor", OhmicPowerTRB), ("p_rad_predictor", RadiatedPowerTRB)):
-        submodule_config = submodule_config_dict(model_init_config["submodules"][name])
+        if name == "p_rad_predictor" and name not in submodule_configs:
+            submodules.append(None)
+            continue
+        submodule_config = submodule_config_dict(submodule_configs[name])
         submodule = submodule_trb.model_init(train_dl, {**submodule_config["model_init_config"], "skip_data_init": True})
         if not model_init_config.get("skip_data_init", False):
             submodule = restore_from_checkpoint(submodule, submodule_config["checkpoint_dir"])
@@ -116,11 +121,10 @@ class PowerBalanceTRB(TrainRunBuilder):
         if transfer_checkpoint:
             env = restore_from_checkpoint(env, transfer_checkpoint)
             if env.module.TAKES_SUBMODULES:
-                env = eqx.tree_at(
-                    lambda e: (e.module.p_oh_predictor, e.module.p_rad_predictor),
-                    env,
-                    _prereq_submodules(train_dl, model_init_config),
-                )
+                p_oh_predictor, p_rad_predictor = _prereq_submodules(train_dl, model_init_config)
+                env = eqx.tree_at(lambda e: e.module.p_oh_predictor, env, p_oh_predictor)
+                if p_rad_predictor is not None:
+                    env = eqx.tree_at(lambda e: e.module.p_rad_predictor, env, p_rad_predictor)
         return env
 
     @staticmethod
@@ -144,7 +148,7 @@ class PowerBalanceTRB(TrainRunBuilder):
         with the delta tuned on the study's hyperparam case of the submodule predicting it (loss_config anchor_huber_deltas).
         Validation stays pure Wtot so the sweep metric is comparable across model types.
         The terms drop out at trace time for cases whose target_vars do not
-        carry the measured signals (mlp, the plain transformer).
+        carry the measured signals (dd-mlp, the plain transformer, P_rad in a case without a dedicated P_rad).
 
         A non-finite rollout leaves the training loss non-finite, so popsim masks its sample.
         Validation replaces a diverged Wtot (non-finite or beyond DIVERGED_SCALAR_LIMIT, trb_utils.replace_diverged_values)

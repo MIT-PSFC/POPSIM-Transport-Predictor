@@ -188,7 +188,7 @@ class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
 
     taue_predictor: TaueScalingLaw
     p_oh_predictor: OhmicPower
-    p_rad_predictor: RadiatedPower
+    p_rad_predictor: RadiatedPower | None
 
     @classmethod
     def init(

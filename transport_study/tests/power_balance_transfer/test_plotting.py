@@ -26,18 +26,19 @@ def results_ds() -> xr.Dataset:
             continue
         if (da == "transfer" or td == "exnihilo") and shots == 0:
             continue
-        rows.append((mt, td, dn, da, False, shots, "ascending", False, "sweep"))
+        rows.append((mt, td, dn, da, False, shots, "ascending", False, "sweep", True))
         # Without target shots every case takes the base order
         if shots > 0:
-            rows.append((mt, td, dn, da, False, shots, "spanning", False, "sweep"))
-        # The child-study axes: frozen sciml submodules and multiobjective transformers
+            rows.append((mt, td, dn, da, False, shots, "spanning", False, "sweep", True))
+        # The child-study axes: frozen sciml submodules, sciml without a dedicated P_rad, and multiobjective transformers
         if mt.startswith("sciml"):
-            rows.append((mt, td, dn, da, True, shots, "ascending", False, "sweep"))
+            rows.append((mt, td, dn, da, True, shots, "ascending", False, "sweep", True))
+            rows.append((mt, td, dn, da, False, shots, "ascending", False, "sweep", False))
         if mt == "dd-transformer":
-            rows.append((mt, td, dn, da, False, shots, "ascending", True, "sweep"))
+            rows.append((mt, td, dn, da, False, shots, "ascending", True, "sweep", True))
         # The model_size child axis, a halved mlp beside the tuned size
         if mt == "dd-mlp":
-            rows.append((mt, td, dn, da, False, shots, "ascending", False, "half"))
+            rows.append((mt, td, dn, da, False, shots, "ascending", False, "half", True))
 
     rng = np.random.default_rng(0)
     n = len(rows)
@@ -53,8 +54,9 @@ def results_ds() -> xr.Dataset:
             "target_shot_order",
             "multiobjective",
             "model_size",
+            "dedicated_p_rad",
         ),
-        range(9),
+        range(10),
         strict=True,
     ):
         ds = ds.assign_coords({coord_name: ("case_idx", [row[idx] for row in rows])})

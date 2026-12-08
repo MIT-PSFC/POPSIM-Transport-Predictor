@@ -123,11 +123,13 @@ MODEL_COLORS = {
     "sciml-torax-qlknn": "#9d5bf4",
 }
 
-# Boolean case axes: the default False against the alternative
+# Boolean case axes: the default value first, then the alternative
 FREEZE_COLORS = {False: "#0095ff", True: "#ff8c1a"}
 FREEZE_LABELS = {False: "Unfrozen submodules", True: "Frozen submodules"}
 MULTIOBJECTIVE_COLORS = {False: "#c0c0c0", True: "#c77dff"}
 MULTIOBJECTIVE_LABELS = {False: "Single objective", True: "Multiobjective"}
+DEDICATED_P_RAD_COLORS = {True: "#0095ff", False: "#ff8c1a"}
+DEDICATED_P_RAD_LABELS = {True: "Dedicated P_rad", False: "P_rad in tau_E"}
 # The model_size axis: the tuned architecture against the ends of its sweep grid and its halved width
 MODEL_SIZE_COLORS = {
     "sweep": "#c0c0c0",

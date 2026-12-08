@@ -144,10 +144,14 @@ def power_balance_train_spec(
 ) -> ModelTrainSpec:
     """Spec of a power balance model type, read from the declarations of its class, for both studies
 
-    submodule_configs: the restored p_oh / p_rad train configs of a model type that takes submodules, None for every other
+    submodule_configs: the train configs of the p_oh / p_rad submodules a model type that takes submodules restores,
+    without a p_rad_predictor in a case without a dedicated P_rad, None for every other model type
     """
     model_class = MODEL_CLASS_BY_TYPE[model_type]
     anchored_signals = list(model_class.ANCHORED_SIGNALS)
+    if submodule_configs is not None and "p_rad_predictor" not in submodule_configs:
+        # Nothing predicts the radiated power without a dedicated P_rad, so nothing is anchored to it
+        anchored_signals.remove("power_radiated_MW")
     if multiobjective:
         anchored_signals.extend(model_class.MULTIOBJECTIVE_SIGNALS)
     dataloader_config = {
@@ -201,6 +205,7 @@ class PowerBalanceStudy(Study):
         )
         freeze_submodules_options: Annotated[tuple[bool, ...], CaseAxis("freeze_submodules")] = Field(default_factory=lambda: (False,))
         multiobjective_options: Annotated[tuple[bool, ...], CaseAxis("multiobjective")] = Field(default_factory=lambda: (False,))
+        dedicated_p_rad_options: Annotated[tuple[bool, ...], CaseAxis("dedicated_p_rad")] = Field(default_factory=lambda: (True,))
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(
             default_factory=lambda: (0, 1, 3, 10, 32)
         )
@@ -209,6 +214,7 @@ class PowerBalanceStudy(Study):
         hyperparam_data_normalization: str = "physics"
         hyperparam_freeze_submodules: bool = False
         hyperparam_multiobjective: bool = False
+        hyperparam_dedicated_p_rad: bool = True
 
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(STUDY_MODEL_TYPES),
@@ -241,22 +247,37 @@ class PowerBalanceStudy(Study):
         multiobjective: whether the transformer's head also predicts P_oh and P_rad,
         anchored to the measured powers like the sciml submodules (MULTIOBJECTIVE_MODEL_TYPES alone).
         Shares the plain case's sweep, named mo_True
+
+        dedicated_p_rad: whether the sciml-taue-* types hold a P_rad submodule and subtract its power in the step,
+        dW/dt = P_aux + P_oh - P_rad - Wtot / tau_e.
+        Without it the step is dW/dt = P_aux + P_oh - Wtot / tau_e, where tau_e counts radiation as a loss,
+        and the case has no p_rad prereq and no P_rad anchor.
+        Shares the sweep of the case with a dedicated P_rad, named prad_False
         """
 
         data_normalization: str
         freeze_submodules: bool
         multiobjective: bool
+        dedicated_p_rad: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
         # The p_oh / p_rad predictors the sciml-taue-* types restore
         RESTORED_MODEL_TYPES = COMPONENT_MODEL_TYPES
-        # Unfrozen submodules and single-objective training are the defaults, so only the others show in the name
+        # Unfrozen submodules, single-objective training, and a dedicated P_rad are the defaults, so only the others show in the name
         STR_TOKEN_FIELDS = (
             ("norm_", "data_normalization"),
             ("freeze_", "freeze_submodules", False),
             ("mo_", "multiobjective", False),
+            ("prad_", "dedicated_p_rad", True),
         )
-        HYPERPARAM_FIELDS = ("data_normalization", "domain_adaptation", "freeze_submodules", "multiobjective", "num_target_shots")
+        HYPERPARAM_FIELDS = (
+            "data_normalization",
+            "domain_adaptation",
+            "freeze_submodules",
+            "multiobjective",
+            "dedicated_p_rad",
+            "num_target_shots",
+        )
 
         # The dataclass decorator would null an inherited __hash__
         __hash__ = Study.Case.__hash__
@@ -272,10 +293,12 @@ class PowerBalanceStudy(Study):
             target_shot_order: str = BASE_TARGET_SHOT_ORDER,
             multiobjective: bool = False,
             model_size: str = BASE_MODEL_SIZE,
+            dedicated_p_rad: bool = True,
         ):
             self.data_normalization = data_normalization
             self.freeze_submodules = freeze_submodules
             self.multiobjective = multiobjective
+            self.dedicated_p_rad = dedicated_p_rad
             self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
 
         def normalization_method(self) -> str | None:
@@ -289,9 +312,12 @@ class PowerBalanceStudy(Study):
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:
             pinned = super().pin_inapplicable_axes(fields)
-            # Only the structured models have submodules to freeze
+            # Only the structured models have submodules to freeze, and a P_rad submodule to go without
             if fields["model_type"] not in MODEL_TYPES_WITH_SUBMODULES:
-                pinned |= {"freeze_submodules": config.hyperparam_freeze_submodules}
+                pinned |= {
+                    "freeze_submodules": config.hyperparam_freeze_submodules,
+                    "dedicated_p_rad": config.hyperparam_dedicated_p_rad,
+                }
             if fields["model_type"] not in MULTIOBJECTIVE_MODEL_TYPES:
                 pinned |= {"multiobjective": config.hyperparam_multiobjective}
             return pinned
@@ -309,9 +335,13 @@ class PowerBalanceStudy(Study):
         def submodule_prereqs(self) -> list[Study.Case]:
             # The structured models restore pre-trained p_oh/p_rad submodules at the case's own model size,
             # so a sized case sizes the whole model
-            if self.model_type in MODEL_TYPES_WITH_SUBMODULES:
-                return [self.replace_pinned(model_type=submodule_type) for submodule_type in COMPONENT_MODEL_TYPES]
-            return []
+            # A case without a dedicated P_rad restores no p_rad submodule
+            if self.model_type not in MODEL_TYPES_WITH_SUBMODULES:
+                return []
+            submodule_types = [
+                submodule_type for submodule_type in COMPONENT_MODEL_TYPES if submodule_type != "p_rad" or self.dedicated_p_rad
+            ]
+            return [self.replace_pinned(model_type=submodule_type) for submodule_type in submodule_types]
 
     #############
     # EXECUTION #
@@ -353,10 +383,9 @@ class PowerBalanceStudy(Study):
             return scalar_submodule_train_spec(case.model_type, dataloader_config_base, case.data_normalization, case.domain_adaptation)
         submodule_configs = None
         if case.model_type in MODEL_TYPES_WITH_SUBMODULES:
-            submodule_configs = {
-                "p_oh_predictor": self.make_submodule_config(case, "p_oh"),
-                "p_rad_predictor": self.make_submodule_config(case, "p_rad"),
-            }
+            submodule_configs = {"p_oh_predictor": self.make_submodule_config(case, "p_oh")}
+            if case.dedicated_p_rad:
+                submodule_configs["p_rad_predictor"] = self.make_submodule_config(case, "p_rad")
         return power_balance_train_spec(
             case.model_type,
             dataloader_config_base,

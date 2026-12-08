@@ -46,7 +46,7 @@ class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
 
     taue_predictor: TaueNN
     p_oh_predictor: OhmicPower
-    p_rad_predictor: RadiatedPower
+    p_rad_predictor: RadiatedPower | None
     normalizer: InputNormalizer
 
     @classmethod

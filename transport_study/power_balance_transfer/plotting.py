@@ -18,6 +18,8 @@ from transport_study.modules.power_balance.models import (
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,
+    DEDICATED_P_RAD_COLORS,
+    DEDICATED_P_RAD_LABELS,
     FREEZE_COLORS,
     FREEZE_LABELS,
     MODEL_COLORS,
@@ -68,6 +70,7 @@ LAYOUT = ComparisonLayout(
         "domain_adaptation",
         "freeze_submodules",
         "multiobjective",
+        "dedicated_p_rad",
         "target_shot_order",
         "model_size",
     ),
@@ -78,6 +81,7 @@ LAYOUT = ComparisonLayout(
         "domain_adaptation": "da_{}",
         "freeze_submodules": "freeze_{}",
         "multiobjective": "mo_{}",
+        "dedicated_p_rad": "prad_{}",
         "target_shot_order": "order_{}",
         "model_size": "size_{}",
     },
@@ -88,6 +92,7 @@ LAYOUT = ComparisonLayout(
         "domain_adaptation": DA_LABELS,
         "freeze_submodules": FREEZE_LABELS,
         "multiobjective": MULTIOBJECTIVE_LABELS,
+        "dedicated_p_rad": DEDICATED_P_RAD_LABELS,
         "target_shot_order": ORDER_LABELS,
         "model_size": MODEL_SIZE_LABELS,
     },
@@ -103,9 +108,12 @@ COMPARISON_FAMILIES = (
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
     # Without target shots every case takes the base order, so the other orders start at 1 target shot
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
-    # Both only render in the child studies that vary them (hs1_pb_freeze, hs1_pb_multiobjective)
+    # These only render in a child study that varies them
     ComparisonFamily("freeze_submodules_comparison", "freeze_submodules", "Frozen vs unfrozen submodules", FREEZE_COLORS, min_series=2),
     ComparisonFamily("multiobjective_comparison", "multiobjective", "Multiobjective comparison", MULTIOBJECTIVE_COLORS, min_series=2),
+    ComparisonFamily(
+        "dedicated_p_rad_comparison", "dedicated_p_rad", "With vs without a dedicated P_rad", DEDICATED_P_RAD_COLORS, min_series=2
+    ),
     # Only renders in a study that varies the model size, borrowing the tuned-size cases from its primary
     ComparisonFamily("model_size_comparison", "model_size", "Model size comparison", MODEL_SIZE_COLORS, min_series=2),
 )

@@ -47,7 +47,8 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
     TAKES_ENERGY_INPUT: ClassVar[bool] = False
     # False for a model that consumes physical units alone, init is then handed no normalizer
     NORMALIZES_INPUTS: ClassVar[bool] = True
-    # Measured signals the training loss anchors the predictions of the model to, in every case
+    # Measured signals the training loss anchors the predictions of the model to, whatever the multiobjective axis.
+    # A case without a dedicated P_rad predicts no radiated power and drops that anchor
     ANCHORED_SIGNALS: ClassVar[tuple[str, ...]] = ()
     # Signals anchored in a multiobjective case alone, a model with none ignores the multiobjective case axis
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ()
@@ -64,10 +65,11 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
     @chex.dataclass
     class Output:
         energy_mhd_MJ_pred: float
+        # Wtot / tau_e, the conducted power, which also holds the radiated power in a case without a dedicated P_rad
         P_cond_MW: float
         taue_predictor_output: TauePredictorOutputs
-        # Submodule predictions, exposed so the training loss can anchor them
-        # to the measured signals. NaN for model types without submodules.
+        # Predicted powers, exposed so the training loss can anchor them to the measured signals.
+        # NaN where the model predicts none
         power_ohm_MW_pred: float = float("nan")
         power_radiated_MW_pred: float = float("nan")
 
@@ -82,7 +84,7 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
         """Build the model of model_type from its model init config
 
         normalizer: fitted input normalizer, None when NORMALIZES_INPUTS is False
-        submodules: the (p_oh, p_rad) predictors, None unless TAKES_SUBMODULES
+        submodules: the (p_oh, p_rad) predictors, p_rad None in a case without a dedicated P_rad, None unless TAKES_SUBMODULES
         """
 
     @abc.abstractmethod

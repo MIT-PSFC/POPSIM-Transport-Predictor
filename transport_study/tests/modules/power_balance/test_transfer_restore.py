@@ -2,12 +2,14 @@
 
 The finetune restores the whole env from its transfer_pretrain checkpoint,
 which carries the pretrain's submodules, then puts back the submodules its p_oh / p_rad prereqs trained.
+A case without a dedicated P_rad has no p_rad prereq, and its module holds no P_rad submodule.
 """
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from popsim.ml.checkpointing import (
     TrainState,
     create_default_checkpoint_manager,
@@ -38,7 +40,8 @@ def _float_leaves(model) -> list[np.ndarray]:
     return [np.asarray(leaf) for leaf in jax.tree.leaves(eqx.filter(model, eqx.is_inexact_array))]
 
 
-def test_transfer_restores_pretrain_then_its_own_submodules(synthetic_device_stores, tmp_path, monkeypatch):
+@pytest.mark.parametrize("dedicated_p_rad", [True, False], ids=["dedicated_p_rad", "no_dedicated_p_rad"])
+def test_transfer_restores_pretrain_then_its_own_submodules(dedicated_p_rad, synthetic_device_stores, tmp_path, monkeypatch):
     study = PowerBalanceStudy(
         PowerBalanceStudy.Config(
             study_name="test-transfer-restore",
@@ -51,6 +54,7 @@ def test_transfer_restores_pretrain_then_its_own_submodules(synthetic_device_sto
             data_normalization_methods=("physics",),
             domain_adaptation_methods=("none", "transfer"),
             num_target_shots_options=(1,),
+            dedicated_p_rad_options=(dedicated_p_rad,),
         )
     )
     # The synthetic shots are shorter than the study's training segments
@@ -66,8 +70,11 @@ def test_transfer_restores_pretrain_then_its_own_submodules(synthetic_device_sto
     _, train_dl, _, _ = PowerBalanceTRB.get_dataloaders(train_config.dataloader_config)
 
     # The prereq submodules as trained, their own transfer restore is not under test here
+    expected_names = ["p_oh_predictor", "p_rad_predictor"] if dedicated_p_rad else ["p_oh_predictor"]
+    assert list(train_config.model_init_config["submodules"]) == expected_names
     submodule_configs, trained_submodules = {}, {}
-    for offset, (name, submodule_trb) in enumerate(SUBMODULE_TRBS.items(), start=1):
+    for offset, name in enumerate(expected_names, start=1):
+        submodule_trb = SUBMODULE_TRBS[name]
         submodule_config = submodule_config_dict(train_config.model_init_config["submodules"][name])
         submodule_config["model_init_config"] = {**submodule_config["model_init_config"], "transfer_checkpoint": None}
         submodule_config["checkpoint_dir"] = str(tmp_path / name)
@@ -83,6 +90,8 @@ def test_transfer_restores_pretrain_then_its_own_submodules(synthetic_device_sto
 
     finetune_env = PowerBalanceTRB.model_init(train_dl, {**model_init_config, "transfer_checkpoint": str(tmp_path / "pretrain")})
 
+    if not dedicated_p_rad:
+        assert finetune_env.module.p_rad_predictor is None
     for name, trained_submodule in trained_submodules.items():
         for restored, trained in zip(_float_leaves(getattr(finetune_env.module, name)), _float_leaves(trained_submodule), strict=True):
             np.testing.assert_array_equal(restored, trained)

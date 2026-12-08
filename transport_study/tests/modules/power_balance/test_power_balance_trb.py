@@ -13,15 +13,13 @@ import xarray as xr
 from popsim.ml.partition import make_partition_by_members
 
 from transport_study.config import StudyConfig, config, load_config
-from transport_study.modules.normalization import InputNormalizer, make_normalizer
+from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
 from transport_study.modules.power_balance.dd_transformer import PowerBalanceTransformer
 from transport_study.modules.power_balance.module import (
     PowerBalance,
     TauePredictorOutputs,
 )
-from transport_study.modules.power_balance.p_oh.module import OhmicPower
-from transport_study.modules.power_balance.p_rad.module import RadiatedPower
 from transport_study.modules.power_balance.sciml_taue_nn import PowerBalanceSciMLTaueNN
 from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     SCALING_LAW_FIELDS,
@@ -32,6 +30,11 @@ from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
     DIVERGED_SCALAR_LIMIT,
     make_grouped_exponential_adamw,
+)
+from transport_study.tests.modules.power_balance.small_models import (
+    SMALL_NN_CONFIG,
+    make_submodules,
+    scalar_inputs,
 )
 
 ##################
@@ -197,33 +200,9 @@ def test_anchor_terms_respect_device_weights(loaded_config):
 ##################
 
 
-def _scalar_inputs() -> InputNormalizer.Inputs:
-    return PowerBalance.Inputs(
-        ip_MA=jnp.asarray(1.0),
-        b_geo=jnp.asarray(5.0),
-        geometric_axis_r=jnp.asarray(1.7),
-        minor_radius=jnp.asarray(0.5),
-        elongation=jnp.asarray(1.7),
-        n_e_line_average_1e20=jnp.asarray(1.5),
-        power_additional_MW=jnp.asarray(2.0),
-        ds_source_idx=jnp.asarray(0),
-    )
-
-
-# Model init config of a small network
-SMALL_NN_CONFIG = {"nn_width": 4, "nn_depth": 1, "prng_seed": 42}
-
-
-def _make_submodules() -> tuple[OhmicPower, RadiatedPower]:
-    raw_normalizer = make_normalizer("raw", None, 1, target_idx=0)
-    p_oh = OhmicPower.init("p_oh", {**SMALL_NN_CONFIG, "prng_seed": 1}, raw_normalizer)
-    p_rad = RadiatedPower.init("p_rad", {**SMALL_NN_CONFIG, "prng_seed": 2}, raw_normalizer)
-    return p_oh, p_rad
-
-
 def test_structured_outputs_carry_submodule_predictions():
-    p_oh, p_rad = _make_submodules()
-    inputs = _scalar_inputs()
+    p_oh, p_rad = make_submodules()
+    inputs = scalar_inputs()
     state = PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.1))
 
     expected_p_oh = p_oh(inputs).power_ohm_MW_pred
@@ -257,7 +236,7 @@ def test_structured_outputs_carry_submodule_predictions():
 def test_mlp_feeds_back_its_predicted_wtot():
     """The mlp's dW/dt depends on its own state, without that feedback a rollout is an open-loop integrator."""
     mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, make_normalizer("raw", None, 1, target_idx=0), None)
-    inputs = _scalar_inputs()
+    inputs = scalar_inputs()
 
     state_dot_low, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.05)), inputs)
     state_dot_high, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.5)), inputs)
@@ -357,7 +336,7 @@ def test_grouped_adamw_labels_transfer_partition():
 
 def test_scaling_law_coefficients_skip_weight_decay():
     """With zero gradients the AdamW step is pure weight decay, which the submodule NNs take and the scaling law does not."""
-    p_oh, p_rad = _make_submodules()
+    p_oh, p_rad = make_submodules()
     model = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, (p_oh, p_rad))
     trainable, _ = make_partition_by_members(lambda m: m)(model)
     optimizer = PowerBalanceTRB.get_optimizer({**OPTIMIZER_CONFIG, "weight_decay": 0.1})

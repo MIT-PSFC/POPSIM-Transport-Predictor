@@ -84,6 +84,24 @@ def test_sciml_rejects_multiobjective(loaded_config):
         _case(multiobjective=True)
 
 
+def test_no_dedicated_p_rad_case_name_shared_sweep_and_prereqs(loaded_config):
+    """A case without a dedicated P_rad carries prad_False, tunes on the sweep of the case with one, and restores no p_rad"""
+    case = _case(freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3, dedicated_p_rad=False)
+    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_coral.prad_False.targ_3.da_weighted"
+    dedicated_case = case.replace(dedicated_p_rad=True)
+    assert str(dedicated_case) == "case.sciml-taue-nn.td_cmod-low1.norm_coral.targ_3.da_weighted"
+    assert case.get_hyperparam_prereq() == dedicated_case.get_hyperparam_prereq()
+    # The p_oh prereq is the one the case with a dedicated P_rad restores, so a child study borrows it
+    assert [str(prereq) for prereq in case.submodule_prereqs()] == ["case.p_oh.td_cmod-low1.norm_coral.targ_3.da_weighted"]
+    assert case.submodule_prereqs()[0] == dedicated_case.submodule_prereqs()[0]
+    assert [prereq.model_type for prereq in dedicated_case.submodule_prereqs()] == ["p_oh", "p_rad"]
+    # Its pretrain twin goes without a P_rad too, a restore needs the same structure
+    transfer_case = case.replace(domain_adaptation="transfer")
+    assert (
+        str(transfer_case.transfer_pretrain_case()) == "case.sciml-taue-nn.td_cmod-low1.norm_coral.prad_False.targ_3.da_transfer_pretrain"
+    )
+
+
 def test_model_size_case_name_shared_sweep_and_prereq_sizes(loaded_config):
     """A max-size case carries size_max and tunes on the plain case's sweep.
     Its p_oh / p_rad prereqs and its pretrain twin take its size, so the whole model is sized.
