@@ -17,7 +17,7 @@ from transport_study.modules.model_types import mlp_parameter_count
 # The AttentionBlock fields holding its LayerNorms.
 # Their gains and biases train but take no weight decay, a pull toward zero would shrink every normalized token
 LAYER_NORM_FIELDS = ("norm_attention", "norm_feedforward")
-# Every swept num_heads divides a d_model on this multiple, so a model size sets d_model before the sweep picks the heads
+# Every swept num_heads divides a d_model on this multiple, so the width fit of a model size never reads the head count
 D_MODEL_MULTIPLE = 4
 # Smallest d_model a model size gives a transformer: every swept num_heads (at most 4) keeps 2 dimensions per attention head.
 # Also the smallest width of the MLP head, which is then no narrower than the latent it reads
