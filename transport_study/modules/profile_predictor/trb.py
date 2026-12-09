@@ -17,6 +17,7 @@ from popsim.xarray_utils import run_function_with_dim_removed
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD
 from transport_study.config import config
+from transport_study.modules.model_types import config_with_fitted_widths
 from transport_study.modules.profile_predictor.dd_randomfeature import (
     RESERVOIR_DIM,
     RESERVOIR_FINGERPRINT_VAR,
@@ -188,6 +189,10 @@ class ProfilePredictorTRB(TrainRunBuilder):
         which the profile submodule of sciml-taue-shape also needs since its dataset cannot support the init.
         A reservoir caches every training and validation sample's state on the loaders (_attach_reservoir_states).
         """
+        # A sweep trial fits its widths here, at the entries wandb picked for it
+        model_type = model_init_config["model_type"]
+        model_class = MODEL_CLASS_BY_TYPE[model_type]
+        model_init_config = config_with_fitted_widths(model_class, model_init_config)
         build_config = module_build_config(model_init_config)
         # Stat stage (CORAL or z-score) on the dimensionless nn_inputs
         normalizer = make_nn_input_normalizer(
@@ -196,8 +201,6 @@ class ProfilePredictorTRB(TrainRunBuilder):
             len(config.ds_source_to_idx),
             target_device_idx(),
         )
-        model_type = model_init_config["model_type"]
-        model_class = MODEL_CLASS_BY_TYPE[model_type]
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
         fit_dl = None if build_config.get("skip_data_init", False) else train_dl
         module = model_class.init(model_type, model_init_config, rhogrid, normalizer, fit_dl)

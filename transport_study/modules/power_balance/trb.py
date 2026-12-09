@@ -10,6 +10,7 @@ from popsim.ml.eval import EvaluationSuite
 
 from transport_study.config import config
 from transport_study.modules.attention_block import LAYER_NORM_FIELDS
+from transport_study.modules.model_types import config_with_fitted_widths
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.power_balance.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.power_balance.module import (
@@ -115,6 +116,9 @@ class PowerBalanceTRB(TrainRunBuilder):
         which ran their own pretrain and finetune on the target device.
         Under skip_data_init it is an unrestored skeleton.
         """
+        # A sweep trial fits its widths here, at the entries wandb picked for it
+        model_class = MODEL_CLASS_BY_TYPE[model_init_config["model_type"]]
+        model_init_config = config_with_fitted_widths(model_class, model_init_config)
         freeze_submodules = list(FREEZABLE_SUBMODULES) if model_init_config.get("freeze_submodules", False) else []
         build_config = module_build_config(model_init_config)
         env = PowerBalanceEnv(

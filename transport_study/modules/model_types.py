@@ -8,6 +8,7 @@ the valid model types of a study, the labels of its figures, and the model types
 from typing import ClassVar
 
 import equinox as eqx
+from loguru import logger
 
 # The network size and init seed the model init defaults of a class start from.
 # A sweep tunes the depth,
@@ -201,3 +202,46 @@ def sized_width_updates(
     miss_above = abs(count_finest_above - parameter_count_target)
     scale_finest = scale_finest_below if miss_below <= miss_above else scale_finest_above
     return _widths_at_scale(scale_finest, scale_coarse_held)
+
+
+# Entry a model init config holds in place of its widths while the entries its sweep varies are not chosen yet (Study._apply_model_size):
+# parameter_count_target, the trainable parameters to fit, and reference_widths, the widths sized_width_updates scales
+WIDTH_FIT_KEY = "width_fit"
+
+
+def config_with_width_fit(model_class: type[DeclaresModelTypes], model_init_config: dict, parameter_count_target: float) -> dict:
+    """Model init config with a WIDTH_FIT_KEY entry in place of the widths of the class, which become its reference widths
+
+    config_with_fitted_widths turns the entry back into widths, fitted at the entries the config holds then.
+    """
+    width_names = model_class.WIDTH_HYPERPARAMETERS
+    reference_widths = {name: model_init_config[name] for name in width_names}
+    width_fit = {"parameter_count_target": parameter_count_target, "reference_widths": reference_widths}
+    config_without_widths = {name: value for name, value in model_init_config.items() if name not in width_names}
+    return {**config_without_widths, WIDTH_FIT_KEY: width_fit}
+
+
+def config_with_fitted_widths(model_class: type[DeclaresModelTypes], model_init_config: dict) -> dict:
+    """Model init config with the widths its WIDTH_FIT_KEY entry asks for, a config without the entry unchanged
+
+    A sweep trial is handed its depth and its other swept entries by wandb inside its job,
+    so its config holds the entry in place of the widths, and model_init fits them here at the entries of the trial.
+    The fit is sized_width_updates on the reference widths, as for the default model size,
+    so a case trained from the tuned config of the best trial builds the architecture that trial trained.
+    A config that holds the entry beside a width raises, as when a sweep varies a width.
+    """
+    if WIDTH_FIT_KEY not in model_init_config:
+        return model_init_config
+    width_fit = model_init_config[WIDTH_FIT_KEY]
+    widths_beside_fit = {name: model_init_config[name] for name in model_class.WIDTH_HYPERPARAMETERS if name in model_init_config}
+    if widths_beside_fit:
+        raise ValueError(
+            f"The model init config of {model_class.__name__} holds the widths {widths_beside_fit} beside its {WIDTH_FIT_KEY} entry, "
+            "the widths are fitted to the parameter budget and no sweep may vary one"
+        )
+    config_without_fit = {name: value for name, value in model_init_config.items() if name != WIDTH_FIT_KEY}
+    reference_config = {**config_without_fit, **width_fit["reference_widths"]}
+    model_type = model_init_config["model_type"]
+    fitted_widths = sized_width_updates(model_class, model_type, reference_config, width_fit["parameter_count_target"])
+    logger.info(f"Widths of {model_type} fitted to {width_fit['parameter_count_target']:,.0f} parameters: {fitted_widths}")
+    return {**config_without_fit, **fitted_widths}

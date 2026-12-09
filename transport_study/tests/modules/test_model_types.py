@@ -3,7 +3,11 @@
 import pytest
 
 from transport_study.modules.attention_block import D_MODEL_MULTIPLE
-from transport_study.modules.model_types import sized_width_updates
+from transport_study.modules.model_types import (
+    WIDTH_FIT_KEY,
+    config_with_fitted_widths,
+    sized_width_updates,
+)
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
 from transport_study.modules.power_balance.dd_transformer import (
@@ -127,3 +131,17 @@ def test_count_that_ignores_its_width_raises():
     model_init_config = {"nn_width": 16, "nn_depth": 0, "prng_seed": 0}
     with pytest.raises(ValueError, match="does not grow with its widths"):
         sized_width_updates(PowerBalanceMLP, "dd-mlp", model_init_config, 4650)
+
+
+def test_width_beside_width_fit_entry_raises():
+    """A sweep that varies a width hands model_init both, and the trial would train off its parameter budget"""
+    model_init_config = {
+        "model_type": "dd-cnn",
+        **TransportPredictorCNN.model_init_defaults("dd-cnn"),
+        "multiobjective": False,
+    }
+    reference_widths = {name: model_init_config[name] for name in TransportPredictorCNN.WIDTH_HYPERPARAMETERS}
+    width_fit = {"parameter_count_target": 20_000.0, "reference_widths": reference_widths}
+    config_swept_width = {**model_init_config, WIDTH_FIT_KEY: width_fit}
+    with pytest.raises(ValueError, match="beside its width_fit entry"):
+        config_with_fitted_widths(TransportPredictorCNN, config_swept_width)

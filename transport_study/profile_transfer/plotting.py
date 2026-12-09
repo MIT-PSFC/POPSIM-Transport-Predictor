@@ -39,6 +39,7 @@ from transport_study.orchestration.comparison_figures import (
     ComparisonFamily,
     ComparisonLayout,
     coord_values,
+    field_mask,
     finalize_grid,
     grid_figure,
     mask_select,
@@ -153,7 +154,10 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
     for model_type in coord_values(metrics_ds, "model_type"):
         if model_type not in MODEL_TYPES_WITH_SHAPES:
             continue
-        model_sub = mask_select(metrics_ds, metrics_ds["model_type"] == model_type)
+        mask_model_type = field_mask(metrics_ds, "model_type", model_type)
+        model_sub = mask_select(metrics_ds, mask_model_type)
+        # A case field with one value in the study is a scalar coord, so every mask goes through field_mask
+        mask_frozen = field_mask(model_sub, "freeze_shapes", True)
         norms = coord_values(model_sub, "data_normalization")
         geoms = coord_values(model_sub, "geometry_builder")
         orders = coord_values(model_sub, "target_shot_order")
@@ -168,14 +172,14 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
         drew = False
         for td, dn, da, geom, order in line_fields:
             combo_mask = (
-                (model_sub["training_data"] == td)
-                & (model_sub["data_normalization"] == dn)
-                & (model_sub["domain_adaptation"] == da)
-                & (model_sub["geometry_builder"] == geom)
-                & (model_sub["target_shot_order"] == order)
+                field_mask(model_sub, "training_data", td)
+                & field_mask(model_sub, "data_normalization", dn)
+                & field_mask(model_sub, "domain_adaptation", da)
+                & field_mask(model_sub, "geometry_builder", geom)
+                & field_mask(model_sub, "target_shot_order", order)
             )
-            frozen = mask_select(model_sub, combo_mask & model_sub["freeze_shapes"])
-            unfrozen = mask_select(model_sub, combo_mask & ~model_sub["freeze_shapes"])
+            frozen = mask_select(model_sub, combo_mask & mask_frozen)
+            unfrozen = mask_select(model_sub, combo_mask & ~mask_frozen)
             if frozen.sizes.get("case_idx", 0) == 0 or unfrozen.sizes.get("case_idx", 0) == 0:
                 continue
 

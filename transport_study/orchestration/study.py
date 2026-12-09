@@ -50,7 +50,9 @@ from transport_study.config import (
     source_devices,
 )
 from transport_study.modules.model_types import (
+    WIDTH_FIT_KEY,
     DeclaresModelTypes,
+    config_with_width_fit,
     sized_width_updates,
 )
 from transport_study.modules.normalization import (
@@ -1364,9 +1366,11 @@ class Study:
             # Point model_init at the pretrained checkpoint it fine-tunes from
             train_config_base = self._set_transfer_checkpoint(train_config_base, case.transfer_pretrain_case())
 
-        train_config = self._apply_tuned_config(case, train_config_base)
+        # Read once, the tuned config of a hyperparam case may be written at any time
+        reads_sweep = self._reads_sweep(case)
+        train_config = self._apply_tuned_config(case, train_config_base, reads_sweep)
         # Outside _apply_tuned_config, which returns early without a tuned config
-        train_config = self._apply_model_size(case, train_config, spec)
+        train_config = self._apply_model_size(case, train_config, spec, reads_sweep)
 
         # A transfer finetune gets a reduced lr0 (see _scale_transfer_lr), exnihilo keeps the tuned one.
         # Applied after the tuned-config merge so the swept optimizer_config cannot overwrite it
@@ -1377,7 +1381,7 @@ class Study:
 
         return train_config
 
-    def _apply_tuned_config(self, case: Case, train_config_base: TrainConfig) -> TrainConfig:
+    def _apply_tuned_config(self, case: Case, train_config_base: TrainConfig, reads_sweep: bool) -> TrainConfig:
         """Merge the swept hyperparameters of the case's tuned config into its base train config.
 
         The tuned config contributes the optimizer config wholesale, the TUNED_LOSS_KEYS the base loss config holds
@@ -1386,11 +1390,13 @@ class Study:
         The dataloader config is always the base one, no sweep may change it (test_sweep_configs).
         Only the hyperparam case itself may lack its tuned config, while its sweep runs or when skip_tuning writes it from this base.
         Every other case trains after its hyperparam prereq finished, so a missing file is a routing error and raises.
+
+        reads_sweep: the case is a hyperparam case without its tuned config (_reads_sweep)
         """
+        if reads_sweep:
+            return train_config_base
         tuned_config_path = self.tuned_config_path(case)
         if not tuned_config_path.exists():
-            if case.is_hyperparam_case():
-                return train_config_base
             raise FileNotFoundError(f"No tuned config of {case.get_hyperparam_prereq()} at {tuned_config_path}, which {case} trains with")
         tuned_config = TrainConfig.load(str(tuned_config_path))
         logger.info(f"Found tuned hyperparameter config for case {case}, using hyperparameters from that config")
@@ -1411,18 +1417,27 @@ class Study:
             }
         )
 
-    def _apply_model_size(self, case: Case, train_config: TrainConfig, spec: ModelTrainSpec) -> TrainConfig:
+    def _apply_model_size(self, case: Case, train_config: TrainConfig, spec: ModelTrainSpec, reads_sweep: bool) -> TrainConfig:
         """Set the architecture size of the case in its model init config (see model_size_updates)
 
         The default size holds target_value_count / TARGET_VALUES_PER_PARAMETER parameters.
         The widths are fitted on the model init config of the case after its tuned merge,
         so at the depth and every other entry its sweep tuned: a model type trains the parameter count of its size whatever the sweep picked.
-        No sweep varies a width, so the widths the fit starts from are those of the spec, which set their proportions.
+        No sweep varies a width, so the widths the fit scales are those of the spec.
+        A hyperparam case without its tuned config is the base config of its sweep trials, whose swept entries wandb picks in their jobs:
+        its config holds a WIDTH_FIT_KEY entry in place of the widths, and model_init fits each trial at its entries (config_with_fitted_widths).
+
+        reads_sweep: the case is a hyperparam case without its tuned config (_reads_sweep)
         """
         default_parameter_count = spec.target_value_count / TARGET_VALUES_PER_PARAMETER
-        size_widths = model_size_updates(case.model_size, spec.model_class, train_config.model_init_config, default_parameter_count)
+        model_init_config = train_config.model_init_config
+        if reads_sweep and spec.model_class.WIDTH_HYPERPARAMETERS:
+            sweep_base_model_init = config_with_width_fit(spec.model_class, model_init_config, default_parameter_count)
+            logger.info(f"Model size {case.model_size} of case {case}: widths fitted at model init, {sweep_base_model_init[WIDTH_FIT_KEY]}")
+            return train_config.model_copy(update={"model_init_config": sweep_base_model_init})
+        size_widths = model_size_updates(case.model_size, spec.model_class, model_init_config, default_parameter_count)
         logger.info(f"Model size {case.model_size} of case {case}: {size_widths}")
-        return train_config.model_copy(update={"model_init_config": {**train_config.model_init_config, **size_widths}})
+        return train_config.model_copy(update={"model_init_config": {**model_init_config, **size_widths}})
 
     @classmethod
     def sweep_config(cls, model_type: str) -> dict:
@@ -1811,7 +1826,11 @@ class Study:
         return self._reads_sweep(case), DEVICE_LAUNCH_ORDER.index(devices)
 
     def _reads_sweep(self, case: Case) -> bool:
-        """Whether launching the case reads its wandb sweep first, a hyperparam case without its tuned config yet."""
+        """Whether the case is a hyperparam case without its tuned config yet
+
+        Launching such a case reads its wandb sweep first, and its train config is the base config of its sweep trials,
+        which skip_tuning writes as the tuned config.
+        """
         return case.is_hyperparam_case() and not self.tuned_config_path(case).exists()
 
     def run_case(

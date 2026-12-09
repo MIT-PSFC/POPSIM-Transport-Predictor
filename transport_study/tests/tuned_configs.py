@@ -1,7 +1,9 @@
-"""Tuned configs for the tests that build the train config of a case that is not a hyperparam case.
+"""Tuned configs for the tests that build the train config of a case as production trains it.
 
 Production writes a hyperparam case's tuned config when its sweep finishes, or from its base config under skip_tuning,
 and every other case merges that file strictly (Study._apply_tuned_config), so such a test writes them first.
+The train config of a hyperparam case holds its widths only once the file exists (Study._apply_model_size),
+so a test that reads them, or builds a module outside model_init, writes them first too.
 """
 
 from transport_study.orchestration.study import Study

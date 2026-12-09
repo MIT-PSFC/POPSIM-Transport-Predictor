@@ -25,6 +25,7 @@ from transport_study.modules.profile_predictor.module import N_NN_INPUTS, Inputs
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 RESERVOIR_SIZE = 32
 
@@ -138,6 +139,8 @@ def cached_reservoir_run(tmp_path):
     """The train config, loaders and module model_init returns for the sample reservoir case, the loaders holding the cache."""
     study = _sample_reservoir_study("test_reservoir_state_cache", tmp_path)
     (case,) = study.cases
+    # The config of a hyperparam case holds its widths only once its tuned config is written
+    write_hyperparam_tuned_configs(study)
     train_config = study.make_train_config(case)
     _, train_dl, val_dl, _ = ProfilePredictorTRB.get_dataloaders(train_config.dataloader_config)
     module = ProfilePredictorTRB.model_init(train_dl, train_config.model_init_config)

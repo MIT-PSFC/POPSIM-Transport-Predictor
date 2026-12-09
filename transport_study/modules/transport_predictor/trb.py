@@ -11,6 +11,7 @@ from popsim.ml.eval import EvaluationSuite
 
 from transport_study import RADIAL_DIM
 from transport_study.config import config
+from transport_study.modules.model_types import config_with_fitted_widths
 from transport_study.modules.power_balance.module import FREEZABLE_SUBMODULES
 from transport_study.modules.power_balance.trb import NO_DECAY_FIELDS, PowerBalanceTRB
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
@@ -111,6 +112,9 @@ class TransportPredictorTRB(TrainRunBuilder):
         which ran their own pretrain and finetune on the target device.
         Under skip_data_init it is an unrestored skeleton.
         """
+        # A sweep trial fits its widths here, at the entries wandb picked for it
+        model_class = MODEL_CLASS_BY_TYPE[model_init_config["model_type"]]
+        model_init_config = config_with_fitted_widths(model_class, model_init_config)
         # A frozen sciml-taue-shape case keeps the p_oh / p_rad predictors of its power balance fixed, as a frozen power balance case does
         freeze_submodules = list(FREEZABLE_SUBMODULES) if model_init_config.get("freeze_submodules", False) else []
         build_config = module_build_config(model_init_config)

@@ -5,9 +5,12 @@ import itertools
 import pytest
 from popsim.ml import TrainConfig
 
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.modules.model_types import (
+    NN_INIT_DEFAULTS,
+    WIDTH_FIT_KEY,
+    config_with_fitted_widths,
+)
 from transport_study.modules.power_balance.models import (
-    COMPONENT_CLASS_BY_TYPE,
     COMPONENT_MODEL_TYPES,
     MODEL_CLASS_BY_TYPE,
 )
@@ -135,8 +138,8 @@ def test_size_too_small_to_differ_from_next_larger_size_raises():
         model_size_updates("quarter", spec.model_class, model_init_config, default_parameter_count)
 
 
-def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
-    """sciml-taue-nn on cmod with mast as the target, at the default and the half size"""
+def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, model_type: str) -> PowerBalanceStudy:
+    """One model type on cmod with mast as the target, at the default and the half size"""
     study = PowerBalanceStudy(
         PowerBalanceStudy.Config(
             study_name="test-model-size",
@@ -145,7 +148,7 @@ def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch) -> Powe
             target_device="mast",
             target_test_set_size=1,
             training_datasets=("cmod",),
-            model_types=("sciml-taue-nn",),
+            model_types=(model_type,),
             data_normalization_methods=("physics",),
             domain_adaptation_methods=("none", "addition"),
             num_target_shots_options=(0, 1),
@@ -159,9 +162,7 @@ def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch) -> Powe
 
 def _parameter_count(model_init_config: dict) -> int:
     model_type = model_init_config["model_type"]
-    model_class = {**COMPONENT_CLASS_BY_TYPE, "sciml-taue-nn": MODEL_TRAIN_SPECS["power_balance_transfer-sciml-taue-nn"].model_class}[
-        model_type
-    ]
+    model_class = MODEL_TRAIN_SPECS[f"{PowerBalanceStudy.STUDY_TYPE}-{model_type}"].model_class
     return model_class.trainable_parameter_count(model_type, model_init_config)
 
 
@@ -172,7 +173,7 @@ def test_study_fits_every_case_and_its_submodules_to_budget_at_tuned_depth(synth
     The network of a case and its p_oh and p_rad submodules together train the budget of a model without submodules,
     each submodule a quarter of it.
     """
-    study = _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch)
+    study = _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, "sciml-taue-nn")
     hyperparam_cases = {case.model_type: case for case in study.cases if case.is_hyperparam_case()}
     model_budget = POWER_BALANCE_TARGET_VALUES / TARGET_VALUES_PER_PARAMETER
     submodule_budget = SCALAR_SUBMODULE_TARGET_VALUES / TARGET_VALUES_PER_PARAMETER
@@ -212,3 +213,27 @@ def test_study_fits_every_case_and_its_submodules_to_budget_at_tuned_depth(synth
         assert model_count == pytest.approx(parameter_count_multiple * model_budget, rel=BUDGET_TOLERANCE)
     model_init_deep = study.make_train_config(addition_cases["default"]).model_init_config
     assert model_init_deep["nn_width"] < model_init_shallow["nn_width"]
+
+
+def test_widths_fitted_at_entries_of_sweep_trial_equal_those_of_its_tuned_config(synthetic_device_stores, tmp_path, monkeypatch):
+    """The widths fitted to the budget at the entries wandb picked for a trial are those the config of that trial gives as the tuned one
+
+    The config of a hyperparam case without a tuned config, the base of every trial of its sweep, holds the width fit entry and no width.
+    """
+    study = _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, "dd-transformer")
+    hyperparam_case = next(case for case in study.cases if case.is_hyperparam_case())
+    model_class = MODEL_TRAIN_SPECS["power_balance_transfer-dd-transformer"].model_class
+    sweep_base_config = study.make_train_config(hyperparam_case)
+    assert WIDTH_FIT_KEY in sweep_base_config.model_init_config
+    assert not set(model_class.WIDTH_HYPERPARAMETERS) & set(sweep_base_config.model_init_config)
+
+    # The config of a trial is the base with the swept entries wandb picked, here the deepest head on the longest history
+    trial_model_init = {**sweep_base_config.model_init_config, "nn_depth": 4, "history_len": 50}
+    trial_built_config = config_with_fitted_widths(model_class, trial_model_init)
+    default_budget = POWER_BALANCE_TARGET_VALUES / TARGET_VALUES_PER_PARAMETER
+    assert _parameter_count(trial_built_config) == pytest.approx(default_budget, rel=BUDGET_TOLERANCE)
+
+    trial_config = sweep_base_config.model_copy(update={"model_init_config": trial_model_init})
+    study.write_tuned_config(hyperparam_case, trial_config)
+    production_model_init = study.make_train_config(hyperparam_case).model_init_config
+    assert production_model_init == trial_built_config

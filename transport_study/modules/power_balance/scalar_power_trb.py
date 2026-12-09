@@ -9,6 +9,7 @@ from popsim.ml import DataLoader, TrainRunBuilder
 from popsim.ml.eval import EvaluationSuite
 
 from transport_study.config import config
+from transport_study.modules.model_types import config_with_fitted_widths
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.trb_utils import (
     DIVERGED_SCALAR_LIMIT,
@@ -47,6 +48,8 @@ class ScalarPowerTRB(TrainRunBuilder):
 
         Under skip_data_init it is an unrestored skeleton (see trb_utils.module_build_config).
         """
+        # A sweep trial fits its widths here, at the entries wandb picked for it
+        model_init_config = config_with_fitted_widths(cls.MODULE_CLS, model_init_config)
         build_config = module_build_config(model_init_config)
         normalizer = make_normalizer(
             model_init_config["data_normalization"],
