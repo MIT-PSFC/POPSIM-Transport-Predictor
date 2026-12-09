@@ -59,8 +59,6 @@ class StubCase:
     model_size: str = BASE_MODEL_SIZE
     # A hyperparam case also owns sweep agent jobs
     hyperparam: bool = False
-    # A twin or submodule stand-in, whose merge keeps every seed's best checkpoint
-    keeps_seed_checkpoints: bool = False
     # The prereqs this case restores a checkpoint from, every other one only hands it its tuned config
     restored: list[StubCase] = field(default_factory=list)
 

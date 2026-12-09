@@ -452,7 +452,7 @@ def test_every_seed_trains_and_their_merge_finishes_the_case(make_stub_study, mo
     """Each seed of a case is its own launch.
 
     Once every seed has its result the loop merges them into the case result,
-    keeping only the best seed's best checkpoint, and only then does a dependent case start.
+    copying the best checkpoint of the best seed up into the case dir, and only then does a dependent case start.
     """
     prereq = StubCase(name="case.prereq")
     dependent = StubCase(name="case.dependent", prereqs=[prereq])
@@ -478,7 +478,9 @@ def test_every_seed_trains_and_their_merge_finishes_the_case(make_stub_study, mo
     prereq_result = xr.load_dataset(study.result_path(prereq))
     assert prereq_result["error_abs_ts"].sel(seed=1).item() == 1.0
     assert prereq_result.attrs[BEST_SEED_ATTR] == 1
-    # Only the best seed's best checkpoint is left, where every restore of the case reads
-    best_checkpoint_path = checkpoint_step_path(study.trained_model_dir(prereq), 3, CHECKPOINT_FORMAT)
-    assert list(study.trained_model_dir(prereq).iterdir()) == [best_checkpoint_path]
+    # The best checkpoint of the best seed sits in the case dir, where every unseeded restore of the case reads
+    prereq_model_dir = study.trained_model_dir(prereq)
+    best_checkpoint_path = checkpoint_step_path(prereq_model_dir, 3, CHECKPOINT_FORMAT)
+    prereq_model_names = sorted(path.name for path in prereq_model_dir.iterdir())
+    assert prereq_model_names == [best_checkpoint_path.name, "seed_0", "seed_1"]
     assert not study.seed_result_path(prereq, 0).exists()

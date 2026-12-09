@@ -688,8 +688,6 @@ class Study:
         STR_TOKEN_FIELDS: ClassVar[tuple[tuple[str, str] | tuple[str, str, object], ...]] = ()
         # Per-case fields with a config.hyperparam_<name> counterpart
         HYPERPARAM_FIELDS: ClassVar[tuple[str, ...]] = ()
-        # Model types other cases restore as submodules, seed by seed (see keeps_seed_checkpoints)
-        RESTORED_MODEL_TYPES: ClassVar[tuple[str, ...]] = ()
 
         def init_common(self, model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size):
             """Shared between every subclass __init__: parse, validate, build prereqs."""
@@ -772,15 +770,6 @@ class Study:
         def trains_on_target_only(self) -> bool:
             """A transfer finetune or an exnihilo case, the finetune stage, which trains on the target shots alone."""
             return self.domain_adaptation == "transfer" or self.training_data.exnihilo
-
-        @property
-        def keeps_seed_checkpoints(self) -> bool:
-            """A transfer_pretrain twin or a submodule, which other cases restore seed by seed (Study._seeded_train_config).
-
-            Its merge keeps every seed's best checkpoint (Study.merge_seed_results).
-            Read off the case alone, so a borrowed case is merged the same way by the study it lives in.
-            """
-            return self.domain_adaptation == "transfer_pretrain" or self.model_type in self.RESTORED_MODEL_TYPES
 
         def transfer_pretrain_case(self) -> Study.Case:
             """The pretrain prereq case this transfer case fine-tunes from.
@@ -913,8 +902,8 @@ class Study:
     def trained_model_dir(self, case: Case) -> Path:
         """The case's checkpoint dir, in the working dir of the study it lives in.
 
-        Once its seeds are merged it holds the best seed's best checkpoint, the one every restore of the case reads,
-        except a seeded training run, which reads its own seed's (see seed_model_dir).
+        Once its seeds are merged it holds a copy of the best checkpoint of the best seed, the one every unseeded restore of the case reads.
+        A seeded training run reads the checkpoint of its seed instead (see seed_model_dir).
         """
         return self.case_home(case).model_dir / str(case)
 
@@ -925,7 +914,7 @@ class Study:
     def seed_model_dir(self, case: Case, seed: int) -> Path:
         """Where one seed of the case trains, its best checkpoint and the latest one it resumes from.
 
-        A case with keeps_seed_checkpoints keeps the best one here once merged, for the seed s runs restoring it.
+        The merge keeps the best one here, which seed s of every case restoring this one reads (_seeded_train_config).
         """
         return _seed_checkpoint_dir(self.trained_model_dir(case), seed)
 
@@ -2223,18 +2212,17 @@ class Study:
         )
 
     def merge_seed_results(self, case: Case) -> None:
-        """Fold a case's finished seeds into its result file and keep only the best seed's best checkpoint.
+        """Fold the finished seeds of a case into its result file and keep the best checkpoint of every seed.
 
-        That checkpoint moves up into trained_model_dir(case), the dir every unseeded restore of the case reads
-        (sweep trials, restore_trainer), and the seed dirs are deleted.
-        A case with keeps_seed_checkpoints (a transfer_pretrain twin or a submodule) copies it up instead
-        and keeps each seed's best checkpoint in its seed dir, the one seed s of its dependents restores (_seeded_train_config).
-        Only the resume checkpoints go.
-        Every step is skipped once done, so a merge short circuits reruns cleanly at the next pass.
+        The best checkpoint of the best seed is copied up into trained_model_dir(case),
+        the dir every unseeded restore of the case reads (sweep trials, restore_trainer).
+        Each seed dir keeps its best checkpoint, the one seed s of a case restoring this one reads (_seeded_train_config).
+        Only the resume checkpoints are deleted.
+        Every step is skipped once done, so a merge cut short reruns cleanly at the next pass.
         The result file is written last, it marks the case finished.
 
         A seed job on another node writes its checkpoint, and this node may not see the file yet when the seed result is there.
-        So a merge that has not moved or copied a checkpoint yet first looks for the best checkpoint of every seed:
+        So the merge first looks for the best checkpoint of every seed:
         while one is not visible and its seed result is younger than RELAUNCH_GRACE_S, nothing is merged and the next pass looks again.
         Past that age the checkpoint is lost, and the merge raises FileNotFoundError.
         """
@@ -2252,11 +2240,7 @@ class Study:
             seed_model_dir = self.seed_model_dir(case, seed)
             seed_best_epoch = int(seed_ds.attrs[SEED_BEST_EPOCH_ATTR])
             seed_best_checkpoint_paths[seed] = checkpoint_step_path(seed_model_dir, seed_best_epoch, CHECKPOINT_FORMAT)
-        # A merge cut short after it moved the best checkpoint up has deleted seed dirs, so their checkpoints are gone by design.
-        # A case that keeps its seed checkpoints deletes none of them
-        seed_dirs_whole = case.keeps_seed_checkpoints or not best_checkpoint_path.exists()
-        expected_seeds = list(per_seed) if seed_dirs_whole else []
-        unseen_seeds = [seed for seed in expected_seeds if not seed_best_checkpoint_paths[seed].exists()]
+        unseen_seeds = [seed for seed in per_seed if not seed_best_checkpoint_paths[seed].exists()]
         time_now = time.time()
         for seed in unseen_seeds:
             seed_result_path = self.seed_result_path(case, seed)
@@ -2272,15 +2256,9 @@ class Study:
             logger.info(f"Holding the merge of case {case} until the next pass, not visible yet: {unseen_checkpoint_paths}")
             return
         if not best_checkpoint_path.exists():
-            if case.keeps_seed_checkpoints:
-                _copy_path_atomic(seed_best_checkpoint_paths[best_seed], best_checkpoint_path)
-            else:
-                os.rename(seed_best_checkpoint_paths[best_seed], best_checkpoint_path)
+            _copy_path_atomic(seed_best_checkpoint_paths[best_seed], best_checkpoint_path)
         for seed in per_seed:
             seed_model_dir = self.seed_model_dir(case, seed)
-            if not case.keeps_seed_checkpoints:
-                shutil.rmtree(seed_model_dir, ignore_errors=True)
-                continue
             for checkpoint_path in seed_model_dir.iterdir():
                 if checkpoint_path != seed_best_checkpoint_paths[seed]:
                     _remove_path(checkpoint_path)

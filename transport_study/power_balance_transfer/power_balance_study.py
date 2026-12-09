@@ -282,8 +282,6 @@ class PowerBalanceStudy(Study):
         dedicated_p_rad: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
-        # The p_oh / p_rad predictors the sciml-taue-* types restore
-        RESTORED_MODEL_TYPES = COMPONENT_MODEL_TYPES
         # Unfrozen submodules, single-objective training, and a dedicated P_rad are the defaults, so only the others show in the name
         STR_TOKEN_FIELDS = (
             ("norm_", "data_normalization"),
