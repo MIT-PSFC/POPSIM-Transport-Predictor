@@ -421,8 +421,8 @@ class PowerBalanceStudy(Study):
     # ANALYSIS #
     ############
 
-    def run_analysis(self, enable_parallelism: bool) -> None:
-        run_summary_analysis(self, enable_parallelism, LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC)
+    def run_analysis(self, enable_parallelism: bool, item_names: tuple[str, ...], cases: list[Study.Case], recompute: bool) -> None:
+        run_summary_analysis(self, enable_parallelism, item_names, cases, recompute, LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC)
 
 
 if __name__ == "__main__":
@@ -430,5 +430,6 @@ if __name__ == "__main__":
         {
             "run_study": PowerBalanceStudy.run_study,
             "reset_study": PowerBalanceStudy.reset_study,
+            "run_metrics": PowerBalanceStudy.run_metrics,
         }
     )

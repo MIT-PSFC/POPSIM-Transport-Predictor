@@ -32,7 +32,6 @@ from transport_study.orchestration.organize_data import (
     PROFILE_TARGET_VARS,
     to_rho_grid,
 )
-from transport_study.orchestration.study import Study
 from transport_study.signals import (
     POWER_ADDITIONAL_MW,
     convert_to_working_units,
@@ -109,7 +108,3 @@ def compute_case_timeslice_metrics(result_ds: xr.Dataset) -> CaseTimesliceMetric
         result_time_idx=records["result_time_idx"],
         eval_time_idx=records["device_time_idx"],
     )
-
-
-def case_timeslice_metrics(study: Study, case, result_ds: xr.Dataset) -> CaseTimesliceMetrics:
-    return compute_case_timeslice_metrics(result_ds)

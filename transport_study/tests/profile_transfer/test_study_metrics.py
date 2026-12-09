@@ -7,27 +7,23 @@ The stage segmentation these join against is shared machinery covered by
 tests/orchestration/test_stages.py.
 """
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 import xarray as xr
 
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
-from transport_study.orchestration.case_metrics import (
-    case_metrics_path,
-    compute_and_save_case_metrics,
-)
-from transport_study.orchestration.case_reports import analysis_case_done
+from transport_study.orchestration.case_analysis import _analysis_case_done
+from transport_study.orchestration.case_metrics import compute_missing_metric_items
 from transport_study.orchestration.seed_results import aggregate_seed_results
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
+from transport_study.orchestration.study import STAGE_ITEM
 from transport_study.profile_transfer import study_metrics
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.profile_transfer.study_metrics import (
     compute_case_timeslice_metrics,
 )
-from transport_study.tests.stubs import with_seed_attrs
+from transport_study.tests.stubs import StubCase, with_seed_attrs
 
 GRADIENT_WEIGHT = 0.1
 BEST_SEED = 0
@@ -123,45 +119,23 @@ class TestComputeCaseTimesliceMetrics:
         assert len(ts) == 3
 
 
-class _StubStudy:
-    """Just enough of the Study interface for the per-case metric cache."""
-
-    ANALYSIS_METRICS_MODULE = ProfileStudy.ANALYSIS_METRICS_MODULE
-    ANALYSIS_REPORTS_MODULE = ProfileStudy.ANALYSIS_REPORTS_MODULE
-
-    def __init__(self, tmp_path: Path):
-        self.result_dir = tmp_path / "results"
-        self.figure_dir = tmp_path / "figures"
-
-    def result_path(self, case) -> Path:
-        return self.result_dir / str(case) / "result_data.nc"
-
-    def is_borrowed(self, case) -> bool:
-        return False
+@pytest.fixture
+def study(make_stub_study):
+    """A stub study of one case that scores and reports with the modules of the profile study"""
+    study = make_stub_study([StubCase(name="case.test")])
+    study.ANALYSIS_METRICS_MODULE = ProfileStudy.ANALYSIS_METRICS_MODULE
+    study.ANALYSIS_REPORTS_MODULE = ProfileStudy.ANALYSIS_REPORTS_MODULE
+    return study
 
 
-class TestCaseMetricsCache:
-    def _stub_with_result(self, tmp_path: Path, case: str = "case.test") -> _StubStudy:
-        study = _StubStudy(tmp_path)
-        result_path = study.result_path(case)
-        result_path.parent.mkdir(parents=True, exist_ok=True)
-        _make_result_ds().to_netcdf(result_path)
-        return study
+class TestStageItemCache:
+    def test_computes_aggregates_and_caches(self, study, patched_eval):
+        case = study.cases[0]
+        ts_metrics = compute_case_timeslice_metrics(_make_result_ds())
 
-    def test_missing_result_returns_empty_without_caching(self, tmp_path):
-        study = _StubStudy(tmp_path)
-        case_ds, ts_metrics = compute_and_save_case_metrics(study, "case.test")
-        assert not case_ds.data_vars
-        assert ts_metrics is None
-        assert not case_metrics_path(study, "case.test").exists()
+        compute_missing_metric_items(study, case, (STAGE_ITEM,), ts_metrics)
 
-    def test_computes_aggregates_and_caches(self, tmp_path, patched_eval):
-        study = self._stub_with_result(tmp_path)
-
-        case_ds, ts_metrics = compute_and_save_case_metrics(study, "case.test")
-        assert case_metrics_path(study, "case.test").exists()
-        # The scores computed here go back to the caller, so the case report reuses them
-        assert len(ts_metrics) == 4
+        case_ds = xr.load_dataset(study.metric_item_path(case, STAGE_ITEM))
         assert list(case_ds["stage"].values) == list(STAGE_AGG_NAMES)
         best_mean = CHI_VALUE.mean()
         # The best seed's, the mean and the sample std of the two seeds' case scores
@@ -175,40 +149,28 @@ class TestCaseMetricsCache:
         assert case_ds["value_count"].sel(stage="flattop_aux").item() == 1
         assert case_ds["value_count"].sel(stage="rampdown").item() == 0
 
-    def test_second_call_uses_cache(self, tmp_path, patched_eval, monkeypatch):
-        study = self._stub_with_result(tmp_path)
-        first, _ = compute_and_save_case_metrics(study, "case.test")
-
-        def _boom(*args, **kwargs):
-            raise AssertionError("cache should have been used")
-
-        monkeypatch.setattr(study_metrics, "compute_case_timeslice_metrics", _boom)
-        second, second_ts_metrics = compute_and_save_case_metrics(study, "case.test")
-        xr.testing.assert_allclose(first, second)
-        assert second_ts_metrics is None
-
-    def test_analysis_case_done(self, tmp_path, patched_eval):
-        study = _StubStudy(tmp_path)
-        case = "case.test"
-        # No metrics cache yet
-        assert not analysis_case_done(study, case, study.figure_dir)
+    def test_analysis_case_done(self, study, patched_eval):
+        case = study.cases[0]
+        item_names = (STAGE_ITEM,)
+        # No stage cache yet
+        assert not _analysis_case_done(study, case, item_names, study.figure_dir)
 
         # Empty marker means nothing valid to report, so the case is done
-        marker_path = case_metrics_path(study, case)
+        marker_path = study.metric_item_path(case, STAGE_ITEM)
         marker_path.parent.mkdir(parents=True)
         xr.Dataset().to_netcdf(marker_path)
-        assert analysis_case_done(study, case, study.figure_dir)
+        assert _analysis_case_done(study, case, item_names, study.figure_dir)
 
         # Non-empty metrics additionally require the report artifacts
         marker_path.unlink()
-        study = self._stub_with_result(tmp_path)
-        compute_and_save_case_metrics(study, case)
-        assert not analysis_case_done(study, case, study.figure_dir)
+        ts_metrics = compute_case_timeslice_metrics(_make_result_ds())
+        compute_missing_metric_items(study, case, item_names, ts_metrics)
+        assert not _analysis_case_done(study, case, item_names, study.figure_dir)
 
         # The GIFs are rendered first and the PDF last, so the PDF alone marks a finished report
-        case_dir = study.figure_dir / "case_reports" / case
+        case_dir = study.figure_dir / "case_reports" / str(case)
         case_dir.mkdir(parents=True)
         (case_dir / "shot_1_evolution.gif").touch()
-        assert not analysis_case_done(study, case, study.figure_dir)
+        assert not _analysis_case_done(study, case, item_names, study.figure_dir)
         (case_dir / "best_worst_timeslices.pdf").touch()
-        assert analysis_case_done(study, case, study.figure_dir)
+        assert _analysis_case_done(study, case, item_names, study.figure_dir)

@@ -152,7 +152,7 @@ MODEL_SIZE_LABELS = {
     "max": "5x default parameters",
 }
 
-# Columns of the stage-resolved grids (collected_metrics.nc, see orchestration.case_metrics)
+# Columns of the stage-resolved grids (collected_stage_metrics.nc, see orchestration.case_metrics)
 STAGE_LABELS = {
     "all": "All",
     "rampup": "Rampup",

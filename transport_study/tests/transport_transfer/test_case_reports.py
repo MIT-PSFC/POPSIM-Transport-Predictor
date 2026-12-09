@@ -6,7 +6,10 @@ import numpy as np
 import xarray as xr
 
 from transport_study import RADIAL_DIM
-from transport_study.orchestration.case_metrics import aggregate_case_metrics
+from transport_study.orchestration.case_metrics import (
+    aggregate_case_metrics,
+    case_timeslice_metrics,
+)
 from transport_study.orchestration.case_reports import generate_case_report
 from transport_study.orchestration.seed_results import aggregate_seed_results
 from transport_study.power_balance_transfer import study_metrics
@@ -83,9 +86,8 @@ def _profile_result_ds() -> xr.Dataset:
     return aggregate_seed_results({0: seed_ds})
 
 
-def _report_study(result_path) -> SimpleNamespace:
+def _report_study() -> SimpleNamespace:
     return SimpleNamespace(
-        result_path=lambda case: result_path,
         is_borrowed=lambda case: False,
         ANALYSIS_METRICS_MODULE=TransportStudy.ANALYSIS_METRICS_MODULE,
         ANALYSIS_REPORTS_MODULE=TransportStudy.ANALYSIS_REPORTS_MODULE,
@@ -118,12 +120,11 @@ def test_every_case_kind_gets_a_report(tmp_path, monkeypatch):
     """The profile results get the transport page ranked by chi,
     the scalar prereq cases the power balance page instead of failing on missing profile targets."""
     monkeypatch.setattr(study_metrics, "load_stage_dataset", lambda device: _device_ds())
+    study = _report_study()
     for case, result_ds in (("case.p_oh.td_cmod.freeze_True", _scalar_result_ds()), ("case.dd-transformer.td_cmod", _profile_result_ds())):
-        result_path = tmp_path / case / "result_data.nc"
-        result_path.parent.mkdir(parents=True)
-        result_ds.to_netcdf(result_path)
+        ts_metrics = case_timeslice_metrics(study, result_ds)
 
-        generate_case_report(_report_study(result_path), case, tmp_path / "figures")
+        generate_case_report(study, case, tmp_path / "figures", result_ds, ts_metrics)
 
         pdf_path = tmp_path / "figures" / "case_reports" / case / "best_worst_shots.pdf"
         assert pdf_path.stat().st_size > 0

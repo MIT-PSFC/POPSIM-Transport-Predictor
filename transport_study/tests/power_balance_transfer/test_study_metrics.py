@@ -193,7 +193,7 @@ def test_shot_pdf(tmp_path, result_ds, ts_metrics):
 
 @pytest.fixture()
 def collected_datasets() -> tuple[xr.Dataset, xr.Dataset]:
-    """Synthetic collected_results.nc / collected_metrics.nc pair sharing
+    """Synthetic collected_results.nc / collected_stage_metrics.nc pair sharing
     case_idx, with a p_oh submodule case and one case missing from metrics."""
     model_types = ["sciml-taue-nn", "dd-transformer", "p_oh"]
     normalizations = ["raw", "coral"]

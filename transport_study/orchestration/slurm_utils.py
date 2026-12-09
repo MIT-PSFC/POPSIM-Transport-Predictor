@@ -1407,15 +1407,15 @@ echo "=== $(date) job $SLURM_JOB_ID ({job_name}) start on $SLURMD_NODENAME ==="
     return submit_sbatch(script, job_name, "collection")
 
 
-def launch_case_analysis_parallel(study, case) -> int | None:
-    """Submit a CPU SLURM job computing one case's stage metrics and case report, returns the accepted job id or None.
+def launch_case_analysis_parallel(study, case, item_names: tuple[str, ...]) -> int | None:
+    """Submit a CPU SLURM job computing the missing metric items of one case and its report, returns the accepted job id or None.
 
     Analysis (metrics aggregation, PDF pages, GIF frames) is matplotlib and
     numpy bound with no GPU work, so it goes to config.analysis_partition when
     set (config.partition otherwise) and requests no GPU.
 
-    The job runs orchestration.case_metrics and orchestration.case_reports,
-    which pick up the study's own pieces from its ANALYSIS_METRICS_MODULE / ANALYSIS_REPORTS_MODULE ClassVars.
+    The job runs case_analysis.compute_case_analysis,
+    which reads the pieces of the study from its ANALYSIS_METRICS_MODULE / ANALYSIS_REPORTS_MODULE ClassVars.
     """
     partition = config.analysis_partition or config.partition
     log_dir = study.working_dir / "logs" / "logs_analysis"
@@ -1435,15 +1435,12 @@ def launch_case_analysis_parallel(study, case) -> int | None:
     py_script = f"""\
 from pathlib import Path
 from {importable_module(study_cls)} import {study_cls.__name__}
-from transport_study.orchestration.case_metrics import compute_and_save_case_metrics
-from transport_study.orchestration.case_reports import generate_case_report
+from transport_study.orchestration.case_analysis import compute_case_analysis
 
 study = {study_cls.__name__}(Path({study_config_path!r}))
 case = study.case_by_name({case_str!r})
 
-case_metrics, ts_metrics = compute_and_save_case_metrics(study, case)
-if case_metrics.data_vars:
-    generate_case_report(study, case, study.figure_dir, ts_metrics)
+compute_case_analysis(study, case, {item_names!r})
 Path({study_config_path!r}).unlink()
 """
 

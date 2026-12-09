@@ -6,6 +6,7 @@ import xarray as xr
 
 from transport_study import PACKAGE_ROOT
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
+from transport_study.orchestration.study import STAGE_ITEM
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
 
@@ -75,8 +76,8 @@ class TestCmodToCmod:
         assert any((figure_dir / "data_visualization" / "domain_overlap").glob("*.png")), "Data visualization figures were not generated"
 
         # Stage-resolved metrics collected and cached for every finished case
-        metrics_path = study.collected_metrics_path()
-        assert metrics_path.exists(), "collected_metrics.nc was not generated"
+        metrics_path = study.collected_metrics_path(STAGE_ITEM)
+        assert metrics_path.exists(), "the collected stage metrics were not generated"
         metrics_ds = xr.load_dataset(metrics_path)
         assert list(metrics_ds["stage"].values) == list(STAGE_AGG_NAMES)
         finished_cases = [case for case in study.cases if study.result_path(case).exists()]

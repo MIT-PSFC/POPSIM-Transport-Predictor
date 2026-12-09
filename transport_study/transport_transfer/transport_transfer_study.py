@@ -445,9 +445,11 @@ class TransportStudy(Study):
     # ANALYSIS #
     ############
 
-    def run_analysis(self, enable_parallelism: bool) -> None:
+    def run_analysis(self, enable_parallelism: bool, item_names: tuple[str, ...], cases: list[Study.Case], recompute: bool) -> None:
         # The figures are the stage grid of the collected metrics, the headline being the chi it was selected on
-        run_summary_analysis(self, enable_parallelism, LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC, figures_from_metrics=True)
+        run_summary_analysis(
+            self, enable_parallelism, item_names, cases, recompute, LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC, figures_from_metrics=True
+        )
 
 
 if __name__ == "__main__":
@@ -455,5 +457,6 @@ if __name__ == "__main__":
         {
             "run_study": TransportStudy.run_study,
             "reset_study": TransportStudy.reset_study,
+            "run_metrics": TransportStudy.run_metrics,
         }
     )

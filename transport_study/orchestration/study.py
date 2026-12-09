@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import functools
 import hashlib
 import json
@@ -212,6 +213,10 @@ WATCHDOG_PENDING_S = 30 * 60
 CPU_WATCHDOG_SCALE = 4
 
 
+# The metric item every study computes, the per-stage statistics its figures, tables, and case reports go with (orchestration.case_metrics)
+STAGE_ITEM = "stage"
+
+
 def orchestrator_job_name(study_name: str) -> str:
     """The SLURM job name of a study's orchestrator wrapper (studies/*/*.sh), reset_study refuses while it is queued or running."""
     return f"{study_name}_orchestrator"
@@ -398,6 +403,11 @@ def _copy_path_atomic(source_path: Path, path: Path) -> None:
     tmp_path.rename(path)
 
 
+def _metric_item_file(case_result_dir: Path, item_name: str) -> Path:
+    """Cache file of one metric item below the result dir of a case"""
+    return case_result_dir / "metrics" / f"{item_name}.nc"
+
+
 def _seed_checkpoint_dir(model_dir: Path | str, seed: int) -> Path:
     """Where seed s of the case whose checkpoint dir is model_dir trains and keeps its best checkpoint."""
     return Path(model_dir) / f"seed_{seed}"
@@ -415,6 +425,43 @@ def _load_study_config(study_config: CaseGridConfig) -> None:
             f"Study {study_config.study_name} got a different config than the one this process already loaded (study {config.study_name}), "
             "the global config is loaded once per process"
         )
+
+
+def _open_run(study_config: CaseGridConfig, run_name: str, enable_parallelism: bool) -> None:
+    """Open a run of an entry point of a study: its log file, the global config, and the partition checks.
+
+    The caller cleans, trains, and computes nothing before the partitions are checked.
+    """
+    # One log file per run, the processes that only build a Study (analysis jobs) log to SLURM alone
+    run_log_dir = Path(study_config.working_dir_base) / study_config.study_name / "logs"
+    run_log_dir.mkdir(parents=True, exist_ok=True)
+    run_log_path = run_log_dir / f"{os.getpid()}_{run_name}.log"
+    logger.add(run_log_path)
+    # The partition checks read the global config
+    _load_study_config(study_config)
+    if not enable_parallelism:
+        return
+    if not config.partition:
+        raise ValueError("enable_parallelism is True but no SLURM partition is specified in the config")
+    missing_cpu_partitions = [partition for partition in cpu_partitions() if not partition_exists(partition)]
+    if missing_cpu_partitions:
+        raise ValueError(f"CPU partitions {missing_cpu_partitions} are unknown to scontrol")
+
+
+def _queued_study_job_names(study_config: CaseGridConfig) -> list[str]:
+    """Names of the queued or running jobs of a study, its orchestrator wrapper among them.
+
+    A study without a partition never submitted a job.
+    Raises when squeue fails, since the state of the jobs is then unknown.
+    """
+    if not study_config.partition:
+        return []
+    job_names = get_running_job_names()
+    if job_names is None:
+        raise RuntimeError(f"squeue failed, so whether a job of study {study_config.study_name} is still queued or running is unknown")
+    # Every job name of a study ends with the study name (see train_job_name), but that of its orchestrator wrapper
+    study_name = study_config.study_name
+    return sorted(name for name in job_names if name.endswith(f".{study_name}") or name == orchestrator_job_name(study_name))
 
 
 class CaseGridConfig(StudyConfig):
@@ -558,10 +605,13 @@ class Study:
     # the study's DataVisualization class
     DATA_VISUALIZATION: ClassVar[type]
     # dotted paths of the per-case analysis modules dispatched over SLURM (see orchestration.case_analysis)
-    # The metrics module exports METRIC_NAMES and case_timeslice_metrics (see orchestration.case_metrics)
+    # The metrics module exports METRIC_NAMES and compute_case_timeslice_metrics (see orchestration.case_metrics)
     # The reports module case_report_done and render_case_report (see orchestration.case_reports)
     ANALYSIS_METRICS_MODULE: ClassVar[str]
     ANALYSIS_REPORTS_MODULE: ClassVar[str]
+    # The metric items of the study (orchestration.case_metrics.RESULT_METRIC_ITEMS):
+    # run_study computes each for every finished case, and run_metrics accepts no other
+    METRIC_ITEMS: ClassVar[tuple[str, ...]] = (STAGE_ITEM,)
 
     # Whether the validation loss is chi, which needs the per-device error-bar floors in the loss config
     CHI_VALIDATION_LOSS: ClassVar[bool] = False
@@ -923,9 +973,29 @@ class Study:
         """The collected results of every finished case, rebuilt by every run_study."""
         return self.result_dir / "collected_results.nc"
 
-    def collected_metrics_path(self) -> Path:
-        """The stage-resolved metrics of every finished case, rebuilt by every analysis (case_metrics.collect_metrics)."""
-        return self.result_dir / "collected_metrics.nc"
+    def metric_item_path(self, case: Case, item_name: str) -> Path:
+        """Cache of one metric item of the case, always in the result dir of this study.
+
+        The result file of a borrowed case sits in its home study (see orchestration/lineage.py), which this study never writes.
+        An empty dataset marks 'computed, but nothing to score', so an item is done once its file exists.
+        """
+        return _metric_item_file(self.result_dir / str(case), item_name)
+
+    def cached_metric_item_path(self, case: Case, item_name: str) -> Path | None:
+        """Existing cache of one metric item of the case: the one of this study, else, read-only, the one its home study wrote.
+
+        None when neither exists yet.
+        """
+        home_result_path = self.result_path(case)
+        home_cache_path = _metric_item_file(home_result_path.parent, item_name)
+        for cache_path in (self.metric_item_path(case, item_name), home_cache_path):
+            if cache_path.exists():
+                return cache_path
+        return None
+
+    def collected_metrics_path(self, item_name: str) -> Path:
+        """One metric item of every case that has it, rebuilt by every analysis (case_metrics.collect_metrics)"""
+        return self.result_dir / f"collected_{item_name}_metrics.nc"
 
     def study_complete_path(self) -> Path:
         """Written once run_study finished its analysis, the orchestrator wrappers stop resubmitting on it."""
@@ -2363,8 +2433,13 @@ class Study:
         # "override" which is incompatible with coords="different"
         return xr.concat(results, dim="case_idx", coords="different", compat="equals")
 
-    def run_analysis(self, enable_parallelism: bool) -> None:
-        """Post-orchestration analysis and plotting (study-specific)."""
+    def run_analysis(self, enable_parallelism: bool, item_names: tuple[str, ...], cases: list[Case], recompute: bool) -> None:
+        """Compute the metric items of the cases, then collect, plot, and tabulate the whole grid (study-specific).
+
+        item_names are the metric items to compute where missing (orchestration.case_metrics),
+        cases the cases to compute them for, the finished ones among them.
+        recompute first deletes what this study holds of those items for those cases (case_analysis.run_case_analysis).
+        """
         raise NotImplementedError
 
     def _visualize_data(self):
@@ -2419,19 +2494,7 @@ class Study:
         # real config object (it shadows the module-level proxy)
         if isinstance(config, (str, Path)):
             config = cls.Config.from_toml(Path(config))
-        # One log file per orchestrator run, the processes that only build a Study (analysis jobs) log to SLURM alone
-        run_log_dir = Path(config.working_dir_base) / config.study_name / "logs"
-        run_log_dir.mkdir(parents=True, exist_ok=True)
-        run_log_path = run_log_dir / f"{os.getpid()}_run_study.log"
-        logger.add(run_log_path)
-        # The partition checks read the global config, and run before anything is cleaned or written
-        _load_study_config(config)
-        if enable_parallelism:
-            if not config.partition:
-                raise ValueError("enable_parallelism is True but no SLURM partition is specified in the config")
-            missing_cpu_partitions = [p for p in cpu_partitions() if not partition_exists(p)]
-            if missing_cpu_partitions:
-                raise ValueError(f"CPU partitions {missing_cpu_partitions} are unknown to scontrol")
+        _open_run(config, "run_study", bool(enable_parallelism))
 
         cls.clean_working_dir(
             config,
@@ -2451,7 +2514,8 @@ class Study:
         )
 
         # The files of an earlier run, possibly over another grid, never stand in for this run's
-        for stale_path in (study.collected_results_path(), study.collected_metrics_path(), study.study_complete_path()):
+        collected_metrics_paths = [study.collected_metrics_path(item_name) for item_name in cls.METRIC_ITEMS]
+        for stale_path in (study.collected_results_path(), *collected_metrics_paths, study.study_complete_path()):
             stale_path.unlink(missing_ok=True)
 
         if not skip_visualization:
@@ -2463,8 +2527,76 @@ class Study:
         study.run_unfinished_cases(skip_tuning=bool(skip_tuning), enable_parallelism=bool(enable_parallelism))
         study.write_collected_results(enable_parallelism=bool(enable_parallelism))
 
-        study.run_analysis(enable_parallelism=bool(enable_parallelism))
+        study.run_analysis(bool(enable_parallelism), cls.METRIC_ITEMS, study.cases, recompute=False)
         study.study_complete_path().touch()
+
+    @classmethod
+    def run_metrics(
+        cls,
+        config: CaseGridConfig | str | Path,
+        items: str | tuple[str, ...] | None = None,
+        cases: str = "*",
+        recompute: bool | None = False,
+        enable_parallelism: bool | None = False,
+    ):
+        """
+        Compute metric items of the finished cases of a study, then rewrite its collected metrics, figures, and tables.
+
+        Nothing is trained and no result file of a case is written: an item is computed from the result file of a case and cached in a separate file.
+        A new item is one call, and so is a changed one with recompute.
+        The collected results are rewritten too, over the case grid of this config.
+        Refuses while any job of the study is queued or running.
+
+        Parameters
+        ----------
+        config : CaseGridConfig | str | Path
+            The study config, or a path to its TOML file.
+        items : str | tuple[str, ...] | None
+            The metric items to compute (METRIC_ITEMS of the study), every one of them when None.
+            An item a case already holds is left as it is.
+        cases : str
+            Shell-style pattern of the case names to compute the items for, every case by default.
+            The collected metrics, figures, and tables still cover the whole case grid.
+        recompute : bool | None
+            If True, delete the caches this study holds of these items for the matched cases first,
+            and with the stage item their case reports, which are ranked by the scores it aggregates.
+            A borrowed case then reads the cache of its home study where there is one: recompute that one in its home study.
+        enable_parallelism : bool | None
+            If True, one SLURM analysis job per case computes its missing items, else this process computes them.
+        """
+        if isinstance(config, (str, Path)):
+            config = cls.Config.from_toml(Path(config))
+        config_lock_path = Path(config.working_dir_base) / config.study_name / CONFIG_LOCK_FILENAME
+        if not config_lock_path.exists():
+            raise FileNotFoundError(f"Study {config.study_name} has no config lock at {config_lock_path}, run_study creates the study")
+        _open_run(config, "run_metrics", bool(enable_parallelism))
+        study_job_names = _queued_study_job_names(config)
+        if study_job_names:
+            raise RuntimeError(
+                f"Study {config.study_name} has jobs queued or running, its metrics are computed once they are gone:\n"
+                + "\n".join(study_job_names)
+            )
+
+        if items is None:
+            item_names = cls.METRIC_ITEMS
+        elif isinstance(items, str):
+            item_names = (items,)
+        else:
+            item_names = tuple(items)
+        unknown_item_names = [item_name for item_name in item_names if item_name not in cls.METRIC_ITEMS]
+        if unknown_item_names:
+            raise ValueError(f"{cls.__name__} has no metric items {unknown_item_names}, it has {list(cls.METRIC_ITEMS)}")
+
+        study = cls(config)
+        study.warn_changed_code()
+        matched_cases = [case for case in study.cases if fnmatch.fnmatchcase(str(case), cases)]
+        if not matched_cases:
+            raise ValueError(f"No case of study {study.name} matches {cases!r}")
+        logger.info(f"Metric items {list(item_names)} for {len(matched_cases)} of {len(study.cases)} cases")
+
+        # The tables join the collected results to the collected metrics by case_idx, so both are written over the grid of this config
+        study.write_collected_results(enable_parallelism=bool(enable_parallelism))
+        study.run_analysis(bool(enable_parallelism), item_names, matched_cases, recompute=bool(recompute))
 
     @classmethod
     def reset_study(cls, config: CaseGridConfig | str | Path) -> None:
@@ -2483,19 +2615,11 @@ class Study:
         """
         if isinstance(config, (str, Path)):
             config = cls.Config.from_toml(Path(config))
-        # A study without a partition never submitted a job
-        if config.partition:
-            job_names = get_running_job_names()
-            if job_names is None:
-                raise RuntimeError(f"squeue failed, so whether a job of study {config.study_name} is still queued or running is unknown")
-            # Every job name of a study ends with the study name (see train_job_name), its orchestrator wrapper's is the study's
-            study_job_names = sorted(
-                name for name in job_names if name.endswith(f".{config.study_name}") or name == orchestrator_job_name(config.study_name)
+        study_job_names = _queued_study_job_names(config)
+        if study_job_names:
+            raise RuntimeError(
+                f"Study {config.study_name} has jobs queued or running, cancel them before resetting it:\n" + "\n".join(study_job_names)
             )
-            if study_job_names:
-                raise RuntimeError(
-                    f"Study {config.study_name} has jobs queued or running, cancel them before resetting it:\n" + "\n".join(study_job_names)
-                )
         # The old working dir is set aside while the fresh study checks its lineage,
         # so a parent that was not reset first, or a locked field that differs, leaves it in place.
         # A set-aside dir without a working dir is a reset that was interrupted, still the study
@@ -2654,7 +2778,7 @@ class Study:
         A lock records the code its study was created on, not the code that trained each case,
         so the warning says only that the code changed since then.
         Nothing is refused: a fix that does not change what a case produces is no reason to retrain.
-        Only run_study calls this, a job of the study never warns.
+        Only run_study and run_metrics call this, a job of the study never warns.
         """
         running_commits = code_commits()
         for study in self.archive.chain():

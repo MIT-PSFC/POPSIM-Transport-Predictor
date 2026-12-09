@@ -27,7 +27,6 @@ from transport_study.orchestration.case_metrics import (
     StagedTimesliceMetrics,
     staged_result_records,
 )
-from transport_study.orchestration.study import Study
 from transport_study.signals import (
     POWER_ADDITIONAL_MW,
     convert_to_working_units,
@@ -67,10 +66,6 @@ def compute_case_timeslice_metrics(result_ds: xr.Dataset) -> CaseTimesliceMetric
     """Stage-label every valid test timeslice of one case result file."""
     records = staged_result_records(result_ds, load_stage_dataset, METRIC_VARS)
     return CaseTimesliceMetrics.from_records(records, METRIC_NAMES)
-
-
-def case_timeslice_metrics(study: Study, case, result_ds: xr.Dataset) -> CaseTimesliceMetrics:
-    return compute_case_timeslice_metrics(result_ds)
 
 
 def shot_time_averaged(ts_metrics: StagedTimesliceMetrics, name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

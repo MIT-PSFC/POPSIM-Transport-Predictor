@@ -1,22 +1,29 @@
-"""Tests for the parallel per-case analysis driver.
+"""Tests for the per-case analysis and its parallel driver.
 
 run_case_analysis_parallel must never have more than config.max_analysis_jobs
 analysis jobs in the queue at once, submitting more only as earlier ones
 finish, so a study with hundreds of cases does not flood the scheduler. Cases
 that keep failing must fall through to the serial path rather than loop.
+A metric item added to a study whose cases already hold other items is computed alone.
 """
 
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from transport_study.orchestration import case_analysis, slurm_utils
 from transport_study.orchestration.case_analysis import (
     ANALYSIS_MAX_ATTEMPTS,
+    _delete_case_analysis,
+    compute_case_analysis,
     run_case_analysis_parallel,
 )
+from transport_study.orchestration.case_metrics import RESULT_METRIC_ITEMS
+from transport_study.orchestration.case_reports import case_report_dir
 from transport_study.orchestration.slurm_utils import RELAUNCH_GRACE_S, JobEnd
+from transport_study.orchestration.study import STAGE_ITEM, write_netcdf_atomic
 from transport_study.tests.stubs import StubCase, mark_analysis_done
 
 MAX_JOBS = 2
@@ -80,7 +87,7 @@ def launch_batches_per_pass(monkeypatch, finish_immediately: bool = True) -> lis
     """Record submissions grouped by driver pass (a sleep starts a new group)."""
     batches: list[list[str]] = [[]]
 
-    def fake_launch(study, case):
+    def fake_launch(study, case, item_names):
         batches[-1].append(str(case))
         if finish_immediately:
             mark_analysis_done(study, case)
@@ -94,7 +101,7 @@ def launch_batches_per_pass(monkeypatch, finish_immediately: bool = True) -> lis
 def test_launches_every_case_capped_at_max_analysis_jobs(study, monkeypatch, empty_queue):
     batches = launch_batches_per_pass(monkeypatch)
 
-    run_case_analysis_parallel(study)
+    run_case_analysis_parallel(study, study.cases, (STAGE_ITEM,))
 
     launched = [case for batch in batches for case in batch]
     assert sorted(launched) == sorted(str(case) for case in study.cases), "every case must be analyzed exactly once"
@@ -106,7 +113,7 @@ def test_job_finishing_before_the_queue_query_is_not_relaunched(study, monkeypat
     launched: list[str] = []
     queue = {}
 
-    def launch_into_queue(study_arg, case):
+    def launch_into_queue(study_arg, case, item_names):
         launched.append(str(case))
         queue[study_arg.analysis_job_name(case)] = case
         return len(launched)
@@ -122,7 +129,7 @@ def test_job_finishing_before_the_queue_query_is_not_relaunched(study, monkeypat
     monkeypatch.setattr(case_analysis, "get_running_job_names", queue_whose_jobs_just_finished)
     monkeypatch.setattr(case_analysis.time, "sleep", lambda seconds: None)
 
-    run_case_analysis_parallel(study)
+    run_case_analysis_parallel(study, study.cases, (STAGE_ITEM,))
 
     assert sorted(launched) == sorted(str(case) for case in study.cases), "every case must be analyzed exactly once"
 
@@ -132,7 +139,7 @@ def test_no_pending_cases_submits_nothing(study, monkeypatch, empty_queue):
     for case in study.cases:
         mark_analysis_done(study, case)
 
-    run_case_analysis_parallel(study)
+    run_case_analysis_parallel(study, study.cases, (STAGE_ITEM,))
 
     assert batches == [[]]
 
@@ -145,7 +152,7 @@ def test_scheduler_failure_waits_instead_of_launching(single_case_study, monkeyp
     launched: list[str] = []
     sleeps: list[float] = []
 
-    def fake_launch(study_arg, case):
+    def fake_launch(study_arg, case, item_names):
         launched.append(str(case))
         mark_analysis_done(study_arg, case)
         return 7
@@ -153,7 +160,7 @@ def test_scheduler_failure_waits_instead_of_launching(single_case_study, monkeyp
     monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", fake_launch)
     monkeypatch.setattr(case_analysis.time, "sleep", sleeps.append)
 
-    run_case_analysis_parallel(single_case_study)
+    run_case_analysis_parallel(single_case_study, single_case_study.cases, (STAGE_ITEM,))
 
     assert launched == ["case.0"]
     # One sleep for the failed pass, one for the pass that launched the job
@@ -166,7 +173,7 @@ def test_case_that_never_finishes_stops_after_max_attempts(single_case_study, mo
     and falls through to the serial path instead of being resubmitted forever."""
     launch_times: list[float] = []
 
-    def launch_and_die(study_arg, case):
+    def launch_and_die(study_arg, case, item_names):
         launch_times.append(fake_clock.t)
         job_id = len(launch_times)
         sacct_ends[job_id] = JobEnd("FAILED", fake_clock.t)
@@ -174,7 +181,7 @@ def test_case_that_never_finishes_stops_after_max_attempts(single_case_study, mo
 
     monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", launch_and_die)
 
-    run_case_analysis_parallel(single_case_study)
+    run_case_analysis_parallel(single_case_study, single_case_study.cases, (STAGE_ITEM,))
 
     assert len(launch_times) == ANALYSIS_MAX_ATTEMPTS
     relaunch_gaps = np.diff(launch_times)
@@ -190,7 +197,7 @@ def test_new_orchestrator_launches_no_analysis_in_first_grace(single_case_study,
     case = single_case_study.cases[0]
     launched: list[str] = []
 
-    def launch(study_arg, case_arg):
+    def launch(study_arg, case_arg, item_names):
         launched.append(str(case_arg))
         return 7
 
@@ -202,7 +209,7 @@ def test_new_orchestrator_launches_no_analysis_in_first_grace(single_case_study,
     monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", launch)
     monkeypatch.setattr(case_analysis.time, "sleep", sleep_until_outputs_visible)
 
-    run_case_analysis_parallel(single_case_study)
+    run_case_analysis_parallel(single_case_study, single_case_study.cases, (STAGE_ITEM,))
 
     assert launched == []
 
@@ -212,7 +219,7 @@ def test_rejected_submission_counts_no_attempt(single_case_study, monkeypatch, e
     submitted_job_ids = iter([None] * ANALYSIS_MAX_ATTEMPTS + [7])
     launched: list[str] = []
 
-    def flaky_launch(study_arg, case):
+    def flaky_launch(study_arg, case, item_names):
         job_id = next(submitted_job_ids)
         if job_id is not None:
             launched.append(str(case))
@@ -221,7 +228,7 @@ def test_rejected_submission_counts_no_attempt(single_case_study, monkeypatch, e
 
     monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", flaky_launch)
 
-    run_case_analysis_parallel(single_case_study)
+    run_case_analysis_parallel(single_case_study, single_case_study.cases, (STAGE_ITEM,))
 
     assert launched == ["case.0"]
 
@@ -239,7 +246,7 @@ def test_job_ending_late_in_a_long_pass_is_held_from_its_end(single_case_study, 
     sacct_ends[7] = JobEnd("COMPLETED", 750.0)
     launched: list[str] = []
 
-    def launch(study_arg, case_arg):
+    def launch(study_arg, case_arg, item_names):
         launched.append(str(case_arg))
         return 7
 
@@ -252,6 +259,88 @@ def test_job_ending_late_in_a_long_pass_is_held_from_its_end(single_case_study, 
     monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", launch)
     monkeypatch.setattr(case_analysis.time, "sleep", long_pass)
 
-    run_case_analysis_parallel(single_case_study)
+    run_case_analysis_parallel(single_case_study, single_case_study.cases, (STAGE_ITEM,))
 
     assert launched == ["case.0"]
+
+
+@pytest.fixture
+def two_items(monkeypatch) -> dict[str, list[str]]:
+    """Two metric items beside the stage item, each recording the cases it was computed for.
+
+    The stub study scores nothing, so every result file reads as one scored timeslice.
+    """
+    computed: dict[str, list[str]] = {"first": [], "second": []}
+
+    def recording_item(item_name: str):
+        def compute_item(study, case, ts_metrics) -> xr.Dataset:
+            computed[item_name].append(str(case))
+            return xr.Dataset({"score": ((), 1.0)})
+
+        return compute_item
+
+    for item_name in computed:
+        monkeypatch.setitem(RESULT_METRIC_ITEMS, item_name, recording_item(item_name))
+    monkeypatch.setattr(case_analysis, "case_timeslice_metrics", lambda study, result_ds: [0])
+    return computed
+
+
+@pytest.fixture
+def study_with_first_item(study, two_items):
+    """Five finished cases, each holding the first item"""
+    for case in study.cases:
+        write_netcdf_atomic(xr.Dataset(), study.result_path(case))
+        compute_case_analysis(study, case, ("first",))
+    return study
+
+
+def test_added_item_computed_without_touching_other_caches(study_with_first_item, two_items):
+    study = study_with_first_item
+    first_cache_paths = [study.metric_item_path(case, "first") for case in study.cases]
+    first_cache_mtimes = [cache_path.stat().st_mtime_ns for cache_path in first_cache_paths]
+
+    for case in study.cases:
+        compute_case_analysis(study, case, ("first", "second"))
+
+    case_names = [str(case) for case in study.cases]
+    assert two_items == {"first": case_names, "second": case_names}
+    assert [cache_path.stat().st_mtime_ns for cache_path in first_cache_paths] == first_cache_mtimes
+    assert all(study.metric_item_path(case, "second").exists() for case in study.cases)
+
+
+def test_finished_item_not_relaunched_and_added_item_launched_once(study_with_first_item, monkeypatch, empty_queue):
+    study = study_with_first_item
+    launched: list[tuple[str, tuple[str, ...]]] = []
+
+    def launch_and_finish(study_arg, case, item_names):
+        launched.append((str(case), item_names))
+        compute_case_analysis(study_arg, case, item_names)
+        return len(launched)
+
+    monkeypatch.setattr(case_analysis, "launch_case_analysis_parallel", launch_and_finish)
+    monkeypatch.setattr(case_analysis.time, "sleep", lambda seconds: None)
+
+    run_case_analysis_parallel(study, study.cases, ("first",))
+    assert launched == []
+
+    run_case_analysis_parallel(study, study.cases, ("first", "second"))
+    assert sorted(launched) == sorted((str(case), ("first", "second")) for case in study.cases)
+
+
+def test_recompute_deletes_items_and_reports_of_named_cases_alone(study_with_first_item):
+    """Deleting the stage item deletes the case report with it, every other item and case keeps its files"""
+    study = study_with_first_item
+    for case in study.cases:
+        mark_analysis_done(study, case)
+        report_path = case_report_dir(study.figure_dir, case) / "report.pdf"
+        report_path.parent.mkdir(parents=True)
+        report_path.touch()
+    named_cases, other_cases = study.cases[:2], study.cases[2:]
+
+    _delete_case_analysis(study, named_cases, (STAGE_ITEM,))
+
+    for case in study.cases:
+        kept = case in other_cases
+        assert study.metric_item_path(case, STAGE_ITEM).exists() == kept
+        assert case_report_dir(study.figure_dir, case).exists() == kept
+        assert study.metric_item_path(case, "first").exists()

@@ -1,13 +1,13 @@
-"""Stage-resolved case metrics shared by every study.
+"""Case metrics shared by every study.
 
 Each study's ANALYSIS_METRICS_MODULE scores the test timeslices of one case result file
 and exports two names:
     METRIC_NAMES: the per-timeslice metrics it scores
-    case_timeslice_metrics(study, case, result_ds): a StagedTimesliceMetrics subclass holding them
+    compute_case_timeslice_metrics(result_ds): a StagedTimesliceMetrics subclass holding them
 Everything else lives here:
 the per-timeslice records read off a result file (staged_result_records),
 the nearest-time join back to the device datasets, the shot-stage labels, the per-stage aggregation,
-the per-case cache and the collected metrics of a whole study.
+the metric items (RESULT_METRIC_ITEMS), their per-case caches, and the collected metrics of a whole study.
 Every metric keeps one value per seed (orchestration.seed_results),
 and the per-stage aggregation reduces each case score to its best seed's, the seed mean and the seed std.
 """
@@ -15,8 +15,7 @@ and the per-stage aggregation reduces each case score to its best seed's, the se
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
-from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import numpy as np
 import xarray as xr
@@ -30,6 +29,7 @@ from transport_study.orchestration.seed_results import (
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES, segment_stages
 from transport_study.orchestration.study import (
+    STAGE_ITEM,
     Study,
     real_timeslice_mask,
     write_netcdf_atomic,
@@ -39,8 +39,6 @@ from transport_study.signals import POWER_ADDITIONAL_MW
 # Joined dataset timeslice must be within this of the result timeslice.
 # Timebases are 1 kHz, so anything beyond half a sample is a bad join.
 TIME_JOIN_TOLERANCE_S = 6e-4
-
-CASE_METRICS_FILENAME = "case_metrics.nc"
 
 # Result variable every test suite writes, 1 diverged, 0 not, and NaN without a target
 DIVERGED_VAR = "error_diverged_ts"
@@ -136,7 +134,7 @@ def concat_records(chunks: list, dtype=None) -> np.ndarray:
 
 
 def staged_result_records(result_ds: xr.Dataset, device_dataset: Callable[[str], xr.Dataset], metric_vars: dict[str, str]) -> dict:
-    """The per-timeslice records of one case result file, the shared part of every study's case_timeslice_metrics.
+    """Per-timeslice records of one case result file, the shared part of the compute_case_timeslice_metrics of every study.
 
     device_dataset(device) is a working-unit device dataset with ip_MA, the auxiliary power and time,
     each result timeslice is joined to it by (shot, nearest time) for its stage label.
@@ -239,93 +237,75 @@ def aggregate_case_metrics(ts_metrics: StagedTimesliceMetrics, metric_names: tup
     return seed_statistics(per_seed, ts_metrics.best_seed)
 
 
-def case_timeslice_metrics(study: Study, case, result_ds: xr.Dataset) -> StagedTimesliceMetrics:
-    """The study's own per-timeslice scoring of one case result file (its ANALYSIS_METRICS_MODULE)."""
+def case_timeslice_metrics(study: Study, result_ds: xr.Dataset) -> StagedTimesliceMetrics:
+    """Score the test timeslices of one case result file with the ANALYSIS_METRICS_MODULE of the study"""
     metrics_module = import_module(study.ANALYSIS_METRICS_MODULE)
-    return metrics_module.case_timeslice_metrics(study, case, result_ds)
+    return metrics_module.compute_case_timeslice_metrics(result_ds)
 
 
-def case_metrics_path(study: Study, case) -> Path:
-    """Per-case stage-aggregate cache, always in this study's own result dir.
+def _stage_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -> xr.Dataset:
+    """Per-stage statistics of every metric the study scores, the stage item (aggregate_case_metrics)"""
+    metric_names = import_module(study.ANALYSIS_METRICS_MODULE).METRIC_NAMES
+    return aggregate_case_metrics(ts_metrics, metric_names)
 
-    A borrowed case's result file sits in its home study (see orchestration/lineage.py), which this study never writes.
-    An empty dataset marks 'computed, but no valid timeslices',
-    so parallel analysis jobs can signal completion either way.
+
+# A metric item is one dataset per case, computed alone and cached in a separate file (Study.metric_item_path),
+# so an item added after a study trained is computed without retraining and without touching the other caches.
+# Each item here reads the result file of the case: a function of (study, case, the per-timeslice scores of the result file),
+# called by the analysis job of the case (case_analysis.compute_case_analysis) with at least one scored timeslice.
+RESULT_METRIC_ITEMS: dict[str, Callable[[Study, Any, StagedTimesliceMetrics], xr.Dataset]] = {
+    STAGE_ITEM: _stage_metrics,
+}
+
+
+def compute_missing_metric_items(study: Study, case, item_names: tuple[str, ...], ts_metrics: StagedTimesliceMetrics) -> None:
+    """Compute and cache the metric items of one case that no cache holds yet (Study.cached_metric_item_path).
+
+    ts_metrics are the per-timeslice scores of the result file of the case.
+    Without a scored timeslice every missing item caches an empty dataset, so the work is not retried.
     """
-    return study.result_dir / str(case) / CASE_METRICS_FILENAME
+    for item_name in item_names:
+        if study.cached_metric_item_path(case, item_name) is not None:
+            continue
+        if len(ts_metrics) == 0:
+            logger.warning(f"No valid test timeslices for case {case}, caching an empty {item_name} item")
+            item_ds = xr.Dataset()
+        else:
+            compute_item = RESULT_METRIC_ITEMS[item_name]
+            item_ds = compute_item(study, case, ts_metrics)
+            logger.info(f"Computed the {item_name} item of case {case} ({len(ts_metrics)} timeslices)")
+        write_netcdf_atomic(item_ds, study.metric_item_path(case, item_name))
 
 
-def cached_case_metrics_path(study: Study, case) -> Path | None:
-    """The case's metrics cache, this study's own or else, read-only, the one its home study wrote next to the result file.
+def collect_metrics(study: Study, item_name: str) -> xr.Dataset:
+    """One metric item of every case of the grid that holds it, written to Study.collected_metrics_path.
 
-    None when neither exists yet.
-    """
-    home_cache_path = study.result_path(case).parent / CASE_METRICS_FILENAME
-    for cache_path in (case_metrics_path(study, case), home_cache_path):
-        if cache_path.exists():
-            return cache_path
-    return None
-
-
-def compute_and_save_case_metrics(study: Study, case) -> tuple[xr.Dataset, StagedTimesliceMetrics | None]:
-    """Stage-aggregate metrics for one case, cached to case_metrics_path.
-
-    Returns (case_ds, ts_metrics).
-    case_ds is the cached dataset when present, otherwise computed from the case result file and saved.
-    ts_metrics are the per-timeslice scores when computed here, so the case report need not score them again,
-    and None when the cache answered.
-    A result file without valid timeslices caches an empty dataset so the work is not retried.
-    A case without a result file returns an empty dataset without caching, results may still appear later.
-    """
-    existing_cache_path = cached_case_metrics_path(study, case)
-    if existing_cache_path is not None:
-        cached_ds = xr.load_dataset(existing_cache_path)
-        return cached_ds, None
-
-    cache_path = case_metrics_path(study, case)
-    result_path = study.result_path(case)
-    if not result_path.exists():
-        return xr.Dataset(), None
-
-    result_ds = xr.load_dataset(result_path)
-    ts_metrics = case_timeslice_metrics(study, case, result_ds)
-    if len(ts_metrics) == 0:
-        logger.warning(f"No valid test timeslices for case {case}, caching empty metrics marker")
-        case_ds = xr.Dataset()
-    else:
-        metric_names = import_module(study.ANALYSIS_METRICS_MODULE).METRIC_NAMES
-        case_ds = aggregate_case_metrics(ts_metrics, metric_names)
-        logger.info(f"Computed stage-resolved metrics for case {case} ({len(ts_metrics)} timeslices)")
-
-    write_netcdf_atomic(case_ds, cache_path)
-    return case_ds, ts_metrics
-
-
-def collect_metrics(study: Study) -> xr.Dataset:
-    """Stage-resolved metrics of every finished case.
-
-    Dims: (case_idx, stage), data variables as in aggregate_case_metrics,
+    Dims: case_idx and those of the item (stage for the stage item, see aggregate_case_metrics),
     case-identifying coords along case_idx as in collect_results.
-    Reads the per-case caches (parallel analysis jobs fill them ahead of time) and computes the missing ones in-process.
-    The combined dataset is rebuilt and written to collected_metrics.nc on every call,
-    so a partial file from an interrupted run never masks newly finished cases.
+    Reads the caches alone and computes nothing (case_analysis.compute_case_analysis fills them).
+    The combined dataset is rebuilt and written on every call,
+    so a partial file from an interrupted run never masks newly finished cases,
+    and the file is deleted when no case holds the item.
     """
-    cache_path = study.collected_metrics_path()
-
+    collected_path = study.collected_metrics_path(item_name)
     results = []
     for case_idx, case in enumerate(study.cases):
-        case_ds, _ = compute_and_save_case_metrics(study, case)
+        cache_path = study.cached_metric_item_path(case, item_name)
+        if cache_path is None:
+            continue
+        case_ds = xr.load_dataset(cache_path)
         if not case_ds.data_vars:
             continue
         results.append(case_ds.assign_coords(study.case_coords(case_idx, case)))
 
     if not results:
-        logger.warning("No finished cases with valid metrics, stage-resolved metrics are empty")
+        logger.warning(f"No case holds a {item_name} item with a scored timeslice, the collected {item_name} metrics are empty")
+        collected_path.unlink(missing_ok=True)
         return xr.Dataset()
 
     # coords="different" stacks the per-case scalar coords (model_type, ...).
     # compat is pinned, the xarray default is changing to "override", which coords="different" rejects.
     metrics_ds = xr.concat(results, dim="case_idx", coords="different", compat="equals")
-    write_netcdf_atomic(metrics_ds, cache_path)
-    logger.info(f"Saved stage-resolved metrics to {cache_path}")
+    write_netcdf_atomic(metrics_ds, collected_path)
+    logger.info(f"Saved the collected {item_name} metrics to {collected_path}")
     return metrics_ds

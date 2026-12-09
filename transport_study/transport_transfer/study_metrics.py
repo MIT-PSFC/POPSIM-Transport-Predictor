@@ -14,7 +14,6 @@ import numpy as np
 import xarray as xr
 
 from transport_study.orchestration.case_metrics import staged_result_records
-from transport_study.orchestration.study import Study
 from transport_study.power_balance_transfer import (
     study_metrics as power_balance_metrics,
 )
@@ -42,7 +41,3 @@ def compute_case_timeslice_metrics(result_ds: xr.Dataset) -> CaseTimesliceMetric
     # Looked up at call time, the stage dataset is the power balance one
     records = staged_result_records(result_ds, power_balance_metrics.load_stage_dataset, METRIC_VARS)
     return CaseTimesliceMetrics.from_records(records, METRIC_NAMES)
-
-
-def case_timeslice_metrics(study: Study, case, result_ds: xr.Dataset) -> CaseTimesliceMetrics:
-    return compute_case_timeslice_metrics(result_ds)

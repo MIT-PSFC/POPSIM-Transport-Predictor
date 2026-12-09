@@ -4,8 +4,7 @@ Each study's ANALYSIS_REPORTS_MODULE exports two names:
     case_report_done(case_dir): whether the case's report files are on disk
     render_case_report(result_ds, ts_metrics, case_dir): write them
 Everything else lives here:
-the skip and no-result checks, the timeslice scoring through orchestration.case_metrics,
-the best / worst PDF assembly and the stage shading of the trajectory pages.
+the skip checks, the best / worst PDF assembly, and the stage shading of the trajectory pages.
 """
 
 from collections.abc import Callable, Generator, Sequence
@@ -20,11 +19,7 @@ from loguru import logger
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.patches import Patch
 
-from transport_study.orchestration.case_metrics import (
-    StagedTimesliceMetrics,
-    cached_case_metrics_path,
-    case_timeslice_metrics,
-)
+from transport_study.orchestration.case_metrics import StagedTimesliceMetrics
 from transport_study.orchestration.study import Study
 from transport_study.plot_style import BACKGROUND_COLOR, TEXT_COLOR
 
@@ -124,53 +119,21 @@ def case_report_dir(figure_dir: Path, case) -> Path:
     return Path(figure_dir) / "case_reports" / str(case)
 
 
-def generate_case_report(study: Study, case, figure_dir: Path, ts_metrics: StagedTimesliceMetrics | None = None):
-    """The study's report for one case.
+def generate_case_report(study: Study, case, figure_dir: Path, result_ds: xr.Dataset, ts_metrics: StagedTimesliceMetrics) -> None:
+    """Render the report of one case from its result file and the per-timeslice scores of it.
 
-    A no-op without a result file, when the report is already on disk,
-    or for a borrowed case, whose home study renders its own report.
-    ts_metrics are the case's per-timeslice scores when the caller has them (compute_and_save_case_metrics),
-    otherwise they are scored here.
+    A no-op when the report is already on disk (clean_figures wipes the figure dir to force a new one),
+    for a borrowed case, whose home study renders the report,
+    and without a scored timeslice.
     """
-    result_path = study.result_path(case)
-    if not result_path.exists() or study.is_borrowed(case):
+    if study.is_borrowed(case):
         return
     reports_module = import_module(study.ANALYSIS_REPORTS_MODULE)
     case_dir = case_report_dir(figure_dir, case)
     if reports_module.case_report_done(case_dir):
         logger.info(f"Case report already exists for {case}, skipping")
         return
-
-    result_ds = xr.load_dataset(result_path)
-    if ts_metrics is None:
-        ts_metrics = case_timeslice_metrics(study, case, result_ds)
     if len(ts_metrics) == 0:
         logger.warning(f"No valid test timeslices for case {case}, skipping case report")
         return
     reports_module.render_case_report(result_ds, ts_metrics, case_dir)
-
-
-def generate_case_reports(study: Study, figure_dir: Path):
-    """Reports of every finished case.
-
-    Existing reports are left alone, clean_figures wipes the figure dir to force regeneration.
-    """
-    for case in study.cases:
-        generate_case_report(study, case, figure_dir)
-
-
-def analysis_case_done(study: Study, case, figure_dir: Path) -> bool:
-    """Whether a case needs no more analysis work.
-
-    Its metrics cache exists, and either it is the empty 'nothing valid' marker,
-    the case is borrowed (no report here), or the case report is on disk.
-    """
-    cache_path = cached_case_metrics_path(study, case)
-    if cache_path is None:
-        return False
-    case_metrics = xr.load_dataset(cache_path)
-    if not case_metrics.data_vars or study.is_borrowed(case):
-        return True
-    reports_module = import_module(study.ANALYSIS_REPORTS_MODULE)
-    case_dir = case_report_dir(figure_dir, case)
-    return reports_module.case_report_done(case_dir)

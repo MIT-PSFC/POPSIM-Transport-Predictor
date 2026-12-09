@@ -3,7 +3,7 @@
 For every case axis (CASE_FIELD_ORDER) and every combination of the remaining axes,
 one markdown table comparing the cases that differ only along that axis.
 Columns combine the stage-resolved TIME-AVERAGED loss metrics from
-collected_metrics.nc (per-timeslice means of the value / gradient / combined
+collected_stage_metrics.nc (per-timeslice means of the value / gradient / combined
 validation loss components, free of the shot-duration confound in the
 time-integrated per-shot errors) with the time-integrated per-shot error
 medians from the long-form collected_results.nc.

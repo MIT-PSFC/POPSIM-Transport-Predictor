@@ -4,7 +4,7 @@ For every case axis (model type, training dataset, domain adaptation,
 geometry builder, torax state, multiobjective, number of target shots, target shot order, model size) and every combination
 of the remaining axes, one markdown table comparing the cases that differ only
 along that axis. Columns combine the stage-resolved TIME-AVERAGED errors from
-collected_metrics.nc (per-timeslice means, free of the shot-duration confound
+collected_stage_metrics.nc (per-timeslice means, free of the shot-duration confound
 in the raw time-integrated per-shot errors) with the time-integrated medians
 from collected_results.nc.
 The headline metric also gets its best seed's value and its std over the seeds (orchestration.seed_results).

@@ -1,23 +1,30 @@
 """Study analysis drivers.
 
-Every study dispatches its per-case analysis (stage metrics + case report,
+Every study dispatches its per-case analysis (the metric items of orchestration.case_metrics + the case report,
 CPU-bound matplotlib and numpy work) as one SLURM job per case.
 The driver loop here is study-agnostic,
 the per-study pieces come from the ANALYSIS_METRICS_MODULE / ANALYSIS_REPORTS_MODULE ClassVars
-through orchestration.case_metrics and orchestration.case_reports.
+through orchestration.case_metrics and orchestration.case_reports, and the report check of the reports module is also read here.
 run_summary_analysis is the whole analysis of the studies whose collect_results is the per-case scalar summary.
 """
 
+import shutil
 import time
+from importlib import import_module
+from pathlib import Path
 
 import xarray as xr
 from loguru import logger
 
 from transport_study.config import config
-from transport_study.orchestration.case_metrics import collect_metrics
+from transport_study.orchestration.case_metrics import (
+    case_timeslice_metrics,
+    collect_metrics,
+    compute_missing_metric_items,
+)
 from transport_study.orchestration.case_reports import (
-    analysis_case_done,
-    generate_case_reports,
+    case_report_dir,
+    generate_case_report,
 )
 from transport_study.orchestration.comparison_figures import (
     ComparisonFamily,
@@ -30,6 +37,7 @@ from transport_study.orchestration.slurm_utils import (
     held_job_names,
     launch_case_analysis_parallel,
 )
+from transport_study.orchestration.study import STAGE_ITEM
 from transport_study.orchestration.tables import (
     ComparisonTableSpec,
     write_summary_comparison_tables,
@@ -40,8 +48,44 @@ ANALYSIS_MAX_ATTEMPTS = 3
 ANALYSIS_POLL_INTERVAL_S = 30
 
 
-def run_case_analysis_parallel(study) -> None:
-    """Fan the per-case analysis out over SLURM.
+def _analysis_case_done(study, case, item_names: tuple[str, ...], figure_dir: Path) -> bool:
+    """Whether a finished case needs no more analysis work for these metric items.
+
+    Each item has its cache, and the report that comes with the stage item is on disk,
+    unless the stage cache is the empty 'nothing valid' marker or the case is borrowed (no report here).
+    """
+    cache_paths = {item_name: study.cached_metric_item_path(case, item_name) for item_name in item_names}
+    if any(cache_path is None for cache_path in cache_paths.values()):
+        return False
+    if STAGE_ITEM not in item_names or study.is_borrowed(case):
+        return True
+    stage_ds = xr.load_dataset(cache_paths[STAGE_ITEM])
+    if not stage_ds.data_vars:
+        return True
+    reports_module = import_module(study.ANALYSIS_REPORTS_MODULE)
+    case_dir = case_report_dir(figure_dir, case)
+    return reports_module.case_report_done(case_dir)
+
+
+def compute_case_analysis(study, case, item_names: tuple[str, ...]) -> None:
+    """Compute the missing metric items of one case, and with the stage item render its report.
+
+    The work of one analysis job, and of the serial path.
+    The result file is scored once for every item and the report,
+    and a case without a result file, or with nothing left to do, is not read at all.
+    """
+    result_path = study.result_path(case)
+    if not result_path.exists() or _analysis_case_done(study, case, item_names, study.figure_dir):
+        return
+    result_ds = xr.load_dataset(result_path)
+    ts_metrics = case_timeslice_metrics(study, result_ds)
+    compute_missing_metric_items(study, case, item_names, ts_metrics)
+    if STAGE_ITEM in item_names:
+        generate_case_report(study, case, study.figure_dir, result_ds, ts_metrics)
+
+
+def run_case_analysis_parallel(study, cases: list, item_names: tuple[str, ...]) -> None:
+    """Fan the per-case analysis of the cases out over SLURM, for these metric items.
 
     Submits CPU jobs for finished cases that still need analysis
     (via launch_case_analysis_parallel, which targets config.analysis_partition)
@@ -58,7 +102,9 @@ def run_case_analysis_parallel(study) -> None:
     Cases that exhaust their attempts fall back to the study's serial analysis path afterwards.
     """
     partition = config.analysis_partition or config.partition
-    pending = [case for case in study.cases if study.result_path(case).exists() and not analysis_case_done(study, case, study.figure_dir)]
+    pending = [
+        case for case in cases if study.result_path(case).exists() and not _analysis_case_done(study, case, item_names, study.figure_dir)
+    ]
     if not pending:
         return
     logger.info(
@@ -77,7 +123,7 @@ def run_case_analysis_parallel(study) -> None:
             continue
         # The done check follows the queue snapshot,
         # so a job finishing during the (slow, hundreds of cases) check counts as done or as queued, never as a relaunch.
-        pending = [case for case in pending if not analysis_case_done(study, case, study.figure_dir)]
+        pending = [case for case in pending if not _analysis_case_done(study, case, item_names, study.figure_dir)]
         if not pending:
             break
 
@@ -99,7 +145,7 @@ def run_case_analysis_parallel(study) -> None:
                 launchable.append(case)
         capacity = max(config.max_analysis_jobs - len(in_flight), 0)
         for case in launchable[:capacity]:
-            job_id = launch_case_analysis_parallel(study, case)
+            job_id = launch_case_analysis_parallel(study, case, item_names)
             # SLURM refused the job, the remaining cases wait for the next pass
             if job_id is None:
                 break
@@ -125,9 +171,45 @@ def log_section(title: str) -> None:
     logger.opt(colors=True).info(f"<bold><magenta>{title.upper()}</magenta></bold>")
 
 
+def _delete_case_analysis(study, cases: list, item_names: tuple[str, ...]) -> None:
+    """Delete what this study holds of the metric items of the cases, and with the stage item their reports.
+
+    A report is ranked by the per-timeslice scores the stage item aggregates, so it is rendered again with it.
+    The cache a home study holds of a borrowed case stays, it belongs to that study.
+    """
+    for case in cases:
+        for item_name in item_names:
+            item_path = study.metric_item_path(case, item_name)
+            item_path.unlink(missing_ok=True)
+        if STAGE_ITEM in item_names:
+            case_dir = case_report_dir(study.figure_dir, case)
+            shutil.rmtree(case_dir, ignore_errors=True)
+
+
+def run_case_analysis(study, enable_parallelism: bool, item_names: tuple[str, ...], cases: list, recompute: bool) -> dict[str, xr.Dataset]:
+    """Compute the metric items of the cases where missing, with their reports, then collect every item of the study over its grid.
+
+    recompute first deletes what the study holds of those items for those cases (_delete_case_analysis), so each is computed again.
+    With parallelism the per-case work fans out over SLURM,
+    and the serial pass after it computes what the jobs left, skipping the finished cases.
+    Returns the collected metrics of each of study.METRIC_ITEMS (case_metrics.collect_metrics), empty for an item no case holds.
+    """
+    if recompute:
+        _delete_case_analysis(study, cases, item_names)
+    if enable_parallelism:
+        run_case_analysis_parallel(study, cases, item_names)
+    log_section("Case metrics and reports")
+    for case in cases:
+        compute_case_analysis(study, case, item_names)
+    return {item_name: collect_metrics(study, item_name) for item_name in study.METRIC_ITEMS}
+
+
 def run_summary_analysis(
     study,
     enable_parallelism: bool,
+    item_names: tuple[str, ...],
+    cases: list,
+    recompute: bool,
     layout: ComparisonLayout,
     families: tuple[ComparisonFamily, ...],
     table_spec: ComparisonTableSpec,
@@ -135,24 +217,17 @@ def run_summary_analysis(
 ) -> None:
     """Analysis of a study whose collect_results is the per-case scalar summary (dims case_idx).
 
-    The per-case stage metrics and reports fan out over SLURM with parallelism,
-    the serial paths after it skip the completed cases.
-    Then the comparison figures, the case reports and the per-axis comparison tables.
-    The figures read the collected results, or with figures_from_metrics the stage-resolved collected metrics.
+    The metric items and reports of the cases (run_case_analysis), then the comparison figures and the per-axis comparison tables.
+    The figures read the collected results, or with figures_from_metrics the collected stage item.
     """
-    if enable_parallelism:
-        run_case_analysis_parallel(study)
-
-    # Stage-resolved time-averaged errors of every finished case, cached to collected_metrics.nc
-    metrics_ds = collect_metrics(study)
+    collected_metrics = run_case_analysis(study, enable_parallelism, item_names, cases, recompute)
+    # Stage-resolved time-averaged errors of every finished case
+    metrics_ds = collected_metrics[STAGE_ITEM]
     results_ds = xr.load_dataset(study.collected_results_path())
     figures_ds = metrics_ds if figures_from_metrics else results_ds
     for family in families:
         log_section(family.title)
         comparison_figures(figures_ds, layout, family, study.figure_dir)
-
-    log_section("Case reports")
-    generate_case_reports(study, study.figure_dir)
 
     log_section("Comparison tables")
     write_summary_comparison_tables(results_ds, metrics_ds, table_spec, study.figure_dir)

@@ -16,13 +16,13 @@ from typing import Annotated
 import xarray as xr
 
 from transport_study.config import CaseAxis, StudyConfig
-from transport_study.orchestration.case_metrics import case_metrics_path
 from transport_study.orchestration.seed_results import (
     SEED_BEST_EPOCH_ATTR,
     SEED_VAL_LOSS_ATTR,
 )
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
+    STAGE_ITEM,
     CaseGridConfig,
     Study,
     write_netcdf_atomic,
@@ -123,5 +123,5 @@ def with_seed_attrs(seed_ds: xr.Dataset, val_loss: float, best_epoch: int = 1) -
 
 
 def mark_analysis_done(study: Study, case) -> None:
-    """Stand in for a finished analysis job, with the empty 'no valid timeslices' metrics cache."""
-    write_netcdf_atomic(xr.Dataset(), case_metrics_path(study, case))
+    """Stand in for a finished analysis job, with the empty 'no valid timeslices' cache of the stage item"""
+    write_netcdf_atomic(xr.Dataset(), study.metric_item_path(case, STAGE_ITEM))

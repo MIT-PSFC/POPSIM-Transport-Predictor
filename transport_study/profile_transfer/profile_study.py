@@ -29,10 +29,8 @@ from transport_study.modules.profile_predictor.train_configs import (
 from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
 from transport_study.orchestration.case_analysis import (
     log_section,
-    run_case_analysis_parallel,
+    run_case_analysis,
 )
-from transport_study.orchestration.case_metrics import collect_metrics
-from transport_study.orchestration.case_reports import generate_case_reports
 from transport_study.orchestration.comparison_figures import comparison_figures
 from transport_study.orchestration.organize_data import (
     PROFILE_SHAPE_VARS,
@@ -41,6 +39,7 @@ from transport_study.orchestration.organize_data import (
 from transport_study.orchestration.seed_results import BEST_SEED_ATTR, SEED_DIM
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
+    STAGE_ITEM,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -402,23 +401,16 @@ class ProfileStudy(Study):
     # ANALYSIS #
     ############
 
-    def run_analysis(self, enable_parallelism: bool) -> None:
-        # The per-case stage metrics and reports fan out over SLURM with parallelism,
-        # the serial paths after it skip the completed cases
-        if enable_parallelism:
-            run_case_analysis_parallel(self)
-
-        # Stage-resolved value / gradient / combined chi metrics of every finished case, cached to collected_metrics.nc
-        metrics_ds = collect_metrics(self)
+    def run_analysis(self, enable_parallelism: bool, item_names: tuple[str, ...], cases: list[Study.Case], recompute: bool) -> None:
+        # The metric items of the cases with their reports (best / worst timeslice PDFs and profile evolution GIFs)
+        collected_metrics = run_case_analysis(self, enable_parallelism, item_names, cases, recompute)
+        # Stage-resolved value / gradient / combined chi metrics of every finished case
+        metrics_ds = collected_metrics[STAGE_ITEM]
         for family in COMPARISON_FAMILIES:
             log_section(family.title)
             comparison_figures(metrics_ds, LAYOUT, family, self.figure_dir)
         log_section("Shape freezing comparison")
         freeze_shapes_comparison(metrics_ds, self.figure_dir)
-
-        # Best/worst timeslice PDFs and profile evolution GIFs
-        log_section("Case reports")
-        generate_case_reports(self, self.figure_dir)
 
         log_section("TORAX relaxation")
         torax_relaxation_report(self, metrics_ds, self.figure_dir)
@@ -433,5 +425,6 @@ if __name__ == "__main__":
         {
             "run_study": ProfileStudy.run_study,
             "reset_study": ProfileStudy.reset_study,
+            "run_metrics": ProfileStudy.run_metrics,
         }
     )
