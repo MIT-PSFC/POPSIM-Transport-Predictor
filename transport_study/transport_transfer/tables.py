@@ -73,6 +73,7 @@ SPEC = ComparisonTableSpec(
         ("abs err (integral, med)", "err_abs_shot_med"),
     ),
     stage_metrics=METRIC_NAMES,
+    headline_metric="combined",
     # Submodule prereq cases predict other signals, their errors are not comparable to the main models
     excluded_model_types=SUBMODULE_MODEL_TYPES,
 )

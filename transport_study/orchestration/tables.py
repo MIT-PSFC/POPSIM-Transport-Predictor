@@ -6,12 +6,14 @@ cases that differ only along that axis, plus a flat case_stats.csv with one
 row per case for ad hoc analysis.
 
 Each study declares a ComparisonTableSpec in its tables module.
+The same spec gives the tables of the shot subsets (write_subset_comparison_tables):
+the headline metric and the scored shot count of every subset, read from the collected subsets item alone.
 The studies whose collect_results is the per-case scalar summary (dims case_idx) build their stats frame here too,
 the profile study builds its own from its long-form per-shot records.
 Everything downstream of that frame (grouping, markdown, csv) is shared here.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +21,7 @@ import pandas as pd
 import xarray as xr
 from loguru import logger
 
+from transport_study.orchestration.shot_subsets import SUBSET_NAMES
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 
 
@@ -32,6 +35,7 @@ class ComparisonTableSpec:
         the case-string vocabulary so table filenames read like case names
     columns: (table header, dataframe column) pairs
     stage_metrics: the metrics of the collected metrics dataset, merged in as <metric>_mean<suffix>_<stage> columns
+    headline_metric: the one of them the shot subset tables report
     excluded_model_types: submodule prereq case types, whose errors are not comparable to the main models
     """
 
@@ -40,6 +44,7 @@ class ComparisonTableSpec:
     field_tokens: dict[str, str]
     columns: tuple[tuple[str, str], ...]
     stage_metrics: tuple[str, ...]
+    headline_metric: str
     excluded_model_types: tuple[str, ...] = ()
 
 
@@ -95,6 +100,49 @@ def write_summary_comparison_tables(results_ds: xr.Dataset, metrics_ds: xr.Datas
         return
     df = summary_case_stats_frame(results_ds, metrics_ds, spec)
     write_case_comparison_tables(df, spec, figure_dir)
+
+
+def subset_case_stats_frame(subsets_ds: xr.Dataset, spec: ComparisonTableSpec) -> pd.DataFrame:
+    """One row per main-model case of a collected subsets item (dims case_idx x subset x stage).
+
+    Columns: the case-grid coords, and for every subset the headline metric over every stage of its shots
+    as <metric>_mean<suffix>_<subset>, one per SEED_SUFFIXES entry, beside shot_count_<subset>.
+    """
+    n_cases = subsets_ds.sizes["case_idx"]
+    columns = {"case_idx": subsets_ds["case_idx"].values}
+    for field in spec.case_field_order:
+        # A case coord shared by every case is scalar in the collected file
+        field_values = np.atleast_1d(subsets_ds[field].values)
+        columns[field] = np.broadcast_to(field_values, (n_cases,))
+    all_stage_ds = subsets_ds.sel(stage="all")
+    for subset in SUBSET_NAMES:
+        subset_ds = all_stage_ds.sel(subset=subset)
+        for suffix in SEED_SUFFIXES:
+            columns[f"{spec.headline_metric}_mean{suffix}_{subset}"] = subset_ds[f"{spec.headline_metric}_mean{suffix}"].values
+        columns[f"shot_count_{subset}"] = subset_ds["shot_count"].values
+    df = pd.DataFrame(columns)
+    mask_excluded = df["model_type"].isin(spec.excluded_model_types)
+    return df[~mask_excluded]
+
+
+def write_subset_comparison_tables(subsets_ds: xr.Dataset, spec: ComparisonTableSpec, figure_dir: Path):
+    """Write the comparison tables (write_case_comparison_tables) of the subset_case_stats_frame of a collected subsets item.
+
+    Each table holds, per subset, the seed mean of the headline metric, its std over the seeds, and the scored shot count,
+    the first of the three headers naming the metric.
+    The case_stats.csv beside the tables also holds the value of the best seed.
+    """
+    if not subsets_ds.data_vars or "case_idx" not in subsets_ds.dims:
+        logger.warning("No collected subsets metrics available, skipping the shot subset tables")
+        return
+    df = subset_case_stats_frame(subsets_ds, spec)
+    subset_columns = []
+    for subset in SUBSET_NAMES:
+        subset_columns.append((f"{spec.headline_metric} mean, {subset}", f"{spec.headline_metric}_mean_{subset}"))
+        subset_columns.append((f"{subset} seed std", f"{spec.headline_metric}_mean_seed_std_{subset}"))
+        subset_columns.append((f"{subset} shots", f"shot_count_{subset}"))
+    subset_spec = replace(spec, columns=tuple(subset_columns))
+    write_case_comparison_tables(df, subset_spec, figure_dir)
 
 
 def _fmt(value) -> str:

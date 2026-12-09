@@ -1,7 +1,8 @@
 """Case-comparison figures shared by every study.
 
 Every figure is a grid of panels with the number of target-device shots in training on a semilog x axis.
-A ComparisonLayout holds one study's panel rows and columns and its case-grid vocabulary,
+A ComparisonLayout holds one study's panel rows and columns and its case-grid vocabulary
+(each study declares one for its headline grid and one with a column per shot subset),
 a ComparisonFamily one kind of comparison:
 a line per value of its series field, a figure per combination of the remaining case-grid fields.
 """
@@ -163,10 +164,27 @@ STAGE_LABELS = {
 }
 
 
-def stage_series_stats(ds: xr.Dataset, metric: str, stage: str) -> tuple[np.ndarray, np.ndarray]:
-    """Per-case seed mean and seed std of one metric's per-timeslice mean in one stage of a collected metrics dataset."""
-    stage_ds = ds.sel(stage=stage)
-    return stage_ds[f"{metric}_mean"].values, stage_ds[f"{metric}_mean_seed_std"].values
+# Columns of the subset-resolved grids (collected_subsets_metrics.nc), in the order of shot_subsets.SUBSET_NAMES
+SUBSET_LABELS = {
+    "all": "All shots",
+    "ecrf": "ECRF",
+    "nbi": "NBI",
+    "ecrf_and_nbi": "ECRF and NBI",
+    "no_ecrf_no_nbi": "No ECRF, no NBI",
+    "ecrf_no_nbi": "ECRF, no NBI",
+    "nbi_no_ecrf": "NBI, no ECRF",
+    "modern": "Modern",
+}
+
+
+def item_series_stats(ds: xr.Dataset, metric: str, column: str) -> tuple[np.ndarray, np.ndarray]:
+    """Per-case seed mean and seed std of the per-timeslice mean of one metric in one column of a collected metric item.
+
+    A column is a stage of the stage item (dims case_idx x stage),
+    and a shot subset of the subsets item (dims case_idx x subset x stage), over every stage of its shots.
+    """
+    column_ds = ds.sel(subset=column, stage="all") if "subset" in ds.dims else ds.sel(stage=column)
+    return column_ds[f"{metric}_mean"].values, column_ds[f"{metric}_mean_seed_std"].values
 
 
 @dataclass(frozen=True)

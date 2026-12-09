@@ -37,9 +37,10 @@ from transport_study.orchestration.slurm_utils import (
     held_job_names,
     launch_case_analysis_parallel,
 )
-from transport_study.orchestration.study import STAGE_ITEM
+from transport_study.orchestration.study import STAGE_ITEM, SUBSETS_ITEM
 from transport_study.orchestration.tables import (
     ComparisonTableSpec,
+    write_subset_comparison_tables,
     write_summary_comparison_tables,
 )
 
@@ -204,6 +205,25 @@ def run_case_analysis(study, enable_parallelism: bool, item_names: tuple[str, ..
     return {item_name: collect_metrics(study, item_name) for item_name in study.METRIC_ITEMS}
 
 
+def run_subset_analysis(
+    study, subsets_ds: xr.Dataset, subset_layout: ComparisonLayout, families: tuple[ComparisonFamily, ...], table_spec: ComparisonTableSpec
+) -> None:
+    """Write the comparison figures and tables of the collected subsets item, under the SUBSETS_ITEM directory of the figure dir.
+
+    The figures are those of the families on subset_layout, a column per shot subset.
+    Nothing is written while no case holds the item.
+    """
+    if not subsets_ds.data_vars:
+        logger.warning("No case holds a subsets item, skipping the shot subset figures and tables")
+        return
+    subsets_figure_dir = study.figure_dir / SUBSETS_ITEM
+    for family in families:
+        log_section(f"{family.title} by shot subset")
+        comparison_figures(subsets_ds, subset_layout, family, subsets_figure_dir)
+    log_section("Shot subset tables")
+    write_subset_comparison_tables(subsets_ds, table_spec, subsets_figure_dir)
+
+
 def run_summary_analysis(
     study,
     enable_parallelism: bool,
@@ -211,13 +231,15 @@ def run_summary_analysis(
     cases: list,
     recompute: bool,
     layout: ComparisonLayout,
+    subset_layout: ComparisonLayout,
     families: tuple[ComparisonFamily, ...],
     table_spec: ComparisonTableSpec,
     figures_from_metrics: bool = False,
 ) -> None:
     """Analysis of a study whose collect_results is the per-case scalar summary (dims case_idx).
 
-    The metric items and reports of the cases (run_case_analysis), then the comparison figures and the per-axis comparison tables.
+    The metric items and reports of the cases (run_case_analysis), then the comparison figures and the per-axis comparison tables,
+    and the same over the shot subsets (run_subset_analysis).
     The figures read the collected results, or with figures_from_metrics the collected stage item.
     """
     collected_metrics = run_case_analysis(study, enable_parallelism, item_names, cases, recompute)
@@ -231,3 +253,5 @@ def run_summary_analysis(
 
     log_section("Comparison tables")
     write_summary_comparison_tables(results_ds, metrics_ds, table_spec, study.figure_dir)
+
+    run_subset_analysis(study, collected_metrics[SUBSETS_ITEM], subset_layout, families, table_spec)

@@ -5,7 +5,14 @@ import pytest
 import xarray as xr
 
 from transport_study.orchestration.comparison_figures import comparison_figures
-from transport_study.power_balance_transfer.plotting import COMPARISON_FAMILIES, LAYOUT
+from transport_study.orchestration.shot_subsets import SUBSET_NAMES
+from transport_study.orchestration.stages import STAGE_AGG_NAMES
+from transport_study.power_balance_transfer.plotting import (
+    COMPARISON_FAMILIES,
+    LAYOUT,
+    SUBSET_LAYOUT,
+)
+from transport_study.power_balance_transfer.study_metrics import METRIC_NAMES
 
 
 @pytest.fixture()
@@ -83,6 +90,32 @@ def test_comparison_figures(results_ds, tmp_path, family):
     # Submodule prereq cases predict P_oh/P_rad, not Wtot, and must not
     # appear as figures of their own
     assert not [fig for fig in figures if fig.name.startswith("p_oh")]
+
+
+def test_subset_layout_reads_every_stage_of_each_subset():
+    """Every panel of the subset grid reads the "all" stage of its subset, for every row metric the study scores"""
+    n_cases = 2
+    stage_idx = np.arange(len(STAGE_AGG_NAMES))[None, None, :]
+    subset_idx = np.arange(len(SUBSET_NAMES))[None, :, None]
+    case_idx = np.arange(n_cases)[:, None, None]
+    # A different value in every (case, subset, stage) cell
+    values = 100.0 * case_idx + 10.0 * subset_idx + stage_idx
+    dims = ("case_idx", "subset", "stage")
+    data_vars = {}
+    for metric in METRIC_NAMES:
+        data_vars[f"{metric}_mean"] = (dims, values)
+        data_vars[f"{metric}_mean_seed_std"] = (dims, 0.5 * values)
+    subsets_ds = xr.Dataset(
+        data_vars, coords={"case_idx": np.arange(n_cases), "subset": list(SUBSET_NAMES), "stage": list(STAGE_AGG_NAMES)}
+    )
+    all_stage_pos = STAGE_AGG_NAMES.index("all")
+
+    for metric in SUBSET_LAYOUT.row_labels:
+        for subset_pos, subset in enumerate(SUBSET_LAYOUT.col_labels):
+            means, stds = SUBSET_LAYOUT.series_stats(subsets_ds, metric, subset)
+            expected_means = values[:, subset_pos, all_stage_pos]
+            np.testing.assert_array_equal(means, expected_means)
+            np.testing.assert_array_equal(stds, 0.5 * expected_means)
 
 
 def test_empty_results_skip(tmp_path):

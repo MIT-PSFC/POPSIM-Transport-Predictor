@@ -5,7 +5,10 @@ and one column per shot stage (all, rampup, flattop, flattop ohmic, flattop aux,
 each line the seed mean with the seed std as its error bar.
 Consumes the stage-resolved collected metrics (collected_stage_metrics.nc, dims case_idx x stage),
 over the transport case-grid fields (no data_normalization, plus geometry_builder and multiobjective).
+The shot subset grid has the same rows and one column per shot subset, from the collected subsets item (collected_subsets_metrics.nc).
 """
+
+from dataclasses import replace
 
 from transport_study.modules.model_types import model_labels
 from transport_study.modules.transport_predictor.models import (
@@ -23,11 +26,12 @@ from transport_study.orchestration.comparison_figures import (
     ORDER_COLORS,
     ORDER_LABELS,
     STAGE_LABELS,
+    SUBSET_LABELS,
     TD_COLORS,
     TD_LABELS,
     ComparisonFamily,
     ComparisonLayout,
-    stage_series_stats,
+    item_series_stats,
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 
@@ -45,7 +49,7 @@ LAYOUT = ComparisonLayout(
     row_labels=METRIC_LABELS,
     col_labels={stage: STAGE_LABELS[stage] for stage in STAGE_AGG_NAMES},
     cell_size=(3.4, 2.9),
-    series_stats=stage_series_stats,
+    series_stats=item_series_stats,
     grid_fields=(
         "model_type",
         "training_data",
@@ -76,6 +80,8 @@ LAYOUT = ComparisonLayout(
     },
     excluded_model_types=SUBMODULE_MODEL_TYPES,
 )
+
+SUBSET_LAYOUT = replace(LAYOUT, col_labels=SUBSET_LABELS)
 
 COMPARISON_FAMILIES = (
     ComparisonFamily("training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, include_exnihilo=True),

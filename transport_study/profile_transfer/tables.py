@@ -75,6 +75,7 @@ SPEC = ComparisonTableSpec(
         ("abs err (integral, med)", "err_abs_shot_med"),
     ),
     stage_metrics=METRIC_NAMES,
+    headline_metric="combined",
 )
 
 

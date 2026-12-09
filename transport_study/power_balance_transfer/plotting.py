@@ -5,7 +5,11 @@ and one column per error domain (per-shot time-integrated / per-timeslice),
 each line the seed mean of the domain mean with the seed std as its error bar.
 Consumes the per-case scalar summary of PowerBalanceStudy.collect_results (collected_results.nc):
 dims case_idx, the case-grid coords and the err_E_D_S data vars.
+The shot subset grid has one row per time-averaged metric (see study_metrics) and one column per shot subset,
+from the collected subsets item (collected_subsets_metrics.nc).
 """
+
+from dataclasses import replace
 
 import numpy as np
 import xarray as xr
@@ -31,10 +35,12 @@ from transport_study.orchestration.comparison_figures import (
     NORM_LABELS,
     ORDER_COLORS,
     ORDER_LABELS,
+    SUBSET_LABELS,
     TD_COLORS,
     TD_LABELS,
     ComparisonFamily,
     ComparisonLayout,
+    item_series_stats,
 )
 
 # Rows of the comparison grid: error kind
@@ -97,6 +103,21 @@ LAYOUT = ComparisonLayout(
         "model_size": MODEL_SIZE_LABELS,
     },
     excluded_model_types=COMPONENT_MODEL_TYPES,
+)
+
+# Rows of the shot subset grid, the per-timeslice means of the metrics of study_metrics
+SUBSET_METRIC_LABELS = {
+    "rel": "Relative error",
+    "abs": "Absolute error [MJ]",
+    "diverged": "Diverged fraction",
+}
+
+SUBSET_LAYOUT = replace(
+    LAYOUT,
+    row_labels=SUBSET_METRIC_LABELS,
+    col_labels=SUBSET_LABELS,
+    cell_size=(3.4, 2.9),
+    series_stats=item_series_stats,
 )
 
 COMPARISON_FAMILIES = (

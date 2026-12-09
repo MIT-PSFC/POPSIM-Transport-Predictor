@@ -38,7 +38,11 @@ from transport_study.orchestration.study import (
 )
 from transport_study.orchestration.target_shots import BASE_TARGET_SHOT_ORDER
 from transport_study.power_balance_transfer.data_visualization import DataVisualization
-from transport_study.power_balance_transfer.plotting import COMPARISON_FAMILIES, LAYOUT
+from transport_study.power_balance_transfer.plotting import (
+    COMPARISON_FAMILIES,
+    LAYOUT,
+    SUBSET_LAYOUT,
+)
 from transport_study.power_balance_transfer.tables import SPEC as TABLE_SPEC
 
 # The 7 physical inputs every power-balance model consumes. Normalization is
@@ -420,7 +424,7 @@ class PowerBalanceStudy(Study):
     ############
 
     def run_analysis(self, enable_parallelism: bool, item_names: tuple[str, ...], cases: list[Study.Case], recompute: bool) -> None:
-        run_summary_analysis(self, enable_parallelism, item_names, cases, recompute, LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC)
+        run_summary_analysis(self, enable_parallelism, item_names, cases, recompute, LAYOUT, SUBSET_LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC)
 
 
 if __name__ == "__main__":

@@ -5,8 +5,10 @@ and one column per shot stage (all, rampup, flattop, flattop ohmic, flattop aux,
 each line the seed mean with the seed std as its error bar.
 Consumes the stage-resolved collected metrics (collected_stage_metrics.nc, dims case_idx x stage).
 freeze_shapes_comparison plots the frozen - unfrozen difference on the same grid.
+The shot subset grid has the same rows and one column per shot subset, from the collected subsets item (collected_subsets_metrics.nc).
 """
 
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 
@@ -34,6 +36,7 @@ from transport_study.orchestration.comparison_figures import (
     ORDER_LABELS,
     ORDER_MARKERS,
     STAGE_LABELS,
+    SUBSET_LABELS,
     TD_COLORS,
     TD_LABELS,
     ComparisonFamily,
@@ -42,8 +45,8 @@ from transport_study.orchestration.comparison_figures import (
     field_mask,
     finalize_grid,
     grid_figure,
+    item_series_stats,
     mask_select,
-    stage_series_stats,
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.plot_style import LABEL_FONTSIZE, TEXT_COLOR
@@ -72,7 +75,7 @@ LAYOUT = ComparisonLayout(
     row_labels=METRIC_LABELS,
     col_labels={stage: STAGE_LABELS[stage] for stage in STAGE_AGG_NAMES},
     cell_size=(3.4, 2.9),
-    series_stats=stage_series_stats,
+    series_stats=item_series_stats,
     grid_fields=(
         "model_type",
         "training_data",
@@ -103,6 +106,8 @@ LAYOUT = ComparisonLayout(
         "model_size": MODEL_SIZE_LABELS,
     },
 )
+
+SUBSET_LAYOUT = replace(LAYOUT, col_labels=SUBSET_LABELS)
 
 COMPARISON_FAMILIES = (
     ComparisonFamily("training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, include_exnihilo=True),

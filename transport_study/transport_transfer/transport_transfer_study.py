@@ -57,7 +57,11 @@ from transport_study.profile_transfer.profile_study import (
     profile_train_spec,
 )
 from transport_study.transport_transfer.data_visualization import DataVisualization
-from transport_study.transport_transfer.plotting import COMPARISON_FAMILIES, LAYOUT
+from transport_study.transport_transfer.plotting import (
+    COMPARISON_FAMILIES,
+    LAYOUT,
+    SUBSET_LAYOUT,
+)
 from transport_study.transport_transfer.tables import SPEC as TABLE_SPEC
 
 # Predicted profile channels (the loss and test eval compare against these)
@@ -446,7 +450,16 @@ class TransportStudy(Study):
     def run_analysis(self, enable_parallelism: bool, item_names: tuple[str, ...], cases: list[Study.Case], recompute: bool) -> None:
         # The figures are the stage grid of the collected metrics, the headline being the chi it was selected on
         run_summary_analysis(
-            self, enable_parallelism, item_names, cases, recompute, LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC, figures_from_metrics=True
+            self,
+            enable_parallelism,
+            item_names,
+            cases,
+            recompute,
+            LAYOUT,
+            SUBSET_LAYOUT,
+            COMPARISON_FAMILIES,
+            TABLE_SPEC,
+            figures_from_metrics=True,
         )
 
 

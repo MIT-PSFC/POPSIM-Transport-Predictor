@@ -30,6 +30,7 @@ from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
 from transport_study.orchestration.case_analysis import (
     log_section,
     run_case_analysis,
+    run_subset_analysis,
 )
 from transport_study.orchestration.comparison_figures import comparison_figures
 from transport_study.orchestration.organize_data import (
@@ -40,6 +41,7 @@ from transport_study.orchestration.seed_results import BEST_SEED_ATTR, SEED_DIM
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
     STAGE_ITEM,
+    SUBSETS_ITEM,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -52,8 +54,10 @@ from transport_study.profile_transfer.data_visualization import DataVisualizatio
 from transport_study.profile_transfer.plotting import (
     COMPARISON_FAMILIES,
     LAYOUT,
+    SUBSET_LAYOUT,
     freeze_shapes_comparison,
 )
+from transport_study.profile_transfer.tables import SPEC as TABLE_SPEC
 from transport_study.profile_transfer.tables import write_comparison_tables
 
 # Input normalization applied to the 10 dimensionless nn_inputs. The physics
@@ -418,6 +422,8 @@ class ProfileStudy(Study):
         log_section("Comparison tables")
         results_ds = xr.load_dataset(self.collected_results_path())
         write_comparison_tables(results_ds, metrics_ds, self.figure_dir)
+
+        run_subset_analysis(self, collected_metrics[SUBSETS_ITEM], SUBSET_LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC)
 
 
 if __name__ == "__main__":
