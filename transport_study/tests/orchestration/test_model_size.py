@@ -100,7 +100,7 @@ def test_default_size_holds_budget_and_sizes_fall_without_wider_layer_at_every_s
     """Sizes fitted from the widths of the class at every depth, history length, and shape count in the sweep yaml of a model type
 
     The default size trains about its budget at each of them,
-    and each smaller size has fewer parameters and no width above the larger size.
+    and each smaller size has fewer parameters, no width above the larger size, and no width below its floor.
     """
     spec = MODEL_TRAIN_SPECS[spec_name]
     model_class = spec.model_class
@@ -114,6 +114,8 @@ def test_default_size_holds_budget_and_sizes_fall_without_wider_layer_at_every_s
         for model_size in sizes_descending:
             size_updates = model_size_updates(model_size, model_class, model_init_config, default_parameter_count)
             assert set(size_updates) == set(model_class.WIDTH_HYPERPARAMETERS)
+            for width_name, width_floor in model_class.WIDTH_FLOORS.items():
+                assert size_updates[width_name] >= width_floor, (swept_entries, model_size, width_name)
             sizing_config = {**model_init_config, **model_class.SIZING_CASE_AXES, **size_updates}
             size_widths[model_size] = size_updates
             size_parameter_counts[model_size] = model_class.trainable_parameter_count(model_type, sizing_config)
@@ -126,16 +128,20 @@ def test_default_size_holds_budget_and_sizes_fall_without_wider_layer_at_every_s
                 assert width_smaller <= width_larger, (swept_entries, size_larger, size_smaller, width_name)
 
 
-def test_size_too_small_to_differ_from_next_larger_size_raises():
-    """Widths of one d_model step scale down to one architecture from half on, which would train twice under two case names"""
+def test_two_sizes_at_width_floors_raise_as_one_architecture():
+    """Two sizes whose budgets are both at or below the count at the width floors would train one architecture under two case names"""
     spec = MODEL_TRAIN_SPECS["power_balance_transfer-dd-transformer"]
-    model_init_config = {**spec.model_init_config, "nn_width": 4, "d_model": 4, "history_len": 5}
-    sizing_config = {**model_init_config, **spec.model_class.SIZING_CASE_AXES}
-    default_parameter_count = spec.model_class.trainable_parameter_count("dd-transformer", sizing_config)
-    widths_half = model_size_updates("half", spec.model_class, model_init_config, default_parameter_count)
-    assert widths_half == {"nn_width": 1, "d_model": 4}
-    with pytest.raises(ValueError, match="'quarter' and 'half' of dd-transformer are one architecture"):
-        model_size_updates("quarter", spec.model_class, model_init_config, default_parameter_count)
+    model_class = spec.model_class
+    floor_config = {**spec.model_init_config, **model_class.SIZING_CASE_AXES, **model_class.WIDTH_FLOORS}
+    floor_parameter_count = model_class.trainable_parameter_count("dd-transformer", floor_config)
+    # The budget of the quarter size is the count at the floors, so the eighth size has no narrower architecture
+    default_parameter_count = 4.0 * floor_parameter_count
+    widths_half = model_size_updates("half", model_class, spec.model_init_config, default_parameter_count)
+    widths_quarter = model_size_updates("quarter", model_class, spec.model_init_config, default_parameter_count)
+    assert widths_quarter == model_class.WIDTH_FLOORS
+    assert widths_half != widths_quarter
+    with pytest.raises(ValueError, match="'eighth' and 'quarter' of dd-transformer are one architecture"):
+        model_size_updates("eighth", model_class, spec.model_init_config, default_parameter_count)
 
 
 def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, model_type: str) -> PowerBalanceStudy:

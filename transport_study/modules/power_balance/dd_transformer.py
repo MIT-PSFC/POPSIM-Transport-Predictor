@@ -10,6 +10,7 @@ from popsim.ml.dataloading import HISTORY_VALID_VAR, HISTORY_VAR_SUFFIX
 
 from transport_study.modules.attention_block import (
     D_MODEL_MULTIPLE,
+    TRANSFORMER_WIDTH_FLOOR,
     AttentionBlock,
     history_buffer_len,
     input_history_rows,
@@ -71,6 +72,7 @@ class PowerBalanceTransformer(PowerBalance):
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1, "d_model": D_MODEL_MULTIPLE}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": TRANSFORMER_WIDTH_FLOOR, "d_model": TRANSFORMER_WIDTH_FLOOR}
     # The two power outputs of a multiobjective case are outside the sized count
     SIZING_CASE_AXES: ClassVar[dict] = {"multiobjective": False}
     TAKES_ENERGY_INPUT: ClassVar[bool] = True

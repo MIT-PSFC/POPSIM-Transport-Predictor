@@ -26,6 +26,8 @@ class PowerBalanceMLP(PowerBalance):
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-mlp": "Data-driven MLP"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # No hidden layer is narrower than the inputs of the network
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_FEATURES + 1}
     TAKES_ENERGY_INPUT: ClassVar[bool] = True
 
     nn: eqx.Module

@@ -104,6 +104,8 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     PARADIGM: ClassVar[str] = "sciml"
     MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # No hidden layer is narrower than the inputs of the network
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_TRANSPORT_NN_INPUTS}
     # TORAX transport model of each model type
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     STEPPER_TYPE: ClassVar[StepperType] = StepperType.DISCRETE

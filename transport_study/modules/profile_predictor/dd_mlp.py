@@ -23,6 +23,8 @@ class ProfilePredictorMLP(ProfilePredictor):
     PARADIGM: ClassVar[str] = "dd"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-mlp": "Data-driven MLP"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # No hidden layer is narrower than the inputs of the network
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_NN_INPUTS}
 
     nn: RtdMLP
 

@@ -55,6 +55,9 @@ class DeclaresModelTypes(eqx.Module):
     # Mapped to the multiples of the widths they must stay on
     # Empty for a class that builds no network from its config
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {}
+    # Smallest value a model size gives each width, one multiple for a width without an entry.
+    # A size whose parameter budget is below the count at the floors trains at the floors
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {}
     # Values of the case axes a model is sized at, so every case of a model type trains one architecture per size
     SIZING_CASE_AXES: ClassVar[dict] = {}
 
@@ -65,6 +68,12 @@ class DeclaresModelTypes(eqx.Module):
         unknown_widths = set(cls.WIDTH_HYPERPARAMETERS) - set(WIDTH_HYPERPARAMETER_NAMES)
         if unknown_widths:
             raise TypeError(f"{cls.__name__} declares the widths {sorted(unknown_widths)}, which WIDTH_HYPERPARAMETER_NAMES does not list")
+        for name, floor in cls.WIDTH_FLOORS.items():
+            if name not in cls.WIDTH_HYPERPARAMETERS:
+                raise TypeError(f"{cls.__name__} declares a floor of {name}, which is no width in its WIDTH_HYPERPARAMETERS")
+            multiple = cls.WIDTH_HYPERPARAMETERS[name]
+            if floor < multiple or floor % multiple:
+                raise TypeError(f"{cls.__name__} declares the floor {floor} of {name}, which is no positive multiple of {multiple}")
 
     def __check_init__(self):
         if self.model_type not in self.MODEL_TYPES:
@@ -119,12 +128,14 @@ def sized_width_updates(
 ) -> dict[str, int]:
     """Width entries of model_init_config scaled so the trainable parameter count comes closest to the target
 
-    Every width hyperparameter of the class is multiplied by one scale and rounded down onto its multiple, at least one multiple.
+    Every width hyperparameter of the class is multiplied by one scale and rounded down onto its multiple,
+    never below its floor (WIDTH_FLOORS of the class, one multiple for a width without one).
+    A target below the count at the floors gives the floors.
     The count rises in steps with the scale, and a step of a width on a large multiple is coarse
     (a d_model step of a small transformer moves the count by a fifth).
     So the widths take the last such step at or below the target,
     and the widths on the smallest multiple of the class are then scaled up alone to the step closest to the target.
-    No width is below its share of the coarser ones,
+    No width is below its share of the coarser ones, unless a floor holds a coarser one above its scaled value,
     and a larger target may give a smaller value of a width on the smallest multiple.
     A class whose widths share one multiple takes the step of the one scale closest to the target.
     Every other entry keeps its value, and the count is taken at the SIZING_CASE_AXES of the class.
@@ -138,6 +149,7 @@ def sized_width_updates(
     if widths_not_positive:
         raise ValueError(f"No scale widens the widths {widths_not_positive} of {model_class.__name__}: {model_init_config}")
     sizing_config = {**model_init_config, **model_class.SIZING_CASE_AXES}
+    width_floors = {name: model_class.WIDTH_FLOORS.get(name, multiple) for name, multiple in width_multiples.items()}
     finest_multiple = min(width_multiples.values())
     finest_width_names = [name for name, multiple in width_multiples.items() if multiple == finest_multiple]
 
@@ -148,7 +160,7 @@ def sized_width_updates(
             scale_of_width = width_scale if scale_coarse_held is None or name in finest_width_names else scale_coarse_held
             width_scaled = scale_of_width * model_init_config[name]
             width_rounded = int(width_scaled // multiple) * multiple
-            widths_scaled[name] = max(width_rounded, multiple)
+            widths_scaled[name] = max(width_rounded, width_floors[name])
         return widths_scaled
 
     def _count_at_scale(width_scale: float, scale_coarse_held: float | None) -> int:
@@ -170,7 +182,7 @@ def sized_width_updates(
             count_doubled = _count_at_scale(scale_doubled, scale_coarse_held)
             widths_above = _widths_at_scale(scale_above, scale_coarse_held)
             widths_doubled = _widths_at_scale(scale_doubled, scale_coarse_held)
-            # Widths held on one multiple at both scales leave the count where it is, only a count that ignores wider widths cannot be searched
+            # Widths held on their floors at both scales leave the count where it is, only a count that ignores wider widths cannot be searched
             if count_doubled <= count_above and widths_doubled != widths_above:
                 scaled_width_names = list(width_multiples) if scale_coarse_held is None else finest_width_names
                 raise ValueError(
@@ -193,7 +205,7 @@ def sized_width_updates(
     count_common_above = _count_at_scale(scale_common_above, None)
     scale_coarse_held = scale_common_above if count_common_above <= parameter_count_target else scale_common_below
     if scale_coarse_held == 0.0:
-        # The target is below the count of one multiple of every width
+        # The target is below the count at the floor of every width
         return _widths_at_scale(0.0, None)
     scale_finest_below, scale_finest_above = _step_scales_around_target(scale_coarse_held, scale_coarse_held)
     count_finest_below = _count_at_scale(scale_finest_below, scale_coarse_held)

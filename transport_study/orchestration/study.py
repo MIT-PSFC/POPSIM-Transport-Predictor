@@ -148,7 +148,8 @@ BASE_MODEL_SIZE = "default"
 # The counts are constants, so a study on other devices, or a debug run on fewer shots, trains the same architectures
 TARGET_VALUES_PER_PARAMETER = 20
 # Trainable parameters of each size as a multiple of the default count.
-# max is one parameter per 4 independent target values, a loose upper bound, and smallest is 1/40 of the default count
+# max is one parameter per 4 independent target values, a loose upper bound, and smallest is 1/40 of the default count,
+# or the count at the width floors of the class where that is larger (DeclaresModelTypes.WIDTH_FLOORS)
 PARAMETER_COUNT_MULTIPLES = {"max": 5.0, "double": 2.0, "default": 1.0, "half": 0.5, "quarter": 0.25, "eighth": 0.125, "smallest": 0.025}
 MODEL_SIZES = tuple(PARAMETER_COUNT_MULTIPLES)
 
@@ -276,7 +277,7 @@ def model_size_updates(
     and a width of a smaller size is held at or below that of the next larger size.
     So a smaller size has no wider layer than a larger one, and it trains fewer parameters:
     a size whose widths equal those of its neighbor toward the default raises,
-    as when the budget is too small for the widths to scale down further.
+    as when the budgets of both are below the count at the width floors of the class.
     A model type whose class declares no width (it builds no network from its config) has an empty dict at every size.
 
     default_parameter_count: trainable parameters the default size aims at

@@ -10,6 +10,7 @@ from popsim import discrete_no_save_field
 from transport_study.config import N_RHO_POINTS
 from transport_study.modules.attention_block import (
     D_MODEL_MULTIPLE,
+    TRANSFORMER_WIDTH_FLOOR,
     AttentionBlock,
     history_buffer_len,
     shifted_buffer,
@@ -75,6 +76,7 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
 
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-transformer": "Data-driven transformer"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1, "d_model": D_MODEL_MULTIPLE}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": TRANSFORMER_WIDTH_FLOOR, "d_model": TRANSFORMER_WIDTH_FLOOR}
     # The stored energy and ohmic power outputs of a multiobjective case are outside the sized count
     SIZING_CASE_AXES: ClassVar[dict] = {"multiobjective": False}
     # The stored energy and the ohmic power the two extra head outputs of a multiobjective case predict

@@ -50,6 +50,8 @@ class TaueNN(eqx.Module):
 class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-nn": "SciML tau_E NN"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # No hidden layer is narrower than the inputs of the network
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_FEATURES}
 
     taue_predictor: TaueNN
     p_oh_predictor: OhmicPower

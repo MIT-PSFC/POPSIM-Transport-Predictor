@@ -2,7 +2,10 @@
 
 import pytest
 
-from transport_study.modules.attention_block import D_MODEL_MULTIPLE
+from transport_study.modules.attention_block import (
+    D_MODEL_MULTIPLE,
+    TRANSFORMER_WIDTH_FLOOR,
+)
 from transport_study.modules.model_types import (
     WIDTH_FIT_KEY,
     config_with_fitted_widths,
@@ -13,7 +16,10 @@ from transport_study.modules.power_balance.dd_mlp import PowerBalanceMLP
 from transport_study.modules.power_balance.dd_transformer import (
     PowerBalanceTransformer,
 )
-from transport_study.modules.transport_predictor.dd_cnn import TransportPredictorCNN
+from transport_study.modules.transport_predictor.dd_cnn import (
+    CNN_WIDTH_FLOOR,
+    TransportPredictorCNN,
+)
 from transport_study.modules.transport_predictor.dd_transformer import (
     TransportPredictorTransformer,
 )
@@ -35,7 +41,7 @@ def test_sized_widths_keep_proportions_at_scale_closest_to_target(parameter_coun
     base_widths = {"nn_width": 8, "bottleneck_size": 16, "conv_channels": 4}
     model_init_config = {**TransportPredictorCNN.model_init_defaults("dd-cnn"), **base_widths}
     widths = sized_width_updates(TransportPredictorCNN, "dd-cnn", model_init_config, parameter_count_target)
-    assert widths["conv_channels"] > 4
+    assert widths["conv_channels"] > CNN_WIDTH_FLOOR
     # Each width is rounded down to a whole unit
     assert 0 <= widths["nn_width"] - 2 * widths["conv_channels"] <= 1
     assert 0 <= widths["bottleneck_size"] - 4 * widths["conv_channels"] <= 3
@@ -56,21 +62,22 @@ def test_sized_widths_keep_proportions_at_scale_closest_to_target(parameter_coun
 
 
 def test_sized_transformer_ignores_multiobjective_heads_and_keeps_d_model_on_multiple():
-    """Size a multiobjective transformer as the plain one, its d_model on the multiple every swept num_heads divides"""
+    """Size a multiobjective transformer as the plain one, its d_model on the multiple every swept num_heads divides and never below its floor"""
     plain_config = {**PowerBalanceTransformer.model_init_defaults("dd-transformer"), "multiobjective": False}
     multiobjective_config = {**plain_config, "multiobjective": True}
-    for parameter_count_target in (30, 500, 4650, 23_250):
+    # The first target is below the count at the width floors
+    for parameter_count_target in (30, 2000, 4650, 23_250):
         widths_plain = sized_width_updates(PowerBalanceTransformer, "dd-transformer", plain_config, parameter_count_target)
         widths_multiobjective = sized_width_updates(
             PowerBalanceTransformer, "dd-transformer", multiobjective_config, parameter_count_target
         )
         assert widths_plain == widths_multiobjective
         assert widths_plain["d_model"] % D_MODEL_MULTIPLE == 0
-        assert widths_plain["d_model"] >= D_MODEL_MULTIPLE
+        assert widths_plain["d_model"] >= TRANSFORMER_WIDTH_FLOOR
 
 
 def test_narrow_head_on_wide_d_model_fitted_without_raising():
-    """A head far narrower than d_model stays on one unit over many scales: the fit widens it from there"""
+    """A head far narrower than d_model stays on its floor over many scales: the fit widens it from there"""
     model_init_config = {
         **TransportPredictorTransformer.model_init_defaults("dd-transformer"),
         "multiobjective": False,
@@ -81,7 +88,7 @@ def test_narrow_head_on_wide_d_model_fitted_without_raising():
     widths = sized_width_updates(TransportPredictorTransformer, "dd-transformer", model_init_config, parameter_count_target)
     parameter_count = TransportPredictorTransformer.trainable_parameter_count("dd-transformer", {**model_init_config, **widths})
     assert widths["d_model"] < 128
-    # A head left on one unit would train a quarter fewer parameters than the target
+    # A head left on its floor would train 8 percent fewer parameters than the target
     assert abs(parameter_count - parameter_count_target) < 0.05 * parameter_count_target
 
 

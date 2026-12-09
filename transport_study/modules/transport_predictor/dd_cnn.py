@@ -27,6 +27,9 @@ from transport_study.modules.transport_predictor.module import (
 # Output channels of the two convolution blocks over the profile, as multiples of conv_channels
 CONV_CHANNEL_MULTIPLES = (1, 2)
 CONV_KERNEL_SIZE = 3
+# Smallest conv_channels, bottleneck_size, and width of the MLP head a model size gives the CNN.
+# A fortieth of the default parameter budget is 5 of each
+CNN_WIDTH_FLOOR = 8
 # Slope of the convolution activation below 0, so a unit that starts off keeps a gradient.
 # With a plain ReLU the whole encoding of a plasma starts at zero in about 1 of 1000 inits at conv_channels 4, and in 1 of 5 at 1
 CONV_LEAK_SLOPE = 0.01
@@ -67,6 +70,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
 
     MODEL_TYPES: ClassVar[dict[str, str]] = {"dd-cnn": "Data-driven CNN"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1, "bottleneck_size": 1, "conv_channels": 1}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = dict.fromkeys(("nn_width", "bottleneck_size", "conv_channels"), CNN_WIDTH_FLOOR)
     TRAINED_FIELDS: ClassVar[tuple[str, ...]] = ("conv_blocks", "bottleneck", "head")
 
     conv_blocks: tuple[eqx.nn.Conv1d, ...]

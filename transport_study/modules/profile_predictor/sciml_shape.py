@@ -21,6 +21,7 @@ from transport_study.modules.model_types import (
 )
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import (
+    N_NN_INPUTS,
     Inputs,
     Outputs,
     ProfilePredictor,
@@ -197,6 +198,8 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
     PARADIGM: ClassVar[str] = "sciml"
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-shape-pca": "SciML shape (PCA)", "sciml-shape-kmeans": "SciML shape (k-means)"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # No hidden layer is narrower than the inputs of the network
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_NN_INPUTS}
     # The shape points a case may train are outside the sized count
     SIZING_CASE_AXES: ClassVar[dict] = {"freeze_shapes": True}
     HAS_SHAPES: ClassVar[bool] = True

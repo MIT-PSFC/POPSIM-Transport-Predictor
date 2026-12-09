@@ -62,6 +62,8 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
     PARADIGM: ClassVar[str] = "sciml"
     MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
+    # No hidden layer is narrower than the inputs of the network
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_NN_INPUTS}
     # TORAX transport model of each model type
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     BUILDS_GEOMETRY: ClassVar[bool] = True

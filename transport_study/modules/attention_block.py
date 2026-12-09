@@ -19,6 +19,9 @@ from transport_study.modules.model_types import mlp_parameter_count
 LAYER_NORM_FIELDS = ("norm_attention", "norm_feedforward")
 # Every swept num_heads divides a d_model on this multiple, so a model size sets d_model before the sweep picks the heads
 D_MODEL_MULTIPLE = 4
+# Smallest d_model a model size gives a transformer: every swept num_heads (at most 4) keeps 2 dimensions per attention head.
+# Also the smallest width of the MLP head, which is then no narrower than the latent it reads
+TRANSFORMER_WIDTH_FLOOR = 8
 
 
 def history_buffer_len(history_len: int, history_stride: int) -> int:
