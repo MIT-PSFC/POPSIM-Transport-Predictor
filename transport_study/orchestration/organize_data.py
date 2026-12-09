@@ -35,7 +35,12 @@ from transport_study.modules.profile_predictor.module import (
     NN_INPUT_SOURCE_VARS,
     nn_input_matrix,
 )
-from transport_study.orchestration.target_shots import TargetSplit, target_shot_split
+from transport_study.orchestration.target_shots import (
+    TargetSplit,
+    configured_target_split,
+    held_out_shot_mask,
+    target_shot_split,
+)
 from transport_study.signals import convert_to_working_units, store_signals_for
 
 if TYPE_CHECKING:
@@ -660,6 +665,27 @@ def _split_target_shots(target_split: TargetSplit, study_type: str):
     target_train_parts = [train_ds_target] if train_shots.size else []
 
     return target_train_parts, test_ds
+
+
+def device_training_pool_shots(device: str) -> np.ndarray:
+    """Shot numbers of the training pool of one device under the loaded config.
+
+    Target device: every shot outside the held-out test set, whatever number and order of them a case trains on.
+    Source device: the training shots of the hazard split (_source_split_parts), without its validation shots.
+    Both are decided on the power balance view.
+    The target split is the same in every study view.
+    The profile view drops the shots without a fresh profile timeslice before it splits a source,
+    so its training shots of a source can differ from these at the split boundary.
+    """
+    if device != config.target_device:
+        training_data = TrainingData(sources=[device])
+        train_parts, _ = _source_split_parts(training_data, "power_balance_transfer")
+        return train_parts[0][EPISODE_DIM].values
+    ds_power_balance = get_ds(device, study_type="power_balance_transfer")
+    shots = ds_power_balance[EPISODE_DIM].values
+    target_split = configured_target_split(num_target_shots=0)
+    mask_test = held_out_shot_mask(shots, ds_power_balance["hazard"].values, target_split)
+    return shots[~mask_test]
 
 
 def get_train_test_datasets(

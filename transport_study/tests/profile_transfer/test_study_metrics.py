@@ -76,11 +76,13 @@ def _make_result_ds(times: np.ndarray = RESULT_TIMES) -> xr.Dataset:
 
 
 def _make_eval_ds() -> xr.Dataset:
-    """Device dataset with only what the stage labels read."""
+    """Device dataset with only what the stage labels and the heating flags read"""
     return xr.Dataset(
         data_vars={
             "ip_MA": (("shot", "time_idx"), EVAL_IP[None, :]),
             "power_additional_MW": (("shot", "time_idx"), EVAL_P_NBI[None, :]),
+            "power_nbi_MW": (("shot", "time_idx"), EVAL_P_NBI[None, :]),
+            "power_ec_MW": (("shot", "time_idx"), np.zeros((1, len(EVAL_TIMES)))),
         },
         coords={"shot": [1], "time_idx": np.arange(len(EVAL_TIMES)), "time": (("shot", "time_idx"), EVAL_TIMES[None, :])},
     )

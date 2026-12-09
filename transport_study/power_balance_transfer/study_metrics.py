@@ -4,7 +4,8 @@ The result files carry per-timeslice absolute and relative errors (error_abs_ts 
 and the diverged flag (error_diverged_ts) of every seed,
 not where in the discharge each timeslice sits.
 Each result timeslice is joined back to its device dataset by (shot, nearest time)
-to pick up ip_MA and the auxiliary power for the shot-stage labels.
+to pick up ip_MA and the auxiliary power for the shot-stage labels,
+and the neutral beam and electron cyclotron powers for the shot subsets.
 The stage means of the diverged metric are the fraction of timeslices whose prediction diverged
 (non-finite or beyond trb_utils.DIVERGED_SCALAR_LIMIT), which the error metrics skip.
 
@@ -27,6 +28,7 @@ from transport_study.orchestration.case_metrics import (
     StagedTimesliceMetrics,
     staged_result_records,
 )
+from transport_study.orchestration.shot_subsets import SUBSET_POWERS_MW
 from transport_study.signals import (
     POWER_ADDITIONAL_MW,
     convert_to_working_units,
@@ -35,13 +37,13 @@ from transport_study.signals import (
 
 METRIC_NAMES = ("abs", "rel", "diverged")
 METRIC_VARS = {"abs": "error_abs_ts", "rel": "error_rel_ts", "diverged": DIVERGED_VAR}
-# What the stage labels read
-STAGE_SIGNALS = ["ip_MA", POWER_ADDITIONAL_MW, TIME_COORD]
+# What the stage labels and the heating flags of the shot subsets read
+STAGE_SIGNALS = ["ip_MA", POWER_ADDITIONAL_MW, *SUBSET_POWERS_MW.values(), TIME_COORD]
 
 
 @cache
 def load_stage_dataset(device: str) -> xr.Dataset:
-    """Device dataset with only the signals the stage labels need (STAGE_SIGNALS)."""
+    """Device dataset with only the signals the stage labels and the shot subsets need (STAGE_SIGNALS)"""
     ds_path = Path(config.dataset_paths[device])
     ds_store = xr.open_dataset(ds_path)
     store_signals = store_signals_for(STAGE_SIGNALS)

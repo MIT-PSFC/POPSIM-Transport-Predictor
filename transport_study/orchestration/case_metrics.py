@@ -6,12 +6,14 @@ and exports two names:
     compute_case_timeslice_metrics(result_ds): a StagedTimesliceMetrics subclass holding them
 Everything else lives here:
 the per-timeslice records read off a result file (staged_result_records),
-the nearest-time join back to the device datasets, the shot-stage labels, the per-stage aggregation,
+the nearest-time join back to the device datasets, the shot-stage labels, the heating flags of every shot,
+the per-stage aggregation, the same over each subset of the scored shots (orchestration.shot_subsets),
 the metric items (RESULT_METRIC_ITEMS), their per-case caches, and the collected metrics of a whole study.
 Every metric keeps one value per seed (orchestration.seed_results),
 and the per-stage aggregation reduces each case score to its best seed's, the seed mean and the seed std.
 """
 
+import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
@@ -27,9 +29,16 @@ from transport_study.orchestration.seed_results import (
     SEED_DIM,
     seed_statistics,
 )
+from transport_study.orchestration.shot_subsets import (
+    SUBSET_NAMES,
+    SUBSET_POWERS_MW,
+    shot_heated,
+    subset_masks,
+)
 from transport_study.orchestration.stages import STAGE_AGG_NAMES, segment_stages
 from transport_study.orchestration.study import (
     STAGE_ITEM,
+    SUBSETS_ITEM,
     Study,
     real_timeslice_mask,
     write_netcdf_atomic,
@@ -44,7 +53,9 @@ TIME_JOIN_TOLERANCE_S = 6e-4
 DIVERGED_VAR = "error_diverged_ts"
 
 # The StagedTimesliceMetrics fields every staged_result_records call fills
-RECORD_FIELDS = ("shot", "ds_source", "time", "stage", "aux_heated", "seeds", "best_seed")
+RECORD_FIELDS = ("shot", "ds_source", "time", "stage", "aux_heated", *SUBSET_POWERS_MW, "seeds", "best_seed")
+# Those of them that hold one value per case, every other field one row per record
+CASE_FIELDS = ("seeds", "best_seed")
 
 
 @dataclass
@@ -62,6 +73,9 @@ class StagedTimesliceMetrics:
     time: np.ndarray
     stage: np.ndarray
     aux_heated: np.ndarray
+    # Whether the shot of the record ran neutral beams, and whether it ran electron cyclotron heating (shot_subsets.shot_heated)
+    has_nbi: np.ndarray
+    has_ecrf: np.ndarray
     seeds: np.ndarray
     best_seed: int
 
@@ -83,6 +97,19 @@ class StagedTimesliceMetrics:
         if stage == "flattop_aux":
             return (self.stage == "flattop") & self.aux_heated
         return self.stage == stage
+
+    def selected(self, mask_records: np.ndarray):
+        """Records under a mask, every per-record field of the subclass included"""
+        record_fields = [field.name for field in dataclasses.fields(self) if field.name not in CASE_FIELDS]
+        selected_fields = {name: getattr(self, name)[mask_records] for name in record_fields}
+        return dataclasses.replace(self, **selected_fields)
+
+    def shot_count(self) -> int:
+        """Number of shots the records are of, a shot number counted once per device"""
+        record_devices = self.ds_source.tolist()
+        record_shots = self.shot.tolist()
+        device_shots = set(zip(record_devices, record_shots, strict=True))
+        return len(device_shots)
 
     def metric(self, name: str) -> np.ndarray:
         """One metric of every record of every seed, (records, seeds)."""
@@ -136,8 +163,9 @@ def concat_records(chunks: list, dtype=None) -> np.ndarray:
 def staged_result_records(result_ds: xr.Dataset, device_dataset: Callable[[str], xr.Dataset], metric_vars: dict[str, str]) -> dict:
     """Per-timeslice records of one case result file, the shared part of the compute_case_timeslice_metrics of every study.
 
-    device_dataset(device) is a working-unit device dataset with ip_MA, the auxiliary power and time,
-    each result timeslice is joined to it by (shot, nearest time) for its stage label.
+    device_dataset(device) is a working-unit device dataset with ip_MA, the auxiliary power, the SUBSET_POWERS_MW, and time,
+    each result timeslice is joined to it by (shot, nearest time) for its stage label,
+    and the heating flags of a shot are read off every stored timeslice of it.
     metric_vars maps each metric name to the result variable it reads, NaN when a result file lacks it.
     A record is a timeslice that advances its shot's clock (the padded rollout tail would weight the shot end
     hundreds of times) and has a target, read off the best seed's DIVERGED_VAR.
@@ -148,7 +176,7 @@ def staged_result_records(result_ds: xr.Dataset, device_dataset: Callable[[str],
     """
     seeds = result_ds[SEED_DIM].values
     best_seed = int(result_ds.attrs[BEST_SEED_ATTR])
-    record_names = ("shot", "ds_source", "time", "stage", "aux_heated", "result_time_idx", "device_time_idx")
+    record_names = ("shot", "ds_source", "time", "stage", "aux_heated", *SUBSET_POWERS_MW, "result_time_idx", "device_time_idx")
     chunks: dict[str, list] = {name: [] for name in (*record_names, *metric_vars)}
 
     for shot_pos, shot in enumerate(result_ds[EPISODE_DIM].values):
@@ -181,6 +209,9 @@ def staged_result_records(result_ds: xr.Dataset, device_dataset: Callable[[str],
         chunks["time"].append(res_time[result_idxs])
         chunks["stage"].append(stage_full[device_idxs])
         chunks["aux_heated"].append(aux_full[device_idxs])
+        for flag_name, power_name in SUBSET_POWERS_MW.items():
+            shot_flag = shot_heated(shot_device[power_name].values)
+            chunks[flag_name].append(np.full(n, shot_flag))
         chunks["result_time_idx"].append(result_idxs)
         chunks["device_time_idx"].append(device_idxs)
         for name, var in metric_vars.items():
@@ -196,6 +227,7 @@ def staged_result_records(result_ds: xr.Dataset, device_dataset: Callable[[str],
         "time": concat_records(chunks["time"]),
         "stage": concat_records(chunks["stage"], dtype=object).astype(str),
         "aux_heated": concat_records(chunks["aux_heated"], dtype=bool),
+        **{flag_name: concat_records(chunks[flag_name], dtype=bool) for flag_name in SUBSET_POWERS_MW},
         "result_time_idx": concat_records(chunks["result_time_idx"], dtype=int),
         "device_time_idx": concat_records(chunks["device_time_idx"], dtype=int),
         "seeds": seeds,
@@ -249,12 +281,65 @@ def _stage_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -> xr
     return aggregate_case_metrics(ts_metrics, metric_names)
 
 
+def _modern_record_mask(study: Study, ts_metrics: StagedTimesliceMetrics) -> np.ndarray:
+    """Mask of the records of a modern shot, one newer than every shot of the training pool of its device (Study.training_pool_shots).
+
+    Shot numbers rise with time on every device, so newer is a higher number.
+    A scored shot never counts as a pool shot.
+    The pool is decided on the power balance view, so one holds a scored shot only where the view of the case split a source differently,
+    and a warning names those shots.
+    """
+    mask_modern = np.zeros(len(ts_metrics), dtype=bool)
+    for device in np.unique(ts_metrics.ds_source):
+        mask_device = ts_metrics.ds_source == device
+        device_shots = ts_metrics.shot[mask_device]
+        device_pool_shots = study.training_pool_shots(str(device))
+        scored_pool_shots = np.intersect1d(device_shots, device_pool_shots)
+        if scored_pool_shots.size:
+            logger.warning(
+                f"Scored {device} shots {scored_pool_shots.tolist()} are in the training pool of the power balance view, "
+                "they are left out of the pool the modern subset compares against"
+            )
+        pool_shots = np.setdiff1d(device_pool_shots, device_shots)
+        if pool_shots.size == 0:
+            # Without a pool shot every scored shot is newer
+            mask_modern[mask_device] = True
+        else:
+            mask_modern[mask_device] = device_shots > pool_shots.max()
+    return mask_modern
+
+
+def _subset_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -> xr.Dataset:
+    """Per-stage statistics of every metric the study scores over each subset of the scored shots, the subsets item.
+
+    Dims: subset (shot_subsets.SUBSET_NAMES) and stage, each subset aggregated like the stage item (aggregate_case_metrics).
+    shot_count is the number of scored shots of each subset.
+    A subset without one holds NaN statistics beside a count of 0.
+    """
+    metric_names = import_module(study.ANALYSIS_METRICS_MODULE).METRIC_NAMES
+    mask_modern = _modern_record_mask(study, ts_metrics)
+    subset_record_masks = subset_masks(ts_metrics.has_nbi, ts_metrics.has_ecrf, mask_modern)
+    subset_datasets = []
+    shot_counts = []
+    for subset in SUBSET_NAMES:
+        subset_ts_metrics = ts_metrics.selected(subset_record_masks[subset])
+        subset_ds = aggregate_case_metrics(subset_ts_metrics, metric_names)
+        subset_shot_count = subset_ts_metrics.shot_count()
+        subset_datasets.append(subset_ds)
+        shot_counts.append(subset_shot_count)
+    subset_coord = xr.DataArray(list(SUBSET_NAMES), dims="subset", name="subset")
+    subsets_ds = xr.concat(subset_datasets, dim=subset_coord)
+    subsets_ds["shot_count"] = ("subset", shot_counts)
+    return subsets_ds
+
+
 # A metric item is one dataset per case, computed alone and cached in a separate file (Study.metric_item_path),
 # so an item added after a study trained is computed without retraining and without touching the other caches.
 # Each item here reads the result file of the case: a function of (study, case, the per-timeslice scores of the result file),
 # called by the analysis job of the case (case_analysis.compute_case_analysis) with at least one scored timeslice.
 RESULT_METRIC_ITEMS: dict[str, Callable[[Study, Any, StagedTimesliceMetrics], xr.Dataset]] = {
     STAGE_ITEM: _stage_metrics,
+    SUBSETS_ITEM: _subset_metrics,
 }
 
 
@@ -280,7 +365,7 @@ def compute_missing_metric_items(study: Study, case, item_names: tuple[str, ...]
 def collect_metrics(study: Study, item_name: str) -> xr.Dataset:
     """One metric item of every case of the grid that holds it, written to Study.collected_metrics_path.
 
-    Dims: case_idx and those of the item (stage for the stage item, see aggregate_case_metrics),
+    Dims: case_idx and those of the item (stage for the stage item, subset and stage for the subsets item),
     case-identifying coords along case_idx as in collect_results.
     Reads the caches alone and computes nothing (case_analysis.compute_case_analysis fills them).
     The combined dataset is rebuilt and written on every call,

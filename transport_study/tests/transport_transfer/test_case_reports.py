@@ -30,7 +30,8 @@ DIVERGED_TIME_IDX = 20
 def _device_ds() -> xr.Dataset:
     ip = np.concatenate([np.linspace(0.0, 1.0, 10), np.full(20, 1.0), np.linspace(1.0, 0.0, 10)])
     time = np.arange(N_TS) * 1e-3
-    data_vars = {"power_additional_MW": (("shot", "time_idx"), np.zeros((len(SHOTS), N_TS)))}
+    power_names = ("power_additional_MW", "power_nbi_MW", "power_ec_MW")
+    data_vars = {name: (("shot", "time_idx"), np.zeros((len(SHOTS), N_TS))) for name in power_names}
     data_vars["ip_MA"] = (("shot", "time_idx"), np.stack([ip, ip]))
     return xr.Dataset(data_vars, coords={"shot": SHOTS, "time": (("shot", "time_idx"), np.stack([time, time]))})
 

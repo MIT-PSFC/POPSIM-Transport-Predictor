@@ -1,6 +1,6 @@
 """Unit tests for the power balance stage-resolved metrics, best/worst shot
-PDFs, and per-axis comparison tables, all on synthetic data (the device
-dataset join is monkeypatched, so no config or real datasets are needed)."""
+PDFs, and per-axis comparison tables, on synthetic data with the device dataset join monkeypatched,
+and the heating flags of the shot subsets read through the loader from a synthetic store with known powers."""
 
 import re
 from itertools import product
@@ -9,8 +9,10 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from transport_study.config import StudyConfig, load_config
 from transport_study.orchestration.case_metrics import aggregate_case_metrics
 from transport_study.orchestration.seed_results import aggregate_seed_results
+from transport_study.orchestration.shot_subsets import HEATED_SHOT_MIN_STEPS
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.orchestration.tables import (
     SEED_SUFFIXES,
@@ -21,9 +23,18 @@ from transport_study.power_balance_transfer.case_reports import shot_pdf
 from transport_study.power_balance_transfer.study_metrics import (
     METRIC_NAMES,
     compute_case_timeslice_metrics,
+    load_stage_dataset,
     shot_time_averaged,
 )
 from transport_study.power_balance_transfer.tables import SPEC
+from transport_study.tests.datasets.synthetic_store import (
+    DT,
+    N_TIME_PADDED,
+    SHOT_LENGTHS,
+    T_START,
+    write_synthetic_store,
+)
+from transport_study.tests.orchestration.padded_results import padded_result
 from transport_study.tests.stubs import with_seed_attrs
 
 N_TS = 100
@@ -44,6 +55,8 @@ def device_ds() -> xr.Dataset:
     data_vars = {
         "ip_MA": (("shot", "time_idx"), np.stack([ip, ip])),
         "power_additional_MW": (("shot", "time_idx"), np.stack([p_nbi, p_nbi])),
+        "power_nbi_MW": (("shot", "time_idx"), np.stack([p_nbi, p_nbi])),
+        "power_ec_MW": (("shot", "time_idx"), np.zeros((2, N_TS))),
     }
     return xr.Dataset(
         data_vars=data_vars,
@@ -116,6 +129,41 @@ def test_compute_case_timeslice_metrics(ts_metrics):
     assert np.allclose(ts_metrics.best("abs")[shot_101], 0.1)
     assert np.allclose(ts_metrics.best("abs")[~shot_101], 0.3)
     assert np.allclose(ts_metrics.metric("abs")[shot_101], [0.2, 0.1])
+
+
+def test_heating_flags_follow_stored_powers_of_whole_shot(tmp_path):
+    """Every record carries the flags of its shot, from the store powers in [W] over the whole shot.
+
+    The scored timeslices are the first three of each shot, before most of the heating.
+    """
+    store_path = tmp_path / "known_powers.zarr"
+    ds_store = write_synthetic_store(tmp_path / "synthetic.zarr", internal=False)
+    shot_nbi, shot_ecrf, shot_neither = list(SHOT_LENGTHS)
+    power_nbi_W = np.zeros((len(SHOT_LENGTHS), N_TIME_PADDED), dtype=np.float32)
+    power_ec_W = np.zeros((len(SHOT_LENGTHS), N_TIME_PADDED), dtype=np.float32)
+    # 2 [MW] of beams on the first shot
+    power_nbi_W[0, 5 : 5 + HEATED_SHOT_MIN_STEPS] = 2e6
+    # 0.15 [MW] of ECRF on the second shot, and 0.05 [MW] over the whole third shot, below the threshold only in [MW]
+    power_ec_W[1, 5 : 5 + HEATED_SHOT_MIN_STEPS] = 1.5e5
+    power_ec_W[2, :] = 5e4
+    ds_known = ds_store.assign(power_nbi=ds_store["power_nbi"].copy(data=power_nbi_W), power_ec=ds_store["power_ec"].copy(data=power_ec_W))
+    ds_known.to_zarr(store_path, mode="w")
+    load_config(StudyConfig(study_name="test-heating-flags", dataset_paths={"mast": store_path}, target_device="mast"))
+    # The cache is keyed by the device name, and another store was "mast" in an earlier test
+    load_stage_dataset.cache_clear()
+    errors_real = np.ones(3)
+    time_real = T_START + DT * np.arange(errors_real.size)
+
+    flags_by_shot = {}
+    for shot in SHOT_LENGTHS:
+        ts_metrics = compute_case_timeslice_metrics(padded_result(errors_real, time_real, shot))
+        assert len(ts_metrics) == errors_real.size
+        flags_by_shot[shot] = (ts_metrics.has_nbi.tolist(), ts_metrics.has_ecrf.tolist())
+    load_stage_dataset.cache_clear()
+
+    assert flags_by_shot[shot_nbi] == ([True] * 3, [False] * 3)
+    assert flags_by_shot[shot_ecrf] == ([False] * 3, [True] * 3)
+    assert flags_by_shot[shot_neither] == ([False] * 3, [False] * 3)
 
 
 def test_first_real_timeslice_after_leading_padding_is_kept(monkeypatch, device_ds, result_ds):

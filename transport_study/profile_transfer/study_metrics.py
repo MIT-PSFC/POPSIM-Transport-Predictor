@@ -2,7 +2,7 @@
 
 Reads the chi validation loss (ProfilePredictorTRB.get_val_loss_fn, trb_utils.chi_value / chi_gradient)
 that the test suite writes per test timeslice and seed,
-joined back to the device datasets for ip_MA and the heating powers of the stage labels.
+joined back to the device datasets for ip_MA and the heating powers of the stage labels and the shot subsets.
 Each test timeslice gets four metrics:
 
 - metric_value: value chi integrated over rho, summed over the ne and Te channels
@@ -32,6 +32,7 @@ from transport_study.orchestration.organize_data import (
     PROFILE_TARGET_VARS,
     to_rho_grid,
 )
+from transport_study.orchestration.shot_subsets import SUBSET_POWERS_MW
 from transport_study.signals import (
     POWER_ADDITIONAL_MW,
     convert_to_working_units,
@@ -45,8 +46,9 @@ METRIC_VARS = {
     "combined": "error_chi_ts",
     "diverged": DIVERGED_VAR,
 }
-# The profile signals with their gradient and error-bar companions, plus what the stage labels read
-EVAL_SIGNALS = [*PROFILE_TARGET_VARS, POWER_ADDITIONAL_MW, "ip_MA", TIME_COORD]
+# The profile signals with their gradient and error-bar companions,
+# plus what the stage labels and the heating flags of the shot subsets read
+EVAL_SIGNALS = [*PROFILE_TARGET_VARS, POWER_ADDITIONAL_MW, *SUBSET_POWERS_MW.values(), "ip_MA", TIME_COORD]
 
 
 def result_device_shots(result_ds: xr.Dataset, device: str) -> tuple[int, ...]:
@@ -58,7 +60,7 @@ def result_device_shots(result_ds: xr.Dataset, device: str) -> tuple[int, ...]:
 
 @cache
 def load_eval_dataset(device: str, shots: tuple[int, ...]) -> xr.Dataset:
-    """The shots of one device the result timeslices join to, for the stage labels and the case reports' error bars.
+    """Shots of one device the result timeslices join to, for the stage labels, the shot subsets, and the error bars of the case reports.
 
     shots come from result_device_shots, and repeat across a study's cases (each device's validation shots, the target test set),
     so the cache holds a few datasets of a result file's shots instead of whole devices,

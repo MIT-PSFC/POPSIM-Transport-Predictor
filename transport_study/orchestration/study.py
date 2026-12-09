@@ -80,6 +80,7 @@ from transport_study.orchestration.config_lock import (
 from transport_study.orchestration.lineage import StudyArchive
 from transport_study.orchestration.organize_data import (
     TrainingData,
+    device_training_pool_shots,
     get_loaded_shot_count,
     parse_training_data,
 )
@@ -130,6 +131,8 @@ from transport_study.orchestration.wandb_utils import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    import numpy as np
 
 # Target-shot count for hyperparameter tuning cases. When domain adaptation is
 # None no target data is used during training, and during domain adaptation no
@@ -217,6 +220,8 @@ CPU_WATCHDOG_SCALE = 4
 
 # The metric item every study computes, the per-stage statistics its figures, tables, and case reports go with (orchestration.case_metrics)
 STAGE_ITEM = "stage"
+# The same statistics over each subset of the scored shots (orchestration.shot_subsets)
+SUBSETS_ITEM = "subsets"
 
 
 def orchestrator_job_name(study_name: str) -> str:
@@ -613,7 +618,7 @@ class Study:
     ANALYSIS_REPORTS_MODULE: ClassVar[str]
     # The metric items of the study (orchestration.case_metrics.RESULT_METRIC_ITEMS):
     # run_study computes each for every finished case, and run_metrics accepts no other
-    METRIC_ITEMS: ClassVar[tuple[str, ...]] = (STAGE_ITEM,)
+    METRIC_ITEMS: ClassVar[tuple[str, ...]] = (STAGE_ITEM, SUBSETS_ITEM)
 
     # Whether the validation loss is chi, which needs the per-device error-bar floors in the loss config
     CHI_VALIDATION_LOSS: ClassVar[bool] = False
@@ -1240,6 +1245,12 @@ class Study:
     def chi_sigma_floors_by_device(self) -> dict[str, dict[str, float]]:
         """trb_utils.chi_sigma_floors of every configured device, computed once per study since it loads each device's profiles."""
         return {device: chi_sigma_floors(device) for device in config.dataset_paths}
+
+    def training_pool_shots(self, device: str) -> np.ndarray:
+        """Shot numbers of the training pool of one device (organize_data.device_training_pool_shots), loaded once per study"""
+        if device not in self._training_pool_shots:
+            self._training_pool_shots[device] = device_training_pool_shots(device)
+        return self._training_pool_shots[device]
 
     def anchor_huber_deltas(self, case: Case, train_run_builder: str, target_vars: list[str]) -> dict[str, float]:
         """The huber delta of every anchor term in the case's training loss, the TRB's ANCHOR_SIGNALS that target_vars carry.
@@ -2673,6 +2684,8 @@ class Study:
         self._batches_per_epoch_cache: dict[str, int] = {}
         # get_loaded_shot_count per (device, study type), read by make_weighted_device_weights
         self._loaded_shot_counts: dict[tuple[str, str], int] = {}
+        # training_pool_shots per device
+        self._training_pool_shots: dict[str, np.ndarray] = {}
         # training_loss_statistics per training-data selection
         self._training_statistics_cache: dict[tuple, dict[str, dict]] = {}
         # The next time each tuning case's sweep progress (str(case))

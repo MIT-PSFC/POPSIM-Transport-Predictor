@@ -11,6 +11,7 @@ from transport_study.orchestration.organize_data import (
     TrainingData,
     add_hazard,
     check_uniform_timebase,
+    device_training_pool_shots,
     get_ds,
     get_train_test_datasets,
     get_train_val_datasets,
@@ -18,6 +19,7 @@ from transport_study.orchestration.organize_data import (
     merge_parts,
     parse_training_data,
 )
+from transport_study.orchestration.study import CaseGridConfig
 from transport_study.orchestration.target_shots import TargetSplit
 from transport_study.tests.datasets.synthetic_store import (
     DT,
@@ -372,6 +374,28 @@ class TestGetDsSyntheticStore:
         else:
             assert not set(PROFILE_SHAPE_VARS) & set(ds.data_vars)
         assert all(not ds[name].attrs for name in ds.variables), "attrs are static jit metadata"
+
+
+def test_training_pool_holds_no_test_shot_of_target_and_no_validation_shot_of_source(synthetic_device_stores, tmp_path):
+    """Every target shot below the test cutoff is a pool shot, and of a source the training shots of the hazard split"""
+    load_config(
+        CaseGridConfig(
+            study_name="test-training-pool",
+            working_dir_base=tmp_path,
+            dataset_paths=synthetic_device_stores,
+            target_device="mast",
+            target_test_set_size=2,
+            training_datasets=("cmod",),
+        )
+    )
+    # The synthetic hazard grows with the listed shot order
+    shots_by_hazard = list(SHOT_LENGTHS)
+
+    target_pool_shots = device_training_pool_shots("mast")
+    source_pool_shots = device_training_pool_shots("cmod")
+
+    assert target_pool_shots.tolist() == shots_by_hazard[:1]
+    assert sorted(source_pool_shots.tolist()) == shots_by_hazard[:2]
 
 
 def test_debug_caps_only_the_source_devices(tmp_path, monkeypatch):
