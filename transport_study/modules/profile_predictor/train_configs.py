@@ -264,7 +264,7 @@ _PROFILE_PREDICTOR_TORAX_CONFIG_BASE: dict[str, Any] = {
         "geometry_builder": "circular",
         "delta_exponent": 2.0,
         # Relaxation length in solver steps of RELAXATION_DT_S, the only window knob.
-        # Top-level so wandb sweeps can search it like nn_width
+        # Top-level so wandb sweeps can search it like nn_depth
         "n_solver_steps": DEFAULT_N_SOLVER_STEPS,
     },
     "loss_config": {

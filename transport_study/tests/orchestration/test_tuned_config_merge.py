@@ -30,8 +30,6 @@ def study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
             data_normalization_methods=("physics",),
             domain_adaptation_methods=("none", "addition"),
             num_target_shots_options=(0, 1),
-            # The mlp sweep varies its width and depth alone, so only a study that sweeps the size copies a model init entry
-            sweep_model_size=True,
         )
     )
     base_dataloader_config = study.base_dataloader_config
@@ -64,7 +62,7 @@ def test_tuned_config_contributes_optimizer_swept_loss_keys_and_swept_init(study
             "optimizer_config": optimizer_config_tuned,
             "loss_config": {**skip_tuning_config.loss_config, "huber_delta": 0.02, "anchor_weight_power_ohm": 99.0},
             "dataloader_config": {**skip_tuning_config.dataloader_config, "batch_size": 7, "segment_length_train": 5},
-            "model_init_config": {**skip_tuning_config.model_init_config, "nn_width": 3, "prng_seed": 7},
+            "model_init_config": {**skip_tuning_config.model_init_config, "nn_depth": 3, "prng_seed": 7},
         }
     )
     study.write_tuned_config(hyperparam_case, tuned_config)
@@ -76,7 +74,7 @@ def test_tuned_config_contributes_optimizer_swept_loss_keys_and_swept_init(study
     assert train_config.loss_config["anchor_weight_power_ohm"] == skip_tuning_config.loss_config["anchor_weight_power_ohm"]
     assert train_config.dataloader_config["batch_size"] == POWER_BALANCE_BATCH_SIZE
     assert train_config.dataloader_config["segment_length_train"] == SHORT_LOADERS["segment_length_train"]
-    assert train_config.model_init_config["nn_width"] == 3
+    assert train_config.model_init_config["nn_depth"] == 3
     assert train_config.model_init_config["prng_seed"] == skip_tuning_config.model_init_config["prng_seed"]
 
 

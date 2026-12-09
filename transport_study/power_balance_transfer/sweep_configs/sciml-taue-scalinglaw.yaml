@@ -10,7 +10,7 @@ early_terminate:
 # are restored from their own tuned cases. Sweep only training dynamics.
 parameters:
   optimizer_config:
-    # Swept by wandb, but for decay_rate, which holds one value
+    # Swept by wandb, except for decay_rate, which holds one value
     parameters:
       # Two decades up to 1e-1, the first apsdpp power balance launch tuned lr0 into the top third of [1e-5, 1e-2]
       lr0:

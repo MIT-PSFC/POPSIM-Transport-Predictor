@@ -132,10 +132,10 @@ class StudyConfig(BaseModel):
     # Keep only the most recent shots of each device, every shot when None (get_ds logs a truncation)
     max_ds_size: int | None = None
     # Loeppky, Sacks and Welch (2009, Technometrics 51) suggest about 10 trials per swept dimension.
-    # The sweeps vary 9 to 15 hyperparameters, 8 to 12 of them continuous, the rest discrete with 2 to 8 levels.
+    # The sweeps vary 9 to 14 hyperparameters, 8 to 12 of them continuous, the rest discrete with 2 to 4 levels.
     # Random search with far fewer trials than a grid matches or beats it (Bergstra and Bengio 2012, JMLR 13),
     # and these sweeps are Bayesian.
-    hyperparam_sweeps: int = 80
+    hyperparam_sweeps: int = 100
     max_epochs: int = 120
     epochs_per_val: int = 1
     patience: int = 10  # epochs_per_val * patience = max epochs without improvement before stopping

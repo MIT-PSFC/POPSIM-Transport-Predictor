@@ -9,13 +9,9 @@ early_terminate:
 parameters:
   model_init_config:
     parameters:
-      # Not swept by wandb: widths fitted to the parameter budget of the model size (study.model_size_updates).
-      # wandb varies these grids only in a study with sweep_model_size.
-      # The smallest model size takes the minimum of each
-      reservoir_size:
-        values: [16, 33, 69, 142, 295, 612, 1268, 2627]
-
-      # Swept by wandb
+      # Swept by wandb.
+      # No width is an entry here: the widths of a network are fitted to the parameter budget of the model size,
+      # at the values of these entries (study.model_size_updates)
       # Below 1: it sets how much of the memory the recurrent weights hold, the leak takes the rest
       spectral_radius:
         distribution: uniform
@@ -33,7 +29,7 @@ parameters:
         min: 1.0
         max: 100.0
   optimizer_config:
-    # Swept by wandb, but for decay_rate, which holds one value
+    # Swept by wandb, except for decay_rate, which holds one value
     parameters:
       # A step moves every change output by about lr0 at any reservoir size, the two log time scales among them.
       # At 3e-2 both time scales lengthen severalfold and the loss stalls near that of holding the measured profile,

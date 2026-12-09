@@ -9,20 +9,11 @@ early_terminate:
 parameters:
   model_init_config:
     parameters:
-      # Not swept by wandb: widths fitted to the parameter budget of the model size (study.model_size_updates).
-      # wandb varies these grids only in a study with sweep_model_size.
-      # The smallest model size takes the minimum of each
-      d_model:
-        values: [8, 12, 24, 40, 68, 112]
-      nn_width:
-        values: [5, 10, 21, 44, 91, 188]
-
-      # Not swept by wandb: the depth, which no budget size changes.
-      # The grid has the same two uses as the grids of the widths
+      # Swept by wandb.
+      # No width is an entry here: the widths of a network are fitted to the parameter budget of the model size,
+      # at the values of these entries (study.model_size_updates)
       nn_depth:
         values: [2, 3, 4]
-
-      # Swept by wandb
       num_heads:
         values: [1, 2, 4]
       # Tokens of history, each history_stride steps after the one before: the largest pair spans 197 of the 200 attached steps
@@ -31,7 +22,7 @@ parameters:
       history_stride:
         values: [1, 2, 4]
   optimizer_config:
-    # Swept by wandb, but for decay_rate, which holds one value
+    # Swept by wandb, except for decay_rate, which holds one value
     parameters:
       # Two decades up to 1e-1, the first apsdpp power balance launch tuned lr0 into the top third of [1e-5, 1e-2]
       lr0:

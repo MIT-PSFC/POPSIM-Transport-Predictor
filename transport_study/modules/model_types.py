@@ -10,11 +10,19 @@ from typing import ClassVar
 import equinox as eqx
 
 # The network size and init seed the model init defaults of a class start from.
-# A model size replaces the widths (Study._apply_model_size) and keeps the depth, launch_train replaces the seed
+# A sweep tunes the depth,
+# a model size fits the widths to its parameter budget (Study._apply_model_size),
+# and launch_train replaces the seed
 NN_INIT_DEFAULTS = {"nn_depth": 2, "nn_width": 16, "prng_seed": 42}
-# Model init entries that set the size of a network: the depth and every width a class may declare in WIDTH_HYPERPARAMETERS.
-# A study that does not sweep the model size takes them out of every sweep
-SIZE_HYPERPARAMETERS = ("nn_depth", "nn_width", "d_model", "reservoir_size", "bottleneck_size", "conv_channels")
+# Every width a class may declare in WIDTH_HYPERPARAMETERS.
+# Width-like hyperparams are not swept, they are fitted to the parameter budget of the model size
+WIDTH_HYPERPARAMETER_NAMES = (
+    "nn_width",  # Hidden layer width of every MLP: an MLP model, the head of a transformer or CNN, the TORAX coefficient networks
+    "d_model",  # Token width of a transformer, kept through its attention block, whose feed-forward is 2 d_model wide
+    "reservoir_size",  # Units of the fixed random reservoir of dd-randomfeature and dd-reservoir
+    "bottleneck_size",  # Width of the linear layer between the CNN encoding and its head
+    "conv_channels",  # Channels of the first CNN conv block, the second has twice as many
+)
 
 
 def linear_parameter_count(in_size: int, out_size: int) -> int:
@@ -53,9 +61,9 @@ class DeclaresModelTypes(eqx.Module):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        unknown_widths = set(cls.WIDTH_HYPERPARAMETERS) - set(SIZE_HYPERPARAMETERS)
+        unknown_widths = set(cls.WIDTH_HYPERPARAMETERS) - set(WIDTH_HYPERPARAMETER_NAMES)
         if unknown_widths:
-            raise TypeError(f"{cls.__name__} declares the widths {sorted(unknown_widths)}, which SIZE_HYPERPARAMETERS does not list")
+            raise TypeError(f"{cls.__name__} declares the widths {sorted(unknown_widths)}, which WIDTH_HYPERPARAMETER_NAMES does not list")
 
     def __check_init__(self):
         if self.model_type not in self.MODEL_TYPES:
@@ -107,18 +115,17 @@ def sized_width_updates(
     model_type: str,
     model_init_config: dict,
     parameter_count_target: float,
-    fit_finest_widths: bool,
 ) -> dict[str, int]:
     """Width entries of model_init_config scaled so the trainable parameter count comes closest to the target
 
     Every width hyperparameter of the class is multiplied by one scale and rounded down onto its multiple, at least one multiple.
-    The count rises in steps with the scale, and the widths are those of the step closest to the target.
-    So a larger target never gives a smaller value of any width.
-    A step of a width on a large multiple is coarse (a d_model step of a small transformer moves the count by a fifth).
-    With fit_finest_widths the coarser widths take the last such step at or below the target instead,
-    and the widths on the smallest multiple of the class are scaled up alone to the step closest to the target.
-    The count is then closer, no width is below its share of the coarser ones,
+    The count rises in steps with the scale, and a step of a width on a large multiple is coarse
+    (a d_model step of a small transformer moves the count by a fifth).
+    So the widths take the last such step at or below the target,
+    and the widths on the smallest multiple of the class are then scaled up alone to the step closest to the target.
+    No width is below its share of the coarser ones,
     and a larger target may give a smaller value of a width on the smallest multiple.
+    A class whose widths share one multiple takes the step of the one scale closest to the target.
     Every other entry keeps its value, and the count is taken at the SIZING_CASE_AXES of the class.
     A class without a width hyperparameter returns an empty dict.
     A count below the target that does not grow with the scaled widths raises, as that of an MLP without a hidden layer.
@@ -126,6 +133,9 @@ def sized_width_updates(
     width_multiples = model_class.WIDTH_HYPERPARAMETERS
     if not width_multiples:
         return {}
+    widths_not_positive = {name: model_init_config[name] for name in width_multiples if model_init_config[name] <= 0}
+    if widths_not_positive:
+        raise ValueError(f"No scale widens the widths {widths_not_positive} of {model_class.__name__}: {model_init_config}")
     sizing_config = {**model_init_config, **model_class.SIZING_CASE_AXES}
     finest_multiple = min(width_multiples.values())
     finest_width_names = [name for name, multiple in width_multiples.items() if multiple == finest_multiple]
@@ -144,25 +154,29 @@ def sized_width_updates(
         widths_at_scale = _widths_at_scale(width_scale, scale_coarse_held)
         return model_class.trainable_parameter_count(model_type, {**sizing_config, **widths_at_scale})
 
-    def _step_scales_around_target(
-        scale_coarse_held: float | None, scale_start_below: float, scale_start_above: float
-    ) -> tuple[float, float]:
+    def _step_scales_around_target(scale_coarse_held: float | None, scale_start: float) -> tuple[float, float]:
         """Scales of the last step of the count below the target and of its first step at or above the target
 
-        The search starts between the two start scales, and the count at scale_start_below is taken to be at or below the target.
+        The search doubles scale_start, a positive scale, until the count reaches the target, then closes in on the step that crosses it.
+        A count at or above the target at scale_start is searched below it, down to scale 0, unless scale_coarse_held is given:
+        the widths scaled alone are then never below their values at scale_start.
         """
-        scale_below = scale_start_below
-        scale_above = scale_start_above
+        scale_below = 0.0 if scale_coarse_held is None else scale_start
+        scale_above = scale_start
         count_above = _count_at_scale(scale_above, scale_coarse_held)
         while count_above < parameter_count_target:
-            count_doubled = _count_at_scale(2.0 * scale_above, scale_coarse_held)
-            if count_doubled <= count_above:
+            scale_doubled = 2.0 * scale_above
+            count_doubled = _count_at_scale(scale_doubled, scale_coarse_held)
+            widths_above = _widths_at_scale(scale_above, scale_coarse_held)
+            widths_doubled = _widths_at_scale(scale_doubled, scale_coarse_held)
+            # Widths held on one multiple at both scales leave the count where it is, only a count that ignores wider widths cannot be searched
+            if count_doubled <= count_above and widths_doubled != widths_above:
                 scaled_width_names = list(width_multiples) if scale_coarse_held is None else finest_width_names
                 raise ValueError(
                     f"The parameter count of {model_class.__name__} does not grow with its widths {scaled_width_names}: {model_init_config}"
                 )
             scale_below = scale_above
-            scale_above = 2.0 * scale_above
+            scale_above = scale_doubled
             count_above = count_doubled
         # The two scales close in on the step of the count that crosses the target
         for _ in range(WIDTH_SCALE_BISECTIONS):
@@ -174,18 +188,16 @@ def sized_width_updates(
                 scale_above = scale_middle
         return scale_below, scale_above
 
-    def _closest_step_widths(scale_below: float, scale_above: float, scale_coarse_held: float | None) -> dict[str, int]:
-        count_below = _count_at_scale(scale_below, scale_coarse_held)
-        count_above = _count_at_scale(scale_above, scale_coarse_held)
-        miss_below = abs(parameter_count_target - count_below)
-        miss_above = abs(count_above - parameter_count_target)
-        scale_closest = scale_below if miss_below <= miss_above else scale_above
-        return _widths_at_scale(scale_closest, scale_coarse_held)
-
-    scale_common_below, scale_common_above = _step_scales_around_target(None, 0.0, 1.0)
-    if not fit_finest_widths:
-        return _closest_step_widths(scale_common_below, scale_common_above, None)
+    scale_common_below, scale_common_above = _step_scales_around_target(None, 1.0)
     count_common_above = _count_at_scale(scale_common_above, None)
     scale_coarse_held = scale_common_above if count_common_above <= parameter_count_target else scale_common_below
-    scale_finest_below, scale_finest_above = _step_scales_around_target(scale_coarse_held, scale_coarse_held, scale_coarse_held)
-    return _closest_step_widths(scale_finest_below, scale_finest_above, scale_coarse_held)
+    if scale_coarse_held == 0.0:
+        # The target is below the count of one multiple of every width
+        return _widths_at_scale(0.0, None)
+    scale_finest_below, scale_finest_above = _step_scales_around_target(scale_coarse_held, scale_coarse_held)
+    count_finest_below = _count_at_scale(scale_finest_below, scale_coarse_held)
+    count_finest_above = _count_at_scale(scale_finest_above, scale_coarse_held)
+    miss_below = abs(parameter_count_target - count_finest_below)
+    miss_above = abs(count_finest_above - parameter_count_target)
+    scale_finest = scale_finest_below if miss_below <= miss_above else scale_finest_above
+    return _widths_at_scale(scale_finest, scale_coarse_held)

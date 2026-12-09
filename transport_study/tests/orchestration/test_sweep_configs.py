@@ -3,7 +3,6 @@ schema wandb enforces server-side, so a malformed file fails fast here instead
 of failing wandb.sweep at study runtime.
 """
 
-import itertools
 from pathlib import Path
 
 import pytest
@@ -11,28 +10,15 @@ from popsim.ml.train_config import load_dict
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.config import load_config
-from transport_study.modules.attention_block import (
-    D_MODEL_MULTIPLE,
-    history_buffer_len,
-)
-from transport_study.modules.model_types import SIZE_HYPERPARAMETERS
-from transport_study.modules.power_balance.models import (
-    COMPONENT_CLASS_BY_TYPE,
-)
-from transport_study.modules.power_balance.models import (
-    MODEL_CLASS_BY_TYPE as POWER_BALANCE_CLASS_BY_TYPE,
-)
-from transport_study.modules.profile_predictor.models import (
-    MODEL_CLASS_BY_TYPE as PROFILE_CLASS_BY_TYPE,
-)
-from transport_study.modules.transport_predictor.models import (
-    MODEL_CLASS_BY_TYPE as TRANSPORT_CLASS_BY_TYPE,
+from transport_study.modules.attention_block import history_buffer_len
+from transport_study.modules.model_types import WIDTH_HYPERPARAMETER_NAMES
+from transport_study.modules.power_balance.dd_transformer import PowerBalanceTransformer
+from transport_study.modules.transport_predictor.dd_transformer import (
+    TransportPredictorTransformer,
 )
 from transport_study.modules.trb_utils import HISTORY_LENGTH, OPTIMIZER_CONFIG_KEYS
-from transport_study.orchestration.study import TARGET_VALUES_PER_PARAMETER
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.orchestration.model_train_specs import MODEL_TRAIN_SPECS
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
 STUDIES = (ProfileStudy, PowerBalanceStudy, TransportStudy)
@@ -49,17 +35,10 @@ DISTRIBUTION_KEYS = {"distribution", "min", "max"}
 # which a swept value would override
 SWEEPABLE_OPTIMIZER_KEYS = {*OPTIMIZER_CONFIG_KEYS, "transition_frac"} - {"warmup_steps", "warmup_start_frac"}
 
-SWEEP_CONFIG_PATHS = [(study, path) for study in STUDIES for path in sorted(Path(study.SWEEP_CONFIG_DIR).glob("*.yaml"))]
+# Class of the dd-transformer of each study that has one
+TRANSFORMER_CLASSES = {PowerBalanceStudy: PowerBalanceTransformer, TransportStudy: TransportPredictorTransformer}
 
-# Class of every model type with a sweep yaml
-MODEL_CLASSES_BY_STUDY = {
-    PowerBalanceStudy: {**POWER_BALANCE_CLASS_BY_TYPE, **COMPONENT_CLASS_BY_TYPE},
-    ProfileStudy: PROFILE_CLASS_BY_TYPE,
-    TransportStudy: TRANSPORT_CLASS_BY_TYPE,
-}
-# Trainable parameters every architecture of a sweep stays within, as multiples of the default parameter budget of its model type
-GRID_BUDGET_MULTIPLE_MIN = 1 / 40
-GRID_BUDGET_MULTIPLE_MAX = 4
+SWEEP_CONFIG_PATHS = [(study, path) for study in STUDIES for path in sorted(Path(study.SWEEP_CONFIG_DIR).glob("*.yaml"))]
 
 
 def load_study_config(study, **overrides):
@@ -169,70 +148,27 @@ def test_swept_reservoir_memory_within_dataloader_history():
     assert reservoir_sweeps, "no sweep varies memory_time_ms"
 
 
-@pytest.mark.parametrize("sweep_model_size", [False, True])
-@pytest.mark.parametrize("study", STUDIES, ids=lambda s: s.STUDY_TYPE)
-def test_size_hyperparameters_swept_only_when_study_sweeps_model_size(study, sweep_model_size):
-    """A launched sweep varies no size hyperparameter unless sweep_model_size, and every other entry of the yaml either way"""
-    load_study_config(study, sweep_model_size=sweep_model_size)
-    for model_type in study.Case.VALID_MODEL_TYPES:
-        sweep_config_yaml = study.sweep_config(model_type)
-        sweep_config_launched = study.launched_sweep_config(model_type)
-        if sweep_model_size:
-            assert sweep_config_launched == sweep_config_yaml, model_type
-            continue
-        parameters_yaml = sweep_config_yaml["parameters"].get("model_init_config", {}).get("parameters", {})
-        names_kept = [name for name in parameters_yaml if name not in SIZE_HYPERPARAMETERS]
-        parameters_launched = sweep_config_launched["parameters"].get("model_init_config", {}).get("parameters", {})
-        assert list(parameters_launched) == names_kept, model_type
-        # wandb rejects a nested parameter block without an entry
-        assert ("model_init_config" in sweep_config_launched["parameters"]) == bool(names_kept), model_type
-        other_blocks_yaml = {name: block for name, block in sweep_config_yaml["parameters"].items() if name != "model_init_config"}
-        other_blocks_launched = {name: block for name, block in sweep_config_launched["parameters"].items() if name != "model_init_config"}
-        assert other_blocks_launched == other_blocks_yaml, model_type
+def test_no_sweep_varies_width():
+    """A width is fitted to the parameter budget of the model size, so a swept one would be overwritten in every case trained from the sweep"""
+    swept_widths = {}
+    for study, path in SWEEP_CONFIG_PATHS:
+        cfg = load_dict(str(path))
+        model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
+        widths = sorted(set(model_init_parameters) & set(WIDTH_HYPERPARAMETER_NAMES))
+        if widths:
+            swept_widths[f"{study.STUDY_TYPE}-{path.stem}"] = widths
+    assert not swept_widths
 
 
-@pytest.mark.parametrize(("study", "path"), SWEEP_CONFIG_PATHS, ids=[f"{s.STUDY_TYPE}-{p.stem}" for s, p in SWEEP_CONFIG_PATHS])
-def test_every_swept_architecture_within_parameter_bounds(study, path):
-    """Every combination of the model init grids of a sweep trains between a fortieth of and 4 times the default budget of its model type"""
-    model_type = path.stem
-    model_class = MODEL_CLASSES_BY_STUDY[study][model_type]
-    cfg = load_dict(str(path))
-    model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
-    grids = {name: parameter["values"] for name, parameter in model_init_parameters.items() if "values" in parameter}
-    widths_without_grid = set(model_class.WIDTH_HYPERPARAMETERS) - set(grids)
-    assert not widths_without_grid, f"{path.name}: no grid for the widths {widths_without_grid} of {model_class.__name__}"
-    if not set(grids) & set(SIZE_HYPERPARAMETERS):
-        return
-    # The case axes that add trainable parameters at their largest: the power heads and the trained shapes
-    largest_case_axes = {"multiobjective": True, "freeze_shapes": False}
-    spec = MODEL_TRAIN_SPECS[f"{study.STUDY_TYPE}-{model_type}"]
-    default_parameter_count = spec.target_value_count / TARGET_VALUES_PER_PARAMETER
-    count_lower = GRID_BUDGET_MULTIPLE_MIN * default_parameter_count
-    count_upper = GRID_BUDGET_MULTIPLE_MAX * default_parameter_count
-    plain_case_counts = []
-    for grid_values in itertools.product(*grids.values()):
-        swept_entries = dict(zip(grids, grid_values, strict=True))
-        model_init_largest = {**spec.model_init_config, **largest_case_axes, **swept_entries}
-        model_init_smallest = {**model_init_largest, **model_class.SIZING_CASE_AXES}
-        count_smallest = model_class.trainable_parameter_count(model_type, model_init_smallest)
-        count_largest = model_class.trainable_parameter_count(model_type, model_init_largest)
-        assert count_smallest >= count_lower, swept_entries
-        assert count_largest <= count_upper, swept_entries
-        plain_case_counts.append(count_smallest)
-    # The grids bracket the default budget, so a study that sweeps the size can tune to either side of it
-    assert min(plain_case_counts) < default_parameter_count < max(plain_case_counts)
-
-
-def test_swept_transformer_widths_divisible_by_every_swept_head_count():
-    """A sized d_model is a multiple of D_MODEL_MULTIPLE, which every swept num_heads has to divide, as it does every swept d_model"""
+def test_fitted_d_model_divisible_by_every_swept_head_count():
+    """A model size fits d_model onto the multiple its class declares, which every swept num_heads has to divide"""
     transformer_sweeps = []
-    for _, path in SWEEP_CONFIG_PATHS:
+    for study, path in SWEEP_CONFIG_PATHS:
         cfg = load_dict(str(path))
         model_init_parameters = cfg["parameters"].get("model_init_config", {}).get("parameters", {})
         if "num_heads" in model_init_parameters:
             transformer_sweeps.append(path.stem)
+            d_model_multiple = TRANSFORMER_CLASSES[study].WIDTH_HYPERPARAMETERS["d_model"]
             for num_heads in model_init_parameters["num_heads"]["values"]:
-                assert D_MODEL_MULTIPLE % num_heads == 0, path.name
-            for d_model in model_init_parameters["d_model"]["values"]:
-                assert d_model % D_MODEL_MULTIPLE == 0, path.name
+                assert d_model_multiple % num_heads == 0, path.name
     assert transformer_sweeps, "no sweep varies num_heads"

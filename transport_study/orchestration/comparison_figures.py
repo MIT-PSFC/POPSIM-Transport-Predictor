@@ -143,7 +143,7 @@ MODEL_SIZE_COLORS = {
     "max": "#ff5a1f",
 }
 MODEL_SIZE_LABELS = {
-    "smallest": "Smallest architecture",
+    "smallest": "1/40 of default parameters",
     "eighth": "1/8 of default parameters",
     "quarter": "1/4 of default parameters",
     "half": "1/2 of default parameters",
