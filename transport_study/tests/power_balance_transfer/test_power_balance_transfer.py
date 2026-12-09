@@ -19,6 +19,7 @@ from transport_study.orchestration.target_shots import (
 )
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.serial_runs import run_case_seeds
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 
@@ -73,21 +74,6 @@ def _clean_case(study: PowerBalanceStudy, case: PowerBalanceStudy.Case):
         os.remove(study.result_path(case))
     for seed in range(config.num_seeds):
         study.seed_result_path(case, seed).unlink(missing_ok=True)
-
-
-def _train_case(study: PowerBalanceStudy, case: PowerBalanceStudy.Case):
-    """Train the case as the serial orchestrator would.
-
-    Its unfinished prereqs go first, then every seed through run_case,
-    which writes a hyperparam case's tuned config before training (the anchor terms read the submodules' ones),
-    then the seed merge into the result file and best checkpoint.
-    """
-    for prereq in case.prereqs or []:
-        if not study.result_path(prereq).exists():
-            _train_case(study, prereq)
-    for seed in range(config.num_seeds):
-        study.run_case(case, seed, skip_tuning=True, enable_parallelism=False)
-    study.merge_seed_results(case)
 
 
 def _hyperparam_case(study: PowerBalanceStudy, model_type: str) -> PowerBalanceStudy.Case:
@@ -223,7 +209,7 @@ def test_weighted_device_weight():
     # Target gets the largest per-sample weight (few shots, half the budget)
     assert weights["cmod-high"] > weights["cmod-low1"]
 
-    _train_case(study, case_p_oh)
+    run_case_seeds(study, case_p_oh)
     assert study.result_path(case_p_oh).exists()
 
 
@@ -317,11 +303,11 @@ def test_transformer_training():
 
     _clean_case(study, case)
 
-    _train_case(study, case)
+    run_case_seeds(study, case)
     assert study.result_path(case).exists()
 
-    trainer_init, _ = study.restore_trainer(case, restore_best_checkpoint=False)
-    trainer_final, _ = study.restore_trainer(case, restore_best_checkpoint=True)
+    trainer_init, _ = study.restore_trainer(case, 0, restore_best_checkpoint=False)
+    trainer_final, _ = study.restore_trainer(case, 0, restore_best_checkpoint=True)
     module_init = trainer_init.eval_model.module
     module_final = trainer_final.eval_model.module
 
@@ -363,15 +349,15 @@ def test_submodule_freezing():
 
     for case in [case_p_oh, case_p_rad, case_frozen, case_unfrozen]:
         if not study.result_path(case).exists():
-            _train_case(study, case)
+            run_case_seeds(study, case)
 
     # Load the trained models for each case,
     # Ensure the weights for p_oh and p_rad are the same for the frozen case,
     # and different for the unfrozen case
-    trainer_p_oh, _ = study.restore_trainer(case_p_oh)
-    trainer_p_rad, _ = study.restore_trainer(case_p_rad)
-    trainer_frozen, _ = study.restore_trainer(case_frozen)
-    trainer_unfrozen, _ = study.restore_trainer(case_unfrozen)
+    trainer_p_oh, _ = study.restore_trainer(case_p_oh, 0)
+    trainer_p_rad, _ = study.restore_trainer(case_p_rad, 0)
+    trainer_frozen, _ = study.restore_trainer(case_frozen, 0)
+    trainer_unfrozen, _ = study.restore_trainer(case_unfrozen, 0)
 
     model_p_oh = trainer_p_oh.eval_model.nn
     model_p_rad = trainer_p_rad.eval_model.nn
@@ -427,16 +413,16 @@ def test_transfer_weights():
 
     _clean_case(study, case_pretrain)
     _clean_case(study, case_transfer)
-    _train_case(study, case_pretrain)
+    run_case_seeds(study, case_pretrain)
     assert study.result_path(case_pretrain).exists()
-    _train_case(study, case_transfer)
+    run_case_seeds(study, case_transfer)
     assert study.result_path(case_transfer).exists()
 
-    pretrain_final = study.restore_trainer(case_pretrain)[0].eval_model.module
-    # restore_best_checkpoint=False on the transfer case IS the pretrain best:
+    pretrain_final = study.restore_trainer(case_pretrain, 0)[0].eval_model.module
+    # restore_best_checkpoint=False on seed 0 of the transfer case is the best checkpoint of seed 0 of the pretrain twin:
     # model_init restores the transfer_checkpoint before fine-tuning starts
-    transfer_init = study.restore_trainer(case_transfer, restore_best_checkpoint=False)[0].eval_model.module
-    transfer_final = study.restore_trainer(case_transfer)[0].eval_model.module
+    transfer_init = study.restore_trainer(case_transfer, 0, restore_best_checkpoint=False)[0].eval_model.module
+    transfer_final = study.restore_trainer(case_transfer, 0)[0].eval_model.module
 
     # CORAL aligns every source device to the target, which keeps the identity transform as the reference,
     # so the pretrain twin's fit on historic + the case's target shots shows on the sources
@@ -453,7 +439,7 @@ def test_transfer_weights():
     chex.assert_trees_all_equal(pretrain_final.normalizer, transfer_final.normalizer)
 
     # The pretrain trained the full network from the random init
-    pretrain_random_init = study.restore_trainer(case_pretrain, restore_best_checkpoint=False)[0].eval_model.module
+    pretrain_random_init = study.restore_trainer(case_pretrain, 0, restore_best_checkpoint=False)[0].eval_model.module
     for i in range(len(pretrain_final.nn.layers)):
         with pytest.raises(AssertionError):
             chex.assert_trees_all_equal(pretrain_random_init.nn.layers[i], pretrain_final.nn.layers[i])
@@ -514,15 +500,15 @@ def test_transfer_weights_submodules(freeze_submodules):
     for case in ordered_cases:
         _clean_case(study, case)
     for case in ordered_cases:
-        _train_case(study, case)
+        run_case_seeds(study, case)
         assert study.result_path(case).exists()
 
     # Get initial and final modules for each case
-    sciml_transfer_init = study.restore_trainer(case_sciml_transfer, restore_best_checkpoint=False)[0].eval_model.module
-    p_oh_transfer_final = study.restore_trainer(case_p_oh_transfer)[0].eval_model
-    p_rad_transfer_final = study.restore_trainer(case_p_rad_transfer)[0].eval_model
-    sciml_transfer_final = study.restore_trainer(case_sciml_transfer)[0].eval_model.module
-    sciml_pretrain_final = study.restore_trainer(case_sciml_pretrain)[0].eval_model.module
+    sciml_transfer_init = study.restore_trainer(case_sciml_transfer, 0, restore_best_checkpoint=False)[0].eval_model.module
+    p_oh_transfer_final = study.restore_trainer(case_p_oh_transfer, 0)[0].eval_model
+    p_rad_transfer_final = study.restore_trainer(case_p_rad_transfer, 0)[0].eval_model
+    sciml_transfer_final = study.restore_trainer(case_sciml_transfer, 0)[0].eval_model.module
+    sciml_pretrain_final = study.restore_trainer(case_sciml_pretrain, 0)[0].eval_model.module
 
     # 1. The transfer case fine-tunes only the taue network's last layer on
     # top of the pretrain best

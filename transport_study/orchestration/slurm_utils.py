@@ -1214,20 +1214,25 @@ def launch_train_parallel(
     job_name: str,
     result_path: Path | str,
     case_result_path: Path | str,
+    case_model_dir: Path | str,
     log_path: Path | str,
     mem: str,
     partition: str | None = None,
 ) -> int | None:
-    """Submit a SLURM job that runs training serially and saves results to result_path.
+    """Submit the SLURM job of one seed, which trains the seed, tests its best checkpoint, and saves the seed result to result_path.
 
     Returns the job id SLURM accepted it under, None when it did not.
     The job trains nothing when result_path or case_result_path exists at its start: another job has trained the seed.
+    It also skips training when case_model_dir holds a merged checkpoint at its start (seed_results.seeds_merged):
+    it then tests the best checkpoint of the seed again (seed_results.tested_seed_result).
+    Both are read when the job starts, so a job submitted before a merge never trains into the checkpoints kept by it.
 
     Args:
         train_config: The training configuration.
         job_name: The SLURM job name.
         result_path: Path where the seed result (seed_results.seed_result) will be saved as NetCDF.
         case_result_path: The result file of the case, which exists once its seeds are merged
+        case_model_dir: The model dir of the case, which holds a checkpoint once its seeds are merged
         log_path: The job's SLURM stdout/stderr log, its directory also holds the job's script and configs.
         mem: The job's sbatch --mem (Study.training_mem).
         partition: The SLURM partition to submit to.
@@ -1266,7 +1271,7 @@ from loguru import logger
 from popsim.ml import TrainConfig
 from popsim.ml.launch import launch_train
 from transport_study.orchestration.study import write_netcdf_atomic
-from transport_study.orchestration.seed_results import seed_result
+from transport_study.orchestration.seed_results import seed_result, seeds_merged, tested_seed_result
 {_config_reload_script(study_config_path)}
 with open({config_path!r}) as f:
     train_config = TrainConfig(**yaml.safe_load(f))
@@ -1274,9 +1279,12 @@ with open({config_path!r}) as f:
 # A second job of a seed would train into the checkpoints the dependents of the case restore
 finished_paths = [Path({str(result_path)!r}), Path({str(case_result_path)!r})]
 existing_paths = [str(path) for path in finished_paths if path.exists()]
-result_dict = None
+seed_ds = None
 if len(existing_paths) > 0:
     logger.info(f"Another job has trained this seed, nothing to train: {{existing_paths}} exists.")
+elif seeds_merged({str(case_model_dir)!r}, train_config.checkpoint_format):
+    logger.info("The seeds of the case are trained and merged, testing the best checkpoint of this seed again without training.")
+    seed_ds = tested_seed_result(train_config)
 else:
     trainer, _, _, _, result_dict = launch_train(train_config)
     if result_dict is None:
@@ -1284,9 +1292,10 @@ else:
         # cleanly with no result file, the orchestrator resubmits and the next job
         # resumes from that checkpoint.
         logger.info("Training stopped at the wall-clock budget before finishing, resubmitted job will resume.")
-if result_dict is not None:
-    ds = seed_result(trainer, result_dict)
-    write_netcdf_atomic(ds, {str(result_path)!r})
+    else:
+        seed_ds = seed_result(trainer, result_dict)
+if seed_ds is not None:
+    write_netcdf_atomic(seed_ds, {str(result_path)!r})
 Path({str(config_path)!r}).unlink()
 Path({str(study_config_path)!r}).unlink()
 """

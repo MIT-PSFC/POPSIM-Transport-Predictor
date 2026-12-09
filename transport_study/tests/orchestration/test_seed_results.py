@@ -302,6 +302,54 @@ def test_merge_waits_for_unseen_seed_checkpoint_until_grace_passes(make_stub_stu
     assert unseen_checkpoint_path.exists()
 
 
+def test_merged_case_without_result_tests_each_seed_and_trains_nothing(make_stub_study, monkeypatch):
+    """Launch of the seeds of a case whose result file was deleted after its merge, as clean_results does
+
+    Before the launch:
+    - 2 seeds are trained and merged, so the case dir holds the copy of the best checkpoint of seed 1
+    - the result file is deleted
+
+    The launch of each seed then tests the kept best checkpoint of its seed dir, and the training launcher is never called.
+    After the second merge the case has its result again and no file of the model dir was written.
+    """
+    case = StubCase("case.retest")
+    study = make_stub_study([case], num_seeds=2)
+    _train_seed(study, case, 0, {1: 0.9, 2: 0.4, 3: 0.6})
+    _train_seed(study, case, 1, {1: 0.8, 2: 0.3, 3: 0.5})
+    study.merge_seed_results(case)
+    result_path = study.result_path(case)
+    result_path.unlink()
+    model_dir = study.trained_model_dir(case)
+    model_mtimes_before = {path: path.stat().st_mtime_ns for path in model_dir.rglob("*") if path.is_file()}
+    base_config = _stub_train_config()
+    monkeypatch.setattr(study, "make_train_config", lambda _case: base_config)
+
+    def refuse_training(train_config):
+        raise AssertionError("a seed of a merged case was trained")
+
+    def fake_tested_seed_result(train_config):
+        # The seed result of the best checkpoint the seed dir holds, as tested_seed_result reads it
+        manager = create_default_checkpoint_manager(train_config.checkpoint_dir, max_to_keep=1, checkpoint_format=CHECKPOINT_FORMAT)
+        best_epoch = manager.best_step()
+        best_metrics = manager.metrics(best_epoch)
+        seed = float(train_config.model_init_config["prng_seed"])
+        test_ds = _result_ds(seed, seed)
+        return with_seed_attrs(test_ds, val_loss=best_metrics["loss"], best_epoch=best_epoch)
+
+    monkeypatch.setattr(study_module, "launch_train", refuse_training)
+    monkeypatch.setattr(study_module, "tested_seed_result", fake_tested_seed_result)
+
+    for seed in range(2):
+        study.launch_train(case, seed, enable_parallelism=False)
+    study.merge_seed_results(case)
+
+    result_ds = xr.load_dataset(result_path)
+    assert result_ds.attrs[BEST_SEED_ATTR] == 1
+    assert result_ds[SEED_BEST_EPOCH_VAR].values.tolist() == [2, 2]
+    model_mtimes_after = {path: path.stat().st_mtime_ns for path in model_dir.rglob("*") if path.is_file()}
+    assert model_mtimes_after == model_mtimes_before
+
+
 def test_seed_restores_same_seed_of_twin_and_submodules(make_stub_study, monkeypatch):
     """Seed s of a case restores seed s of its transfer_pretrain twin and of each submodule prereq, not their best seed.
 

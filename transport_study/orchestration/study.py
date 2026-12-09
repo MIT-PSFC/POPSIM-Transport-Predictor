@@ -90,6 +90,8 @@ from transport_study.orchestration.seed_results import (
     aggregate_seed_results,
     seed_result,
     seed_statistics,
+    seeds_merged,
+    tested_seed_result,
 )
 from transport_study.orchestration.slurm_utils import (
     RELAUNCH_GRACE_S,
@@ -1055,7 +1057,12 @@ class Study:
         Results are scored from the models, so cleaning models cleans results too.
         It also deletes the lock, since the models it corresponded to are gone,
         and the next init writes a fresh one with a new stamp.
-        Cleaning results alone keeps the models and the lock, so the next run recomputes every result from the kept checkpoints.
+        Cleaning results alone keeps the models and the lock, and the run that follows writes every result again.
+        A case whose seeds were merged trains nothing: each seed tests its kept best checkpoint again (launch_train).
+        A case not merged yet resumes each seed from its latest checkpoint, as after a job cut short:
+        a seed that had trained to its last epoch or stopped early goes straight to its test (popsim),
+        and one that had fallen back to its best checkpoint after a divergence trains again from the latest.
+        A case trained by this study that its grid no longer holds gets no result back, so the study no longer claims it (lineage).
         """
         if clean_models and not clean_results:
             logger.info("Cleaning models cleans results too, results are scored from the models")
@@ -1410,7 +1417,7 @@ class Study:
             grad_clip_min_norms=config.grad_clip_min_norms,
             # Where the case's merged best checkpoint is restored from.
             # launch_train points each seed at its own dir, and the wandb agent each sweep trial.
-            # A seed s run restores seed s of this dir, a sweep trial and restore_trainer the merged best
+            # A seed s run restores seed s of this dir, a sweep trial the merged best
             checkpoint_dir=str(self.trained_model_dir(case)),
             checkpoint_format=CHECKPOINT_FORMAT,
             dataloader_config=spec.dataloader_config,
@@ -2107,7 +2114,13 @@ class Study:
             launch_agent(train_config, sweep_id, kwargs_agent=kwargs_agent)
 
     def launch_train(self, case: Case, seed: int, enable_parallelism: bool = False, partition: str | None = None):
-        """Launch the training job of one seed of the given case."""
+        """Launch the job of one seed of the given case.
+
+        The job trains the seed and tests its best checkpoint.
+        For a case whose seeds are merged already (its result file was deleted, as clean_results does) it only tests:
+        the checkpoints are the ones the dependents of the case restored, so they are never trained further.
+        A job reads that state again when it starts (launch_train_parallel).
+        """
         if case.is_impossible():
             raise ValueError(
                 f"Case {case} is not a possible case to run, check the logic in the Case dataclass to see why this is. This should have been caught earlier!"
@@ -2141,7 +2154,10 @@ class Study:
             raise RuntimeError(summary)
         self.train_attempts[train_job_name] = attempts + 1
 
-        logger.opt(colors=True).info(f"<bold><red>LAUNCHING TRAINING for seed {seed} of case\n{case}</red></bold>")
+        case_model_dir = self.trained_model_dir(case)
+        test_only = seeds_merged(case_model_dir, CHECKPOINT_FORMAT)
+        launch_kind = "TEST OF THE KEPT CHECKPOINT" if test_only else "TRAINING"
+        logger.opt(colors=True).info(f"<bold><red>LAUNCHING {launch_kind} for seed {seed} of case\n{case}</red></bold>")
 
         # Every seed of a case launched in one pass shares its train config
         case_train_config = self._pass_train_configs.get(str(case))
@@ -2151,13 +2167,14 @@ class Study:
         train_config = self._seeded_train_config(case_train_config, case, seed)
         seed_result_path = self.seed_result_path(case, seed)
         if enable_parallelism:
-            logger.info(f"Launching training job {train_job_name} for case\n{case}")
+            logger.info(f"Launching job {train_job_name} for case\n{case}")
             mem = self.training_mem(case)
             job_id = launch_train_parallel(
                 train_config,
                 train_job_name,
                 seed_result_path,
                 self.result_path(case),
+                case_model_dir,
                 self.train_log_path(case, seed),
                 partition=partition,
                 mem=mem,
@@ -2168,6 +2185,9 @@ class Study:
             else:
                 self.submitted_train_jobs[train_job_name] = SubmittedJob(job_id)
                 self.launch_slots.take(partition, mem)
+        elif test_only:
+            seed_ds = tested_seed_result(train_config)
+            write_netcdf_atomic(seed_ds, seed_result_path)
         else:
             logger.info("Launching training serially")
             trainer, _, _, _, result_dict = launch_train(train_config)
@@ -2215,7 +2235,7 @@ class Study:
         """Fold the finished seeds of a case into its result file and keep the best checkpoint of every seed.
 
         The best checkpoint of the best seed is copied up into trained_model_dir(case),
-        the dir every unseeded restore of the case reads (sweep trials, restore_trainer).
+        the dir every unseeded restore of the case reads (the sweep trials of a case restoring this one).
         Each seed dir keeps its best checkpoint, the one seed s of a case restoring this one reads (_seeded_train_config).
         Only the resume checkpoints are deleted.
         Every step is skipped once done, so a merge cut short reruns cleanly at the next pass.
@@ -2349,17 +2369,24 @@ class Study:
                 return False
         return True
 
-    def restore_trainer(self, case: Case, restore_best_checkpoint: bool = True) -> tuple[Trainer, DataLoader]:
-        """Restore a given case's trainer and the test dataloader"""
-        if not self.trained_model_dir(case).exists():
-            raise ValueError(f"Trained model directory for case\n{case}\nnot found at\n{self.trained_model_dir(case)}")
-        if not self.result_path(case).exists():
-            logger.warning(f"Result file for case\n{case}\nnot found at\n{self.result_path(case)}\nTraining may be incomplete!")
-        training_config = self.make_train_config(case)
-        trainer, _, _, test_dl = build_train_run(training_config)
-        if restore_best_checkpoint:
-            trainer.restore_best_checkpoint(path=self.trained_model_dir(case))
+    def restore_trainer(self, case: Case, seed: int, restore_best_checkpoint: bool = True) -> tuple[Trainer, DataLoader]:
+        """Build the trainer of one seed of a case and its test dataloader, with the best checkpoint of the seed restored
 
+        The run is built from the seeded train config, so its model init and every restore inside it
+        (the transfer_pretrain twin, the submodules) are the ones seed s trained with.
+        With restore_best_checkpoint False the trainer holds the model as model_init built it, before any training.
+        Nothing is written: a missing seed dir raises FileNotFoundError.
+        """
+        seed_model_dir = self.seed_model_dir(case, seed)
+        if not seed_model_dir.is_dir():
+            raise FileNotFoundError(f"Seed {seed} of case {case} has no checkpoint dir at {seed_model_dir}")
+        case_train_config = self.make_train_config(case)
+        seeded_train_config = self._seeded_train_config(case_train_config, case, seed)
+        # Built without resuming, so restore_best_checkpoint False leaves the model as model_init built it
+        train_config = seeded_train_config.model_copy(update={"resume": False})
+        trainer, _, _, test_dl = build_train_run(train_config)
+        if restore_best_checkpoint:
+            trainer.restore_best_checkpoint()
         return trainer, test_dl
 
     @classmethod
@@ -2464,7 +2491,8 @@ class Study:
             Also deletes the results and the config lock, so the study starts over under the current config.
         clean_results : bool | None
             If True, delete any existing results in the working directory before running.
-            Keeps the models and the config lock, so every result is recomputed from the kept checkpoints.
+            Keeps the models and the config lock: a case whose seeds were merged tests the kept best checkpoint of each seed again,
+            without training, and a case not merged yet resumes training.
         clean_figures : bool | None
             If True, delete any existing figures in the figure directory before running.
         """

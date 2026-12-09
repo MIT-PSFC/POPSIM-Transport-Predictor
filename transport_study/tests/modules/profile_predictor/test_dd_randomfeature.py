@@ -165,7 +165,7 @@ def test_cached_states_match_uncached_losses(cached_reservoir_run):
 
 @requires_sample_data
 def test_cached_states_refuse_other_reservoir(cached_reservoir_run):
-    """Another seed's reservoir evaluating the cache raises, as after Study.restore_trainer restores the best seed."""
+    """Reservoir of another seed evaluating the cache raises, as after a restore of the checkpoint of another seed"""
     train_config, train_dl, _, module = cached_reservoir_run
     other_seed_config = {**train_config.model_init_config, "prng_seed": train_config.model_init_config["prng_seed"] + 1}
     rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])

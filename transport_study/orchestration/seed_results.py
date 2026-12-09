@@ -12,9 +12,13 @@ the best seed's (lowest validation loss), the mean over the seeds and the std ov
 the run-to-run spread a difference between cases has to beat.
 """
 
+from pathlib import Path
+
 import numpy as np
 import xarray as xr
-from popsim.ml import Trainer
+from popsim.ml import TrainConfig, Trainer
+from popsim.ml.checkpointing import CheckpointFormat, saved_checkpoint_steps
+from popsim.ml.launch import build_train_run, get_train_run_builder_class
 
 # The seeds of a case result, its coordinate holds the seed numbers
 SEED_DIM = "seed"
@@ -31,7 +35,7 @@ SEED_VAL_LOSS_VAR = "seed_val_loss"
 def seed_result(trainer: Trainer, result_dict: dict) -> xr.Dataset:
     """The test results of one seed's best checkpoint, with its epoch and validation loss as attrs.
 
-    Trainer.train already evaluated the best checkpoint on the test set (result_dict["test/study_results"]).
+    result_dict holds the test results of that checkpoint under "test/study_results", as Trainer.train returns them.
     """
     manager = trainer.checkpoint_manager
     best_epoch = manager.best_step()
@@ -40,6 +44,34 @@ def seed_result(trainer: Trainer, result_dict: dict) -> xr.Dataset:
     seed_ds.attrs[SEED_BEST_EPOCH_ATTR] = int(best_epoch)
     seed_ds.attrs[SEED_VAL_LOSS_ATTR] = float(best_metrics["loss"])
     return seed_ds
+
+
+def seeds_merged(case_model_dir: Path | str, checkpoint_format: CheckpointFormat) -> bool:
+    """Whether the seeds of a case are trained and merged, read from the model dir of the case alone
+
+    Study.merge_seed_results copies the best checkpoint of the best seed up into that dir, and nothing else writes a checkpoint there.
+    A seed of such a case is never trained again:
+    without a result file its job tests the kept best checkpoint of the seed (tested_seed_result).
+    """
+    merged_epochs = saved_checkpoint_steps(case_model_dir, checkpoint_format)
+    return len(merged_epochs) > 0
+
+
+def tested_seed_result(train_config: TrainConfig) -> xr.Dataset:
+    """Test the best checkpoint of a trained seed again and return its seed result, without training
+
+    Builds the run of the seed, restores the best checkpoint of its checkpoint dir, and runs the test suite on the test set,
+    the steps Trainer.train takes after its last epoch.
+    The job may run on another device than the one the seed trained on, so the result matches the first within float tolerance.
+    Raises FileNotFoundError when the checkpoint dir holds no validated checkpoint.
+    """
+    trainer, _, _, test_dl = build_train_run(train_config)
+    trainer.restore_best_checkpoint()
+    train_run_builder = get_train_run_builder_class(train_config.train_run_builder)
+    test_eval_suite = train_run_builder.get_test_eval_suite(train_config.test_eval_suite_config)
+    test_results = trainer.run_evals(test_dl, eval_suite=test_eval_suite)
+    result_dict = {f"test/{name}": value for name, value in test_results.items()}
+    return seed_result(trainer, result_dict)
 
 
 def lowest_val_loss_seed(per_seed: dict[int, xr.Dataset]) -> int:

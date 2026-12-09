@@ -148,7 +148,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
     def cached_readout(self, inputs: xr.Dataset) -> Array:
         """The readout of the state model_init cached for this sample, raising when this module's frozen leaves did not make it.
 
-        A checkpoint restored after model_init (another seed's, as Study.restore_trainer does) leaves the cache stale.
+        A checkpoint of another seed restored after model_init leaves the cache stale.
         The check rides on the small readout output:
         on the (reservoir_size,) state it copied every batch's states and cost a quarter of a CPU train step.
         """
