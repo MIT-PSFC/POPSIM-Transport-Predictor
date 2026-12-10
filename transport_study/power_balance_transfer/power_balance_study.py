@@ -31,6 +31,7 @@ from transport_study.modules.trb_utils import (
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
+    LEAD_TIME_ITEM,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -216,6 +217,7 @@ class PowerBalanceStudy(Study):
     ANCHOR_DELTA_MODEL_TYPES: ClassVar[dict[str, str]] = {"power_ohm_MW": "p_oh", "power_radiated_MW": "p_rad"}
     DATA_VISUALIZATION = DataVisualization
     ANALYSIS_METRICS_MODULE = "transport_study.power_balance_transfer.study_metrics"
+    METRIC_ITEMS = (*Study.METRIC_ITEMS, LEAD_TIME_ITEM)
     ANALYSIS_REPORTS_MODULE = "transport_study.power_balance_transfer.case_reports"
     TUNED_LOSS_KEYS = ("huber_delta",)
 

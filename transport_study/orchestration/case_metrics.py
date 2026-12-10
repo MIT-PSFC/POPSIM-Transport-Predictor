@@ -8,12 +8,15 @@ Everything else lives here:
 the per-timeslice records read off a result file (staged_result_records),
 the nearest-time join back to the device datasets, the shot-stage labels, the heating flags of every shot,
 the per-stage aggregation, the same over each subset of the scored shots (orchestration.shot_subsets),
+the lead-time item of the time-dependent studies (orchestration.lead_time),
 the metric items (RESULT_METRIC_ITEMS), their per-case caches, and the collected metrics of a whole study.
+A metrics module of a study with the lead-time item also exports what the item reads (_lead_time_metrics).
 Every metric keeps one value per seed (orchestration.seed_results),
 and the per-stage aggregation reduces each case score to its best seed's, the seed mean and the seed std.
 """
 
 import dataclasses
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import import_module
@@ -24,6 +27,16 @@ import xarray as xr
 from loguru import logger
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
+from transport_study.orchestration.lead_time import (
+    LEAD_BIN_EDGES_MS,
+    WINDOW_STEPS,
+    WINDOWS_PER_BATCH,
+    binned_lead_time_metrics,
+    lead_time_window_sums,
+    sample_devices,
+    whole_shot_samples,
+    window_starts,
+)
 from transport_study.orchestration.seed_results import (
     BEST_SEED_ATTR,
     SEED_DIM,
@@ -37,6 +50,7 @@ from transport_study.orchestration.shot_subsets import (
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES, segment_stages
 from transport_study.orchestration.study import (
+    LEAD_TIME_ITEM,
     STAGE_ITEM,
     SUBSETS_ITEM,
     Study,
@@ -333,6 +347,91 @@ def _subset_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -> x
     return subsets_ds
 
 
+def _window_start_records(
+    ts_metrics: StagedTimesliceMetrics, start_devices: np.ndarray, start_shots: np.ndarray, start_times: np.ndarray
+) -> np.ndarray:
+    """Position in the records of ts_metrics of the timeslice each window starts at, -1 for a start that is no record.
+
+    A start is joined to the records of its shot by nearest time (nearest_time_positions).
+    """
+    record_positions = np.full(len(start_times), -1)
+    device_shots = sorted(set(zip(start_devices.tolist(), start_shots.tolist(), strict=True)))
+    for device, shot in device_shots:
+        start_idxs = np.flatnonzero((start_devices == device) & (start_shots == shot))
+        record_idxs = np.flatnonzero((ts_metrics.ds_source == device) & (ts_metrics.shot == shot))
+        if len(record_idxs) == 0:
+            continue
+        mask_joined, joined_positions = nearest_time_positions(ts_metrics.time[record_idxs], start_times[start_idxs], shot, device)
+        record_positions[start_idxs[mask_joined]] = record_idxs[joined_positions]
+    return record_positions
+
+
+def _lead_time_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -> xr.Dataset:
+    """Scores of the rollouts of a case restarted at measured test timeslices against their lead time, the lead-time item.
+
+    Every seed of the case is restored (Study.restore_trainer) and rolled out over the windows of the test set (orchestration.lead_time):
+    a window starts at each timeslice where the fresh variable is 1, at least the start spacing after the start before it,
+    and every later fresh timeslice inside it is a pair scored at its lead time, beside persistence.
+    A window counts in the stages of the timeslice it starts at, read from the records of ts_metrics.
+    Dims: stage (STAGE_AGG_NAMES) and the lead-time bins (binned_lead_time_metrics), empty for a model type the study does not score.
+
+    The ANALYSIS_METRICS_MODULE of the study exports what differs between the studies:
+        LEAD_TIME_MODEL_TYPES: the model types the item scores
+        LEAD_TIME_FRESH_VAR and LEAD_TIME_START_SPACING_STEPS: the fresh variable and the start spacing
+        LEAD_TIME_PREDICTION_VARS: each scored signal mapped to the output variable predicting it
+        lead_time_scores(predictions, ds_windows, metadata, loss_config): the score and the diverged flag of predicted windows
+    """
+    metrics_module = import_module(study.ANALYSIS_METRICS_MODULE)
+    if case.model_type not in metrics_module.LEAD_TIME_MODEL_TYPES:
+        return xr.Dataset()
+    seed_models = {}
+    for seed in ts_metrics.seeds.tolist():
+        trainer, test_dl = study.restore_trainer(case, seed)
+        seed_models[seed] = trainer.eval_model
+    metadata = test_dl.metadata
+    time_coord = metadata.time_dep_metadata.time_coord
+    case_train_config = study.make_train_config(case)
+    loss_config = case_train_config.test_eval_suite_config["loss_config"]
+    score_predictions = functools.partial(metrics_module.lead_time_scores, metadata=metadata, loss_config=loss_config)
+
+    ds_shots = whole_shot_samples(test_dl)
+    fresh_var = metrics_module.LEAD_TIME_FRESH_VAR
+    sample_positions, start_positions = window_starts(
+        ds_shots, metadata, fresh_var, WINDOW_STEPS, metrics_module.LEAD_TIME_START_SPACING_STEPS
+    )
+
+    # The stages of a window are those of the record of its start
+    shot_devices = sample_devices(ds_shots, metadata).values
+    shot_times = ds_shots[time_coord].transpose(metadata.sample_dim, metadata.time_dep_metadata.time_dim).values
+    start_devices = shot_devices[sample_positions]
+    start_shots = ds_shots[EPISODE_DIM].values[sample_positions]
+    start_times = shot_times[sample_positions, start_positions]
+    record_positions = _window_start_records(ts_metrics, start_devices, start_shots, start_times)
+    mask_recorded = record_positions >= 0
+    if not mask_recorded.all():
+        logger.warning(
+            f"{int(np.sum(~mask_recorded))} of {len(mask_recorded)} window starts of case {case} are no scored timeslice, leaving them out"
+        )
+    recorded_positions = record_positions[mask_recorded]
+    window_stage_masks = {stage: ts_metrics.stage_mask(stage)[recorded_positions] for stage in STAGE_AGG_NAMES}
+
+    logger.info(f"Rolling {len(seed_models)} seeds of case {case} out over {len(recorded_positions)} lead-time windows")
+    ds_window_sums = lead_time_window_sums(
+        seed_models,
+        ds_shots,
+        metadata,
+        sample_positions[mask_recorded],
+        start_positions[mask_recorded],
+        metrics_module.LEAD_TIME_PREDICTION_VARS,
+        score_predictions,
+        fresh_var,
+        WINDOW_STEPS,
+        LEAD_BIN_EDGES_MS,
+        WINDOWS_PER_BATCH,
+    )
+    return binned_lead_time_metrics(ds_window_sums, window_stage_masks, ts_metrics.best_seed)
+
+
 # A metric item is one dataset per case, computed alone and cached in a separate file (Study.metric_item_path),
 # so an item added after a study trained is computed without retraining and without touching the other caches.
 # Each item here reads the result file of the case: a function of (study, case, the per-timeslice scores of the result file),
@@ -340,6 +439,7 @@ def _subset_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -> x
 RESULT_METRIC_ITEMS: dict[str, Callable[[Study, Any, StagedTimesliceMetrics], xr.Dataset]] = {
     STAGE_ITEM: _stage_metrics,
     SUBSETS_ITEM: _subset_metrics,
+    LEAD_TIME_ITEM: _lead_time_metrics,
 }
 
 
@@ -365,7 +465,8 @@ def compute_missing_metric_items(study: Study, case, item_names: tuple[str, ...]
 def collect_metrics(study: Study, item_name: str) -> xr.Dataset:
     """One metric item of every case of the grid that holds it, written to Study.collected_metrics_path.
 
-    Dims: case_idx and those of the item (stage for the stage item, subset and stage for the subsets item),
+    Dims: case_idx and those of the item (stage for the stage item, subset and stage for the subsets item,
+    stage and the lead-time bins for the lead-time item),
     case-identifying coords along case_idx as in collect_results.
     Reads the caches alone and computes nothing (case_analysis.compute_case_analysis fills them).
     The combined dataset is rebuilt and written on every call,

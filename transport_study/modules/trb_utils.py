@@ -373,32 +373,39 @@ def ds_source_per_shot(ds_source: xr.DataArray, n_shots: int) -> np.ndarray:
     return np.array([row[np.flatnonzero(mask_row)[0]] for row, mask_row in zip(values, mask_valid, strict=True)], dtype=object)
 
 
-def scalar_study_results(eval_data: EvalData, signal: str, pred_var: str) -> xr.Dataset:
-    """Final study results of a scalar signal, keeping the shot and ds_source coordinates.
+def scalar_timeslice_errors(pred: xr.DataArray, targ: xr.DataArray, signal: str) -> xr.Dataset:
+    """Per-timeslice errors of a predicted scalar signal against its target, on any layout the two share.
 
-    Target vs predicted signal, absolute and relative error per timeslice,
-    and their per-shot time integrals (NaN-padded entries ignored).
+    error_abs_ts and error_rel_ts, the relative one against |target| plus the SCALAR_REL_ERROR_FLOORS of the signal.
     A prediction that is non-finite or beyond DIVERGED_SCALAR_LIMIT in magnitude diverged, as in the validation losses.
     Its errors are NaN, never inf, and error_diverged_ts (1 diverged, 0 not, NaN without a target) counts it instead.
     """
-    targ = unstack_samples(eval_data.input_ds[signal])
-    pred = unstack_samples(eval_data.output_ds[pred_var])
-    time_2d = unstack_samples(eval_data.input_ds[TIME_COORD])
-
     # False for NaN and inf too
     mask_pred_valid = xr.apply_ufunc(np.abs, pred) <= DIVERGED_SCALAR_LIMIT
     error_diverged_ts = (~mask_pred_valid).astype(float).where(targ.notnull())
     error_abs_ts = xr.apply_ufunc(np.abs, pred - targ).where(mask_pred_valid)
     error_rel_ts = error_abs_ts / (xr.apply_ufunc(np.abs, targ) + SCALAR_REL_ERROR_FLOORS[signal])
+    return xr.Dataset({"error_abs_ts": error_abs_ts, "error_rel_ts": error_rel_ts, "error_diverged_ts": error_diverged_ts})
+
+
+def scalar_study_results(eval_data: EvalData, signal: str, pred_var: str) -> xr.Dataset:
+    """Final study results of a scalar signal, keeping the shot and ds_source coordinates.
+
+    Target vs predicted signal, the per-timeslice errors of scalar_timeslice_errors,
+    and the per-shot time integrals of the absolute and relative error (NaN-padded entries ignored).
+    """
+    targ = unstack_samples(eval_data.input_ds[signal])
+    pred = unstack_samples(eval_data.output_ds[pred_var])
+    time_2d = unstack_samples(eval_data.input_ds[TIME_COORD])
+
+    ds_errors = scalar_timeslice_errors(pred, targ, signal)
     ds = xr.Dataset(
         data_vars={
             f"{signal}_targ": targ,
             f"{signal}_pred": pred,
-            "error_abs_ts": error_abs_ts,
-            "error_rel_ts": error_rel_ts,
-            "error_diverged_ts": error_diverged_ts,
-            "error_abs_shot": integrate_error_over_time(error_abs_ts, time_2d),
-            "error_rel_shot": integrate_error_over_time(error_rel_ts, time_2d),
+            **ds_errors.data_vars,
+            "error_abs_shot": integrate_error_over_time(ds_errors["error_abs_ts"], time_2d),
+            "error_rel_shot": integrate_error_over_time(ds_errors["error_rel_ts"], time_2d),
         }
     )
     ds_source = ds_source_per_shot(eval_data.input_ds["ds_source"], ds.sizes[EPISODE_DIM])

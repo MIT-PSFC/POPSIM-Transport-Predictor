@@ -222,6 +222,8 @@ CPU_WATCHDOG_SCALE = 4
 STAGE_ITEM = "stage"
 # The same statistics over each subset of the scored shots (orchestration.shot_subsets)
 SUBSETS_ITEM = "subsets"
+# The scores of rollouts restarted at measured timeslices against their lead time (orchestration.lead_time), of the time-dependent studies
+LEAD_TIME_ITEM = "lead_time"
 
 
 def orchestrator_job_name(study_name: str) -> str:

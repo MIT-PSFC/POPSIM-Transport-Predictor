@@ -35,6 +35,7 @@ from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
+    LEAD_TIME_ITEM,
     CaseGridConfig,
     ModelTrainSpec,
     Study,
@@ -124,6 +125,7 @@ class TransportStudy(Study):
     DATA_VISUALIZATION = DataVisualization
     # Scored with the validation chi, plus the power balance error metrics
     ANALYSIS_METRICS_MODULE = "transport_study.transport_transfer.study_metrics"
+    METRIC_ITEMS = (*Study.METRIC_ITEMS, LEAD_TIME_ITEM)
     ANALYSIS_REPORTS_MODULE = "transport_study.transport_transfer.case_reports"
     CHI_VALIDATION_LOSS = True
     RESIDUAL_SCALE_LOSS = True

@@ -1416,15 +1416,15 @@ echo "=== $(date) job $SLURM_JOB_ID ({job_name}) start on $SLURMD_NODENAME ==="
     return submit_sbatch(script, job_name, "collection")
 
 
-def launch_case_analysis_parallel(study, case, item_names: tuple[str, ...]) -> int | None:
+def launch_case_analysis_parallel(study, case, item_names: tuple[str, ...], mem: str) -> int | None:
     """Submit a CPU SLURM job computing the missing metric items of one case and its report, returns the accepted job id or None.
 
-    Analysis (metrics aggregation, PDF pages, GIF frames) is matplotlib and
-    numpy bound with no GPU work, so it goes to config.analysis_partition when
-    set (config.partition otherwise) and requests no GPU.
+    Analysis (metrics aggregation, PDF pages, GIF frames, and the lead-time rollouts of the restored seeds) runs on CPU,
+    so it goes to config.analysis_partition when set (config.partition otherwise) and requests no GPU.
 
     The job runs case_analysis.compute_case_analysis,
     which reads the pieces of the study from its ANALYSIS_METRICS_MODULE / ANALYSIS_REPORTS_MODULE ClassVars.
+    mem is its sbatch --mem.
     """
     partition = config.analysis_partition or config.partition
     log_dir = study.working_dir / "logs" / "logs_analysis"
@@ -1465,5 +1465,5 @@ echo "=== $(date) job $SLURM_JOB_ID ({job_name}) start on $SLURMD_NODENAME ==="
 export MPLBACKEND=Agg
 {CPU_JOB_ENV}"""
     time_limit = clamp_time_limit(partition, config.analysis_time_limit)
-    script = sbatch_script(job_name, partition, time_limit, log_path, script_path, setup, mem=config.analysis_mem)
+    script = sbatch_script(job_name, partition, time_limit, log_path, script_path, setup, mem=mem)
     return submit_sbatch(script, job_name, "analysis")

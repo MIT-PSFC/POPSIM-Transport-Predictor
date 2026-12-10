@@ -1,7 +1,7 @@
 """Study analysis drivers.
 
-Every study dispatches its per-case analysis (the metric items of orchestration.case_metrics + the case report,
-CPU-bound matplotlib and numpy work) as one SLURM job per case.
+Every study dispatches its per-case analysis (the metric items of orchestration.case_metrics + the case report)
+as one SLURM CPU job per case: numpy and matplotlib work, and for the lead-time item the rollouts of the restored seeds.
 The driver loop here is study-agnostic,
 the per-study pieces come from the ANALYSIS_METRICS_MODULE / ANALYSIS_REPORTS_MODULE ClassVars
 through orchestration.case_metrics and orchestration.case_reports, and the report check of the reports module is also read here.
@@ -16,7 +16,7 @@ from pathlib import Path
 import xarray as xr
 from loguru import logger
 
-from transport_study.config import config
+from transport_study.config import config, slurm_mem_MB
 from transport_study.orchestration.case_metrics import (
     case_timeslice_metrics,
     collect_metrics,
@@ -30,14 +30,16 @@ from transport_study.orchestration.comparison_figures import (
     ComparisonFamily,
     ComparisonLayout,
     comparison_figures,
+    lead_time_figures,
 )
+from transport_study.orchestration.lead_time import TRAINING_SEGMENT_MS
 from transport_study.orchestration.slurm_utils import (
     SubmittedJob,
     get_running_job_names,
     held_job_names,
     launch_case_analysis_parallel,
 )
-from transport_study.orchestration.study import STAGE_ITEM, SUBSETS_ITEM
+from transport_study.orchestration.study import LEAD_TIME_ITEM, STAGE_ITEM, SUBSETS_ITEM
 from transport_study.orchestration.tables import (
     ComparisonTableSpec,
     write_subset_comparison_tables,
@@ -74,15 +76,29 @@ def compute_case_analysis(study, case, item_names: tuple[str, ...]) -> None:
     The work of one analysis job, and of the serial path.
     The result file is scored once for every item and the report,
     and a case without a result file, or with nothing left to do, is not read at all.
+    The stage item and the report come first, so an item that fails after them costs neither.
     """
     result_path = study.result_path(case)
     if not result_path.exists() or _analysis_case_done(study, case, item_names, study.figure_dir):
         return
     result_ds = xr.load_dataset(result_path)
     ts_metrics = case_timeslice_metrics(study, result_ds)
-    compute_missing_metric_items(study, case, item_names, ts_metrics)
     if STAGE_ITEM in item_names:
+        compute_missing_metric_items(study, case, (STAGE_ITEM,), ts_metrics)
         generate_case_report(study, case, study.figure_dir, result_ds, ts_metrics)
+    compute_missing_metric_items(study, case, item_names, ts_metrics)
+
+
+def _analysis_job_mem(study, case, item_names: tuple[str, ...]) -> str:
+    """Return the sbatch --mem of the analysis job of a case.
+
+    config.analysis_mem, or the memory of a training job of the case (Study.training_mem)
+    where that is more and the job computes the lead-time item, which restores every seed of the case over its data.
+    """
+    if LEAD_TIME_ITEM not in item_names or study.cached_metric_item_path(case, LEAD_TIME_ITEM) is not None:
+        return config.analysis_mem
+    training_mem = study.training_mem(case)
+    return max(config.analysis_mem, training_mem, key=slurm_mem_MB)
 
 
 def run_case_analysis_parallel(study, cases: list, item_names: tuple[str, ...]) -> None:
@@ -146,7 +162,8 @@ def run_case_analysis_parallel(study, cases: list, item_names: tuple[str, ...]) 
                 launchable.append(case)
         capacity = max(config.max_analysis_jobs - len(in_flight), 0)
         for case in launchable[:capacity]:
-            job_id = launch_case_analysis_parallel(study, case, item_names)
+            job_mem = _analysis_job_mem(study, case, item_names)
+            job_id = launch_case_analysis_parallel(study, case, item_names, job_mem)
             # SLURM refused the job, the remaining cases wait for the next pass
             if job_id is None:
                 break
@@ -239,7 +256,8 @@ def run_summary_analysis(
     """Analysis of a study whose collect_results is the per-case scalar summary (dims case_idx).
 
     The metric items and reports of the cases (run_case_analysis), then the comparison figures and the per-axis comparison tables,
-    and the same over the shot subsets (run_subset_analysis).
+    the same over the shot subsets (run_subset_analysis),
+    and for a study with the lead-time item its figures (comparison_figures.lead_time_figures), under the LEAD_TIME_ITEM directory.
     The figures read the collected results, or with figures_from_metrics the collected stage item.
     """
     collected_metrics = run_case_analysis(study, enable_parallelism, item_names, cases, recompute)
@@ -255,3 +273,9 @@ def run_summary_analysis(
     write_summary_comparison_tables(results_ds, metrics_ds, table_spec, study.figure_dir)
 
     run_subset_analysis(study, collected_metrics[SUBSETS_ITEM], subset_layout, families, table_spec)
+
+    if LEAD_TIME_ITEM in collected_metrics:
+        log_section("Lead-time figures")
+        score_label = import_module(study.ANALYSIS_METRICS_MODULE).LEAD_TIME_SCORE_LABEL
+        lead_time_figure_dir = study.figure_dir / LEAD_TIME_ITEM
+        lead_time_figures(collected_metrics[LEAD_TIME_ITEM], layout, score_label, TRAINING_SEGMENT_MS, lead_time_figure_dir)

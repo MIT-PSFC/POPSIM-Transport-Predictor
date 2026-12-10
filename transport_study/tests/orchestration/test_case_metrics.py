@@ -1,17 +1,42 @@
-"""Subsets metric item on hand-built records: each subset against a hand count"""
+"""Metric items of a case.
+
+The subsets item on hand-built records, each subset against a hand count,
+the join of the lead-time window starts to those records,
+and the lead-time item of a small power balance study trained on synthetic stores, against the result file of the case.
+"""
 
 from dataclasses import dataclass
 from typing import ClassVar
 
 import numpy as np
 import pytest
+import xarray as xr
 
+from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.orchestration.case_metrics import (
     StagedTimesliceMetrics,
     _modern_record_mask,
     _subset_metrics,
+    _window_start_records,
+    case_timeslice_metrics,
+    compute_missing_metric_items,
 )
+from transport_study.orchestration.lead_time import (
+    LEAD_BIN_DIM,
+    LEAD_BIN_EDGES_MS,
+    LEAD_BIN_HIGH_COORD,
+    WINDOW_STEPS,
+)
+from transport_study.orchestration.seed_results import BEST_SEED_ATTR, SEED_DIM
 from transport_study.orchestration.shot_subsets import SUBSET_NAMES
+from transport_study.orchestration.study import LEAD_TIME_ITEM, real_timeslice_mask
+from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
+from transport_study.power_balance_transfer.study_metrics import (
+    LEAD_TIME_START_SPACING_STEPS,
+    load_stage_dataset,
+)
+from transport_study.tests.datasets.synthetic_store import write_synthetic_store
+from transport_study.tests.serial_runs import run_case_seeds
 from transport_study.tests.stubs import StubCase
 
 # The module _subset_metrics reads the metric names of the study from
@@ -137,3 +162,103 @@ def test_scored_shot_never_counts_as_pool_shot(study, monkeypatch):
 
     # Records in SHOT_ROWS order: two of devA shot 10, one of devA shot 30, two of devB shot 10, one of devB shot 20
     np.testing.assert_array_equal(mask_modern, [False, False, True, False, False, True])
+
+
+def test_window_starts_join_records_of_their_device_and_shot():
+    """A start is the record of its device and shot at its time, and no record where that shot has none at that time.
+
+    Records in SHOT_ROWS order, 1 [ms] apart: two of devA shot 10, one of devA shot 30, two of devB shot 10, one of devB shot 20.
+    """
+    start_devices = np.array(["devA", "devB", "devA", "devB", "devA"], dtype=object)
+    start_shots = np.array([10, 10, 10, 30, 30])
+    # The third start is at the time of a record of devB shot 10, and devB has no shot 30
+    start_times = np.array([1e-3, 3e-3, 3e-3, 2e-3, 2e-3 + 1e-9])
+
+    record_positions = _window_start_records(_ts_metrics(), start_devices, start_shots, start_times)
+
+    assert record_positions.tolist() == [1, 3, -1, -1, 2]
+
+
+@pytest.mark.slow
+def test_lead_time_item_matches_result_file_of_trained_case(tmp_path, make_synthetic_study):
+    """Lead-time item of a trained dd-mlp case against values read from its result file.
+
+    The stores hold a stored energy that grows in time, every timeslice a fresh equilibrium, in shots of 30 to 50 steps.
+    Checked for every stage-free ("all") bin:
+    1. the pairs: a start every LEAD_TIME_START_SPACING_STEPS steps of each scored shot, paired with every later step of the shot
+    2. persistence: the mean |energy(target) - energy(start)| over those pairs, from the targets of the result file
+    3. the model: a window from the first step of a shot is the whole-shot rollout,
+       so where every pair of a bin starts there the score of each seed is its mean whole-shot error over the target steps
+    The stages rampup, flattop, and rampdown split the pairs of every bin.
+    """
+    store_paths = {}
+    for device in ("cmod", "mast"):
+        store_paths[device] = tmp_path / f"{device}.zarr"
+        write_synthetic_store(store_paths[device], internal=False, time_growth=0.5)
+    study = make_synthetic_study(
+        PowerBalanceStudy, store_paths, "dd-mlp", "none", 20, 10, debug=True, data_normalization_methods=("physics",)
+    )
+    (case,) = study.cases
+    run_case_seeds(study, case)
+    result_ds = xr.load_dataset(study.result_path(case))
+    # The stage dataset is cached per device name, and the stores of this test are its own
+    load_stage_dataset.cache_clear()
+    ts_metrics = case_timeslice_metrics(study, result_ds)
+
+    compute_missing_metric_items(study, case, (LEAD_TIME_ITEM,), ts_metrics)
+    lead_ds = xr.load_dataset(study.metric_item_path(case, LEAD_TIME_ITEM))
+
+    seeds = result_ds[SEED_DIM].values.tolist()
+    best_seed = int(result_ds.attrs[BEST_SEED_ATTR])
+    assert len(seeds) == 2
+    n_bins = len(LEAD_BIN_EDGES_MS) - 1
+    assert lead_ds[LEAD_BIN_DIM].values.tolist() == list(LEAD_BIN_EDGES_MS[:-1])
+    assert lead_ds[LEAD_BIN_HIGH_COORD].values.tolist() == list(LEAD_BIN_EDGES_MS[1:])
+
+    # Pairs by brute force from the result file, a step of the stores is 1 [ms]
+    pair_counts = np.zeros(n_bins)
+    first_start_pair_counts = np.zeros(n_bins)
+    lead_sums = np.zeros(n_bins)
+    persistence_sums = np.zeros(n_bins)
+    model_sums = {seed: np.zeros(n_bins) for seed in seeds}
+    mask_real = real_timeslice_mask(result_ds[TIME_COORD]).transpose(EPISODE_DIM, TIME_DIM).values
+    energy_targ = result_ds["energy_mhd_MJ_targ"].transpose(EPISODE_DIM, TIME_DIM).values
+    error_abs = result_ds["error_abs_ts"].transpose(SEED_DIM, EPISODE_DIM, TIME_DIM).values
+    for shot_position in range(result_ds.sizes[EPISODE_DIM]):
+        n_steps = int(mask_real[shot_position].sum())
+        for start_step in range(0, n_steps - 1, LEAD_TIME_START_SPACING_STEPS):
+            for target_step in range(start_step + 1, min(start_step + WINDOW_STEPS, n_steps)):
+                lead_ms = target_step - start_step
+                bin_position = int(np.searchsorted(LEAD_BIN_EDGES_MS, lead_ms, side="right")) - 1
+                if bin_position < 0 or bin_position >= n_bins:
+                    continue
+                pair_counts[bin_position] += 1
+                first_start_pair_counts[bin_position] += start_step == 0
+                lead_sums[bin_position] += lead_ms
+                persistence_sums[bin_position] += abs(energy_targ[shot_position, target_step] - energy_targ[shot_position, start_step])
+                for seed_position, seed in enumerate(seeds):
+                    model_sums[seed][bin_position] += error_abs[seed_position, shot_position, target_step]
+    mask_pairs = pair_counts > 0
+    assert mask_pairs.any()
+
+    lead_all = lead_ds.sel(stage="all")
+    # 1.
+    np.testing.assert_array_equal(lead_all["pair_count"].values, pair_counts)
+    np.testing.assert_allclose(lead_all["lead_ms_mean"].values[mask_pairs], lead_sums[mask_pairs] / pair_counts[mask_pairs])
+    assert np.isnan(lead_all["score_mean"].values[~mask_pairs]).all()
+    # 2. The targets of the result file are float32
+    expected_persistence = persistence_sums[mask_pairs] / pair_counts[mask_pairs]
+    assert (expected_persistence > 0).all()
+    np.testing.assert_allclose(lead_all["persistence_mean"].values[mask_pairs], expected_persistence, rtol=1e-4)
+    # 3.
+    mask_first_start = mask_pairs & (first_start_pair_counts == pair_counts)
+    assert mask_first_start.any()
+    seed_means = np.stack([model_sums[seed][mask_first_start] / pair_counts[mask_first_start] for seed in seeds])
+    best_seed_position = seeds.index(best_seed)
+    np.testing.assert_allclose(lead_all["score_mean"].values[mask_first_start], seed_means.mean(axis=0), rtol=1e-4)
+    np.testing.assert_allclose(lead_all["score_mean_best"].values[mask_first_start], seed_means[best_seed_position], rtol=1e-4)
+    np.testing.assert_allclose(lead_all["score_mean_seed_std"].values[mask_first_start], seed_means.std(axis=0, ddof=1), rtol=1e-3)
+    np.testing.assert_array_equal(lead_all["diverged_mean"].values[mask_pairs], 0.0)
+
+    stage_pair_counts = lead_ds["pair_count"].sel(stage=["rampup", "flattop", "rampdown"]).sum("stage")
+    np.testing.assert_array_equal(stage_pair_counts.values, pair_counts)

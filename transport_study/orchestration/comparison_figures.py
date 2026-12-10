@@ -5,6 +5,7 @@ A ComparisonLayout holds one study's panel rows and columns and its case-grid vo
 (each study declares one for its headline grid and one with a column per shot subset),
 a ComparisonFamily one kind of comparison:
 a line per value of its series field, a figure per combination of the remaining case-grid fields.
+The lead-time figures (lead_time_figures) instead put the lead time of a restarted rollout on the x axis, a line per model type.
 """
 
 from collections.abc import Callable
@@ -28,6 +29,12 @@ from transport_study.plot_style import (
 )
 
 TITLE_FONTSIZE = 14
+# The figure legend sits below the panels (_save_grid): at most this many entries per row,
+# on at least this fraction of the figure height, and on a pad plus this height per row [in] where that is more
+LEGEND_MAX_COLUMNS = 4
+LEGEND_MIN_FRACTION = 0.06
+LEGEND_PAD_IN = 0.25
+LEGEND_ROW_HEIGHT_IN = 0.25
 
 # Metric value above which a case is treated as diverged and masked out
 DIVERGED_THRESHOLD = 1e3
@@ -177,6 +184,12 @@ SUBSET_LABELS = {
 }
 
 
+# The persistence line of the lead-time figures, no model type has a gray
+PERSISTENCE_COLOR = "#c0c0c0"
+# Size of one panel of the lead-time figures [in], a panel per stage
+LEAD_TIME_CELL_SIZE = (3.4, 3.6)
+
+
 def item_series_stats(ds: xr.Dataset, metric: str, column: str) -> tuple[np.ndarray, np.ndarray]:
     """Per-case seed mean and seed std of the per-timeslice mean of one metric in one column of a collected metric item.
 
@@ -299,7 +312,7 @@ def plot_series(ax, shots: np.ndarray, means: np.ndarray, stds: np.ndarray, colo
 
 
 def finalize_grid(fig, axes, sub: xr.Dataset, title: str, save_path: Path):
-    """Shared x ticks, one figure legend and the title, then save and close."""
+    """Shared x ticks of the target shots, then the legend, the title, and the save of _save_grid"""
     shots = np.atleast_1d(sub["num_target_shots"].values)
     tick_shots = sorted({int(s) for s in shots})
     for ax in axes.flat:
@@ -307,19 +320,32 @@ def finalize_grid(fig, axes, sub: xr.Dataset, title: str, save_path: Path):
         if tick_shots:
             ax.set_xticks(tick_shots)
             ax.set_xticklabels([str(s) for s in tick_shots])
-        ax.tick_params(colors=TEXT_COLOR, labelsize=TICK_FONTSIZE)
+    _save_grid(fig, axes, title, save_path)
 
+
+def _save_grid(fig, axes, title: str, save_path: Path):
+    """One figure legend and the title, then save and close.
+
+    The legend takes the bottom of the figure: LEGEND_MIN_FRACTION of its height,
+    and more where the legend rows need it, as in a figure of a single row of panels.
+    """
     handles, labels = [], []
     for ax in axes.flat:
+        ax.tick_params(colors=TEXT_COLOR, labelsize=TICK_FONTSIZE)
         ax_handles, ax_labels = ax.get_legend_handles_labels()
         for handle, label in zip(ax_handles, ax_labels, strict=True):
             if label not in labels:
                 handles.append(handle)
                 labels.append(label)
+    legend_fraction = LEGEND_MIN_FRACTION
     if handles:
-        fig.legend(handles, labels, loc="lower center", ncols=min(len(labels), 4), fontsize=LEGEND_FONTSIZE, **LEGEND_STYLE)
+        legend_columns = min(len(labels), LEGEND_MAX_COLUMNS)
+        fig.legend(handles, labels, loc="lower center", ncols=legend_columns, fontsize=LEGEND_FONTSIZE, **LEGEND_STYLE)
+        legend_rows = -(-len(labels) // legend_columns)
+        legend_height_in = LEGEND_PAD_IN + LEGEND_ROW_HEIGHT_IN * legend_rows
+        legend_fraction = max(LEGEND_MIN_FRACTION, legend_height_in / fig.get_figheight())
     fig.suptitle(title, color=TEXT_COLOR, fontsize=TITLE_FONTSIZE)
-    fig.tight_layout(rect=(0, 0.06, 1, 0.96))
+    fig.tight_layout(rect=(0, legend_fraction, 1, 0.96))
     save_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(save_path, dpi=200, facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -332,17 +358,34 @@ def _series_colors(family: ComparisonFamily, series_values: list) -> dict:
     return {value: cmap(i) for i, value in enumerate(series_values)}
 
 
+def _main_model_cases(ds: xr.Dataset, layout: ComparisonLayout, model_types: tuple[str, ...] | None) -> xr.Dataset:
+    """Cases of the main models of a collected dataset, without the excluded model types of the layout.
+
+    model_types restricts them further, None keeps every main model.
+    """
+    excluded = set(layout.excluded_model_types)
+    kept_model_types = [mt for mt in coord_values(ds, "model_type") if mt not in excluded]
+    if model_types is not None:
+        kept_model_types = [mt for mt in kept_model_types if mt in model_types]
+    mask_models = np.isin(np.atleast_1d(ds["model_type"].values), kept_model_types)
+    return mask_select(ds, np.broadcast_to(mask_models, (ds.sizes["case_idx"],)))
+
+
+def _fixed_fields_description(layout: ComparisonLayout, fixed_fields: list[str], fixed_values: list[list], combo: tuple) -> str:
+    """Title part naming the value of each fixed field that varies across the study"""
+    return " / ".join(
+        f"{fixed_field}: {layout.value_labels.get(fixed_field, {}).get(value, value)}"
+        for fixed_field, values, value in zip(fixed_fields, fixed_values, combo, strict=True)
+        if len(values) > 1
+    )
+
+
 def comparison_figures(ds: xr.Dataset, layout: ComparisonLayout, family: ComparisonFamily, figure_dir: Path):
     """Every figure of one comparison family, ds being the per-case collected results or metrics (dims case_idx)."""
     if not ds.data_vars or "case_idx" not in ds.dims:
         logger.warning(f"No collected cases available, skipping {family.name} figures")
         return
-    excluded = set(layout.excluded_model_types)
-    model_types = [mt for mt in coord_values(ds, "model_type") if mt not in excluded]
-    if family.model_types is not None:
-        model_types = [mt for mt in model_types if mt in family.model_types]
-    mask_models = np.isin(np.atleast_1d(ds["model_type"].values), model_types)
-    ds_models = mask_select(ds, np.broadcast_to(mask_models, (ds.sizes["case_idx"],)))
+    ds_models = _main_model_cases(ds, layout, family.model_types)
     if ds_models.sizes["case_idx"] == 0:
         return
 
@@ -387,12 +430,76 @@ def comparison_figures(ds: xr.Dataset, layout: ComparisonLayout, family: Compari
             plt.close(fig)
             continue
         # The title names only the fields that vary across the study, the filename keeps every field
-        fixed_desc = " / ".join(
-            f"{fixed_field}: {layout.value_labels.get(fixed_field, {}).get(value, value)}"
-            for fixed_field, values, value in zip(fixed_fields, fixed_values, combo, strict=True)
-            if len(values) > 1
-        )
+        fixed_desc = _fixed_fields_description(layout, fixed_fields, fixed_values, combo)
         title = f"{family.title} - {fixed_desc}" if fixed_desc else family.title
         filename = ".".join(layout.field_tokens[f].format(value) for f, value in zip(fixed_fields, combo, strict=True))
         finalize_grid(fig, axes, sub, title, out_dir / f"{filename}.png")
     logger.info(f"Saved {family.name} figures to {out_dir}")
+
+
+def lead_time_figures(ds: xr.Dataset, layout: ComparisonLayout, score_label: str, training_segment_ms: float, figure_dir: Path):
+    """Figures of a collected lead-time item (dims case_idx, stage, lead_bin): the score of a restarted rollout against its lead time.
+
+    A panel per stage of the window starts, on log axes of the score.
+    A line per model type, the seed mean at the mean lead time of the pairs of each bin with the seed std as the error bar,
+    and one dashed line for persistence, scored on the same windows for every model of a figure.
+    The dotted vertical line marks training_segment_ms, the rollout length the models trained on.
+    A figure per number of target shots and combination of the other case-grid fields, under figure_dir.
+    """
+    if not ds.data_vars or "case_idx" not in ds.dims:
+        logger.warning("No case holds a lead-time item, skipping the lead-time figures")
+        return
+    ds_models = _main_model_cases(ds, layout, None)
+    if ds_models.sizes["case_idx"] == 0:
+        return
+    model_labels = layout.value_labels.get("model_type", {})
+    stages = ds_models["stage"].values.tolist()
+    grid_fields = [f for f in layout.grid_fields if f != "model_type"]
+    fixed_fields = [*grid_fields, "num_target_shots"]
+    fixed_values = [coord_values(ds_models, f) for f in fixed_fields]
+    cell_width, cell_height = LEAD_TIME_CELL_SIZE
+
+    for combo in product(*fixed_values):
+        mask = np.ones(ds_models.sizes["case_idx"], dtype=bool)
+        for fixed_field, value in zip(fixed_fields, combo, strict=True):
+            mask = mask & field_mask(ds_models, fixed_field, value)
+        if not mask.any():
+            continue
+        sub = mask_select(ds_models, mask)
+
+        fig, axes = plt.subplots(1, len(stages), figsize=(cell_width * len(stages), cell_height), sharex=True, sharey=True, squeeze=False)
+        fig.patch.set_facecolor(BACKGROUND_COLOR)
+        drew = False
+        for col, stage in enumerate(stages):
+            ax = axes[0, col]
+            style_axis(ax)
+            ax.set_title(STAGE_LABELS[stage], color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+            ax.set_xlabel("Lead time [ms]", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+            ax.set_yscale("log")
+            ax.axvline(training_segment_ms, color=TEXT_COLOR, linestyle=":", linewidth=1.0, alpha=0.6)
+            stage_sub = sub.sel(stage=stage)
+            persistence_drawn = False
+            for model_type in coord_values(stage_sub, "model_type"):
+                # One case per model type in a figure
+                mask_model_type = field_mask(stage_sub, "model_type", model_type)
+                case_ds = mask_select(stage_sub, mask_model_type).isel(case_idx=0)
+                lead_ms = case_ds["lead_ms_mean"].values
+                if not persistence_drawn:
+                    persistence_means = case_ds["persistence_mean"].values
+                    persistence_stds = np.zeros_like(persistence_means)
+                    persistence_drawn = plot_series(
+                        ax, lead_ms, persistence_means, persistence_stds, PERSISTENCE_COLOR, "Persistence", "--"
+                    )
+                color = MODEL_COLORS.get(model_type, "white")
+                label = model_labels.get(model_type, str(model_type))
+                drew |= plot_series(ax, lead_ms, case_ds["score_mean"].values, case_ds["score_mean_seed_std"].values, color, label)
+        axes[0, 0].set_ylabel(score_label, color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+        if not drew:
+            plt.close(fig)
+            continue
+        fixed_desc = _fixed_fields_description(layout, fixed_fields, fixed_values, combo)
+        title = f"Lead time - {fixed_desc}" if fixed_desc else "Lead time"
+        grid_tokens = [layout.field_tokens[f].format(value) for f, value in zip(grid_fields, combo, strict=False)]
+        filename = ".".join([*grid_tokens, f"targ_{combo[-1]}"])
+        _save_grid(fig, axes, title, Path(figure_dir) / f"{filename}.png")
+    logger.info(f"Saved the lead-time figures to {figure_dir}")

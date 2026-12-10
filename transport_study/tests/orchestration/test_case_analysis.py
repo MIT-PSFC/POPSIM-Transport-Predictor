@@ -87,7 +87,7 @@ def launch_batches_per_pass(monkeypatch, finish_immediately: bool = True) -> lis
     """Record submissions grouped by driver pass (a sleep starts a new group)."""
     batches: list[list[str]] = [[]]
 
-    def fake_launch(study, case, item_names):
+    def fake_launch(study, case, item_names, mem):
         batches[-1].append(str(case))
         if finish_immediately:
             mark_analysis_done(study, case)
@@ -113,7 +113,7 @@ def test_job_finishing_before_the_queue_query_is_not_relaunched(study, monkeypat
     launched: list[str] = []
     queue = {}
 
-    def launch_into_queue(study_arg, case, item_names):
+    def launch_into_queue(study_arg, case, item_names, mem):
         launched.append(str(case))
         queue[study_arg.analysis_job_name(case)] = case
         return len(launched)
@@ -152,7 +152,7 @@ def test_scheduler_failure_waits_instead_of_launching(single_case_study, monkeyp
     launched: list[str] = []
     sleeps: list[float] = []
 
-    def fake_launch(study_arg, case, item_names):
+    def fake_launch(study_arg, case, item_names, mem):
         launched.append(str(case))
         mark_analysis_done(study_arg, case)
         return 7
@@ -173,7 +173,7 @@ def test_case_that_never_finishes_stops_after_max_attempts(single_case_study, mo
     and falls through to the serial path instead of being resubmitted forever."""
     launch_times: list[float] = []
 
-    def launch_and_die(study_arg, case, item_names):
+    def launch_and_die(study_arg, case, item_names, mem):
         launch_times.append(fake_clock.t)
         job_id = len(launch_times)
         sacct_ends[job_id] = JobEnd("FAILED", fake_clock.t)
@@ -197,7 +197,7 @@ def test_new_orchestrator_launches_no_analysis_in_first_grace(single_case_study,
     case = single_case_study.cases[0]
     launched: list[str] = []
 
-    def launch(study_arg, case_arg, item_names):
+    def launch(study_arg, case_arg, item_names, mem):
         launched.append(str(case_arg))
         return 7
 
@@ -219,7 +219,7 @@ def test_rejected_submission_counts_no_attempt(single_case_study, monkeypatch, e
     submitted_job_ids = iter([None] * ANALYSIS_MAX_ATTEMPTS + [7])
     launched: list[str] = []
 
-    def flaky_launch(study_arg, case, item_names):
+    def flaky_launch(study_arg, case, item_names, mem):
         job_id = next(submitted_job_ids)
         if job_id is not None:
             launched.append(str(case))
@@ -246,7 +246,7 @@ def test_job_ending_late_in_a_long_pass_is_held_from_its_end(single_case_study, 
     sacct_ends[7] = JobEnd("COMPLETED", 750.0)
     launched: list[str] = []
 
-    def launch(study_arg, case_arg, item_names):
+    def launch(study_arg, case_arg, item_names, mem):
         launched.append(str(case_arg))
         return 7
 
@@ -312,7 +312,7 @@ def test_finished_item_not_relaunched_and_added_item_launched_once(study_with_fi
     study = study_with_first_item
     launched: list[tuple[str, tuple[str, ...]]] = []
 
-    def launch_and_finish(study_arg, case, item_names):
+    def launch_and_finish(study_arg, case, item_names, mem):
         launched.append((str(case), item_names))
         compute_case_analysis(study_arg, case, item_names)
         return len(launched)

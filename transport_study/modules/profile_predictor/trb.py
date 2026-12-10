@@ -56,12 +56,10 @@ from transport_study.modules.trb_utils import (
 from transport_study.orchestration.organize_data import merge_parts
 
 
-def _per_shot_sigma_floor(
-    sigma_floors: dict[str, dict[str, float]], ds_source: np.ndarray, error_var: str, shots: np.ndarray
-) -> xr.DataArray:
-    """The chi_sigma_floors entry of error_var for each shot's device, on EPISODE_DIM."""
-    floors = np.array([sigma_floors[device][error_var] for device in ds_source])
-    return xr.DataArray(floors, dims=EPISODE_DIM, coords={EPISODE_DIM: shots})
+def _row_sigma_floors(sigma_floors: dict[str, dict[str, float]], row_devices: xr.DataArray, error_var: str) -> xr.DataArray:
+    """Return the chi_sigma_floors entry of error_var for the device of each row, on the dim and coords of row_devices"""
+    floors = np.array([sigma_floors[device][error_var] for device in row_devices.values])
+    return row_devices.copy(data=floors)
 
 
 def _profile_chi(chi_fn: Callable, profiles: tuple[xr.DataArray, ...], floor: xr.DataArray, rho: np.ndarray) -> xr.DataArray:
@@ -78,6 +76,115 @@ def _profile_chi(chi_fn: Callable, profiles: tuple[xr.DataArray, ...], floor: xr
 
     core_dims = [[RADIAL_DIM]] * len(profiles)
     return xr.apply_ufunc(chi_of_arrays, *profiles, floor, input_core_dims=[*core_dims, []])
+
+
+def profile_on_radial_dim(pred: xr.DataArray, targ: xr.DataArray) -> xr.DataArray:
+    """pred with its profile axis named RADIAL_DIM, on the radial points of targ.
+
+    Time-dependent stepper outputs are bare arrays whose profile axis gets a generic auto-generated dim name.
+    It is the one dim the target does not have,
+    and renaming it keeps the error math from silently outer-broadcasting the radial points of pred against those of targ.
+    """
+    if RADIAL_DIM in pred.dims:
+        return pred
+    extra = [d for d in pred.dims if d not in targ.dims]
+    if len(extra) != 1 or pred.sizes[extra[0]] != targ.sizes[RADIAL_DIM]:
+        raise ValueError(f"Cannot identify the profile axis of the prediction, dims {pred.dims} vs target {targ.dims}")
+    return pred.rename({extra[0]: RADIAL_DIM}).assign_coords({RADIAL_DIM: targ[RADIAL_DIM].values})
+
+
+def profile_timeslice_errors(
+    predictions: dict[str, xr.DataArray], targets: xr.Dataset, row_devices: xr.DataArray, loss_config: dict, fresh_only: bool
+) -> xr.Dataset:
+    """Per-timeslice errors of predicted n_e_1e20 and t_e_keV profiles against their targets.
+
+    The layout is free: rows (the shots of a whole-shot suite, the samples of the lead-time windows), timeslices, and RADIAL_DIM.
+    predictions maps each channel to its prediction on RADIAL_DIM (profile_on_radial_dim).
+    targets holds the channels, their CHI_ERROR_VARS, their gradients, and with fresh_only fresh_profile, on the dims of the predictions.
+    row_devices names the device of every row, which picks the chi_sigma_floors of loss_config.
+    Returns:
+        - Profile-integrated absolute and relative errors per channel (ne_ / te_ error_abs_ts and error_rel_ts) and their channel means
+        - Chi summed over the channels (error_chi_value_ts, error_chi_grad_ts),
+          and error_chi_ts = value + gradient_weight * grad, the validation loss less the device weight
+        - error_diverged_ts: 1 where the prediction diverged (non-finite or beyond DIVERGED_PROFILE_LIMIT), 0 where not,
+          NaN without a target
+    With fresh_only a timeslice whose target is no fresh profile scores NaN in every error, and still counts in error_diverged_ts.
+    """
+    ne_pred, te_pred = predictions["n_e_1e20"], predictions["t_e_keV"]
+    ne_targ, te_targ = targets["n_e_1e20"], targets["t_e_keV"]
+    gradient_weight = loss_config["gradient_weight"]
+    sigma_floors = loss_config["chi_sigma_floors"]
+
+    # A prediction with any point in either channel non-finite or beyond DIVERGED_PROFILE_LIMIT diverged,
+    # as in the validation losses (replace_diverged_profiles), the comparison False for NaN and inf too.
+    # Its errors are NaN, never inf, and error_diverged_ts counts it instead, outside the freshness mask
+    ne_pred_valid = (xr.apply_ufunc(np.abs, ne_pred) <= DIVERGED_PROFILE_LIMIT).all(RADIAL_DIM)
+    te_pred_valid = (xr.apply_ufunc(np.abs, te_pred) <= DIVERGED_PROFILE_LIMIT).all(RADIAL_DIM)
+    mask_pred_valid = ne_pred_valid & te_pred_valid
+    mask_targ_present = ne_targ.notnull().all(RADIAL_DIM) & te_targ.notnull().all(RADIAL_DIM)
+    error_diverged_ts = (~mask_pred_valid).astype(float).where(mask_targ_present)
+    mask_scored = mask_pred_valid
+    if fresh_only:
+        # Stale timeslices score NaN, every error below and the shot integrals then skip them
+        mask_fresh = targets["fresh_profile"] == 1
+        mask_scored = mask_scored & mask_fresh
+
+    # Per-point profile errors
+    ne_error_abs_profile = xr.apply_ufunc(np.abs, ne_pred - ne_targ).where(mask_scored)
+    te_error_abs_profile = xr.apply_ufunc(np.abs, te_pred - te_targ).where(mask_scored)
+
+    # Softening floor scales with each profile's own peak (per timeslice)
+    # instead of a fixed absolute value, so it means the same relative
+    # amount for ne and Te on every device (see REL_ERROR_FLOOR_FRAC)
+    floor_frac = ProfilePredictorTRB.REL_ERROR_FLOOR_FRAC
+    scale_floor = PROFILE_SCALE_FLOOR
+    ne_peak = np.maximum(xr.apply_ufunc(np.abs, ne_targ).max(dim=RADIAL_DIM), scale_floor)
+    te_peak = np.maximum(xr.apply_ufunc(np.abs, te_targ).max(dim=RADIAL_DIM), scale_floor)
+
+    ne_error_rel_profile = ne_error_abs_profile / (xr.apply_ufunc(np.abs, ne_targ) + floor_frac * ne_peak)
+    te_error_rel_profile = te_error_abs_profile / (xr.apply_ufunc(np.abs, te_targ) + floor_frac * te_peak)
+
+    # Integrate profile error over rho for each timeslice
+    ne_error_abs_ts = ne_error_abs_profile.integrate(RADIAL_DIM)
+    te_error_abs_ts = te_error_abs_profile.integrate(RADIAL_DIM)
+    ne_error_rel_ts = ne_error_rel_profile.integrate(RADIAL_DIM)
+    te_error_rel_ts = te_error_rel_profile.integrate(RADIAL_DIM)
+
+    # Combined timeslice errors (equal weighting between ne and Te channels)
+    error_abs_ts = 0.5 * (ne_error_abs_ts + te_error_abs_ts)
+    error_rel_ts = 0.5 * (ne_error_rel_ts + te_error_rel_ts)
+
+    # Chi of the validation loss (chi_profile_loss), summed over the channels
+    rho = ne_targ[RADIAL_DIM].values
+    chi_value_ts = xr.zeros_like(error_abs_ts)
+    chi_grad_ts = xr.zeros_like(error_abs_ts)
+    for channel, pred_channel, targ_channel in (("n_e_1e20", ne_pred, ne_targ), ("t_e_keV", te_pred, te_targ)):
+        value_error_var, grad_error_var = CHI_ERROR_VARS[channel]
+        sigma = targets[value_error_var]
+        grad_targ = targets[f"{channel}_gradient"]
+        grad_sigma = targets[grad_error_var]
+        value_floor = _row_sigma_floors(sigma_floors, row_devices, value_error_var)
+        grad_floor = _row_sigma_floors(sigma_floors, row_devices, grad_error_var)
+        chi_value_ts = chi_value_ts + _profile_chi(chi_value, (pred_channel, targ_channel, sigma), value_floor, rho)
+        chi_grad_ts = chi_grad_ts + _profile_chi(chi_gradient, (pred_channel, targ_channel, grad_targ, grad_sigma), grad_floor, rho)
+    error_chi_value_ts = chi_value_ts.where(mask_scored)
+    error_chi_grad_ts = chi_grad_ts.where(mask_scored)
+    error_chi_ts = error_chi_value_ts + gradient_weight * error_chi_grad_ts
+
+    return xr.Dataset(
+        {
+            "ne_error_abs_ts": ne_error_abs_ts,
+            "te_error_abs_ts": te_error_abs_ts,
+            "ne_error_rel_ts": ne_error_rel_ts,
+            "te_error_rel_ts": te_error_rel_ts,
+            "error_abs_ts": error_abs_ts,
+            "error_rel_ts": error_rel_ts,
+            "error_chi_value_ts": error_chi_value_ts,
+            "error_chi_grad_ts": error_chi_grad_ts,
+            "error_chi_ts": error_chi_ts,
+            "error_diverged_ts": error_diverged_ts,
+        }
+    )
 
 
 def _dataset_reservoir_states(module: ProfilePredictorRandomFeature, dataset: XarrayPreppedDataset, batch_size: int) -> np.ndarray:
@@ -334,106 +441,42 @@ class ProfilePredictorTRB(TrainRunBuilder):
         """
         if not suite_config:
             return None
-        gradient_weight = suite_config["loss_config"]["gradient_weight"]
-        sigma_floors = suite_config["loss_config"]["chi_sigma_floors"]
+        loss_config = suite_config["loss_config"]
 
         def study_results(eval_data: EvalData) -> xr.Dataset:
             """Calculate final study results for profile prediction.
                 - Target vs predicted n_e_1e20 and t_e_keV profiles
-                - Per-timeslice profile-integrated absolute/relative errors
-                - Per-timeslice chi summed over the channels (error_chi_value_ts, error_chi_grad_ts),
-                  and error_chi_ts = value + gradient_weight * grad, the validation loss less the device weight
-                - error_diverged_ts: 1 where the prediction diverged (non-finite or beyond DIVERGED_PROFILE_LIMIT), 0 where not,
-                  NaN without a target
+                - The per-timeslice errors, chi, and diverged flag of profile_timeslice_errors
                 - Per-shot time-integrated errors
             Keeps shot and ds_source coordinates for downstream analysis.
             """
-
-            def _ensure_rho_dim(pred: xr.DataArray, targ: xr.DataArray) -> xr.DataArray:
-                # Time-dependent stepper outputs are bare arrays whose profile
-                # axis gets a generic auto-generated dim name
-                # (the transport study reuses this suite)
-                # Identify it as the one dim the target does not have and rename it,
-                # so the error math never silently outer-broadcasts pred rho against targ rho
-                if RADIAL_DIM in pred.dims:
-                    return pred
-                extra = [d for d in pred.dims if d not in targ.dims]
-                if len(extra) != 1 or pred.sizes[extra[0]] != targ.sizes[RADIAL_DIM]:
-                    raise ValueError(f"Cannot identify the profile axis of the prediction, dims {pred.dims} vs target {targ.dims}")
-                return pred.rename({extra[0]: RADIAL_DIM}).assign_coords({RADIAL_DIM: targ[RADIAL_DIM].values})
-
-            ne_targ = unstack_samples(eval_data.input_ds["n_e_1e20"])
-            te_targ = unstack_samples(eval_data.input_ds["t_e_keV"])
+            target_names = ["n_e_1e20", "t_e_keV"]
+            for channel in ("n_e_1e20", "t_e_keV"):
+                target_names += [*CHI_ERROR_VARS[channel], f"{channel}_gradient"]
+            if fresh_only:
+                target_names.append("fresh_profile")
+            targets = xr.Dataset({name: unstack_samples(eval_data.input_ds[name]) for name in target_names})
+            ne_targ, te_targ = targets["n_e_1e20"], targets["t_e_keV"]
             time_2d = unstack_samples(eval_data.input_ds[TIME_COORD])
+            shots = ne_targ[EPISODE_DIM].values
             ds_source = ds_source_per_shot(eval_data.input_ds["ds_source"], ne_targ.sizes[EPISODE_DIM])
+            shot_devices = xr.DataArray(ds_source, dims=EPISODE_DIM, coords={EPISODE_DIM: shots})
 
             # The time-dependent modules (the transport study) nest their outputs under output.
             output_prefix = "" if "ne" in eval_data.output_ds else "output."
-            ne_pred = _ensure_rho_dim(unstack_samples(eval_data.output_ds[f"{output_prefix}ne"]), ne_targ)
-            te_pred = _ensure_rho_dim(unstack_samples(eval_data.output_ds[f"{output_prefix}te"]), te_targ)
+            ne_pred_samples = unstack_samples(eval_data.output_ds[f"{output_prefix}ne"])
+            te_pred_samples = unstack_samples(eval_data.output_ds[f"{output_prefix}te"])
+            ne_pred = profile_on_radial_dim(ne_pred_samples, ne_targ)
+            te_pred = profile_on_radial_dim(te_pred_samples, te_targ)
 
-            # A prediction with any point in either channel non-finite or beyond DIVERGED_PROFILE_LIMIT diverged,
-            # as in the validation losses (replace_diverged_profiles), the comparison False for NaN and inf too.
-            # Its errors are NaN, never inf, and error_diverged_ts counts it instead, outside the freshness mask
-            ne_pred_valid = (xr.apply_ufunc(np.abs, ne_pred) <= DIVERGED_PROFILE_LIMIT).all(RADIAL_DIM)
-            te_pred_valid = (xr.apply_ufunc(np.abs, te_pred) <= DIVERGED_PROFILE_LIMIT).all(RADIAL_DIM)
-            mask_pred_valid = ne_pred_valid & te_pred_valid
-            mask_targ_present = ne_targ.notnull().all(RADIAL_DIM) & te_targ.notnull().all(RADIAL_DIM)
-            error_diverged_ts = (~mask_pred_valid).astype(float).where(mask_targ_present)
-            mask_scored = mask_pred_valid
-            if fresh_only:
-                # Stale timeslices score NaN, every error below and the shot integrals then skip them
-                mask_fresh = unstack_samples(eval_data.input_ds["fresh_profile"]) == 1
-                mask_scored = mask_scored & mask_fresh
-
-            # Per-point profile errors
-            ne_error_abs_profile = xr.apply_ufunc(np.abs, ne_pred - ne_targ).where(mask_scored)
-            te_error_abs_profile = xr.apply_ufunc(np.abs, te_pred - te_targ).where(mask_scored)
-
-            # Softening floor scales with each profile's own peak (per timeslice)
-            # instead of a fixed absolute value, so it means the same relative
-            # amount for ne and Te on every device (see REL_ERROR_FLOOR_FRAC)
-            floor_frac = ProfilePredictorTRB.REL_ERROR_FLOOR_FRAC
-            scale_floor = PROFILE_SCALE_FLOOR
-            ne_peak = np.maximum(xr.apply_ufunc(np.abs, ne_targ).max(dim=RADIAL_DIM), scale_floor)
-            te_peak = np.maximum(xr.apply_ufunc(np.abs, te_targ).max(dim=RADIAL_DIM), scale_floor)
-
-            ne_error_rel_profile = ne_error_abs_profile / (xr.apply_ufunc(np.abs, ne_targ) + floor_frac * ne_peak)
-            te_error_rel_profile = te_error_abs_profile / (xr.apply_ufunc(np.abs, te_targ) + floor_frac * te_peak)
-
-            # Integrate profile error over rho for each timeslice
-            ne_error_abs_ts = ne_error_abs_profile.integrate(RADIAL_DIM)
-            te_error_abs_ts = te_error_abs_profile.integrate(RADIAL_DIM)
-            ne_error_rel_ts = ne_error_rel_profile.integrate(RADIAL_DIM)
-            te_error_rel_ts = te_error_rel_profile.integrate(RADIAL_DIM)
-
-            # Combined timeslice errors (equal weighting between ne and Te channels)
-            error_abs_ts = 0.5 * (ne_error_abs_ts + te_error_abs_ts)
-            error_rel_ts = 0.5 * (ne_error_rel_ts + te_error_rel_ts)
-
-            # Chi of the validation loss (chi_profile_loss), summed over the channels
-            rho = ne_targ[RADIAL_DIM].values
-            shots = ne_targ[EPISODE_DIM].values
-            chi_value_ts = xr.zeros_like(error_abs_ts)
-            chi_grad_ts = xr.zeros_like(error_abs_ts)
-            for channel, pred_channel, targ_channel in (("n_e_1e20", ne_pred, ne_targ), ("t_e_keV", te_pred, te_targ)):
-                value_error_var, grad_error_var = CHI_ERROR_VARS[channel]
-                sigma = unstack_samples(eval_data.input_ds[value_error_var])
-                grad_targ = unstack_samples(eval_data.input_ds[f"{channel}_gradient"])
-                grad_sigma = unstack_samples(eval_data.input_ds[grad_error_var])
-                value_floor = _per_shot_sigma_floor(sigma_floors, ds_source, value_error_var, shots)
-                grad_floor = _per_shot_sigma_floor(sigma_floors, ds_source, grad_error_var, shots)
-                chi_value_ts = chi_value_ts + _profile_chi(chi_value, (pred_channel, targ_channel, sigma), value_floor, rho)
-                chi_grad_ts = chi_grad_ts + _profile_chi(chi_gradient, (pred_channel, targ_channel, grad_targ, grad_sigma), grad_floor, rho)
-            error_chi_value_ts = chi_value_ts.where(mask_scored)
-            error_chi_grad_ts = chi_grad_ts.where(mask_scored)
-            error_chi_ts = error_chi_value_ts + gradient_weight * error_chi_grad_ts
+            predictions = {"n_e_1e20": ne_pred, "t_e_keV": te_pred}
+            ds_errors = profile_timeslice_errors(predictions, targets, shot_devices, loss_config, fresh_only)
 
             # Integrate over time for each shot, handling NaN-padded entries safely
-            ne_error_abs_shot = integrate_error_over_time(ne_error_abs_ts, time_2d)
-            te_error_abs_shot = integrate_error_over_time(te_error_abs_ts, time_2d)
-            ne_error_rel_shot = integrate_error_over_time(ne_error_rel_ts, time_2d)
-            te_error_rel_shot = integrate_error_over_time(te_error_rel_ts, time_2d)
+            ne_error_abs_shot = integrate_error_over_time(ds_errors["ne_error_abs_ts"], time_2d)
+            te_error_abs_shot = integrate_error_over_time(ds_errors["te_error_abs_ts"], time_2d)
+            ne_error_rel_shot = integrate_error_over_time(ds_errors["ne_error_rel_ts"], time_2d)
+            te_error_rel_shot = integrate_error_over_time(ds_errors["te_error_rel_ts"], time_2d)
 
             error_abs_shot = 0.5 * (ne_error_abs_shot + te_error_abs_shot)
             error_rel_shot = 0.5 * (ne_error_rel_shot + te_error_rel_shot)
@@ -444,16 +487,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
                     "n_e_1e20_pred": ne_pred,
                     "t_e_keV_targ": te_targ,
                     "t_e_keV_pred": te_pred,
-                    "ne_error_abs_ts": ne_error_abs_ts,
-                    "te_error_abs_ts": te_error_abs_ts,
-                    "ne_error_rel_ts": ne_error_rel_ts,
-                    "te_error_rel_ts": te_error_rel_ts,
-                    "error_abs_ts": error_abs_ts,
-                    "error_rel_ts": error_rel_ts,
-                    "error_chi_value_ts": error_chi_value_ts,
-                    "error_chi_grad_ts": error_chi_grad_ts,
-                    "error_chi_ts": error_chi_ts,
-                    "error_diverged_ts": error_diverged_ts,
+                    **ds_errors.data_vars,
                     "ne_error_abs_shot": ne_error_abs_shot,
                     "te_error_abs_shot": te_error_abs_shot,
                     "ne_error_rel_shot": ne_error_rel_shot,
