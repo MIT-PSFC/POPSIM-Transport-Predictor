@@ -54,7 +54,7 @@ def _all_devices() -> list[str]:
     return devices
 
 
-def _device_colors() -> dict[str, str]:
+def device_colors() -> dict[str, str]:
     """Assign each device a distinct color, deterministic in sorted device order.
 
     Device-agnostic: works for any number of source datasets plus the target.
@@ -370,7 +370,7 @@ class DataVisualizationBase:
            devices (train split), if a target dataset is available.
         """
         save_dir = Path(figure_dir) / "data_visualization" / "hazard_extrapolation"
-        colors = _device_colors()
+        colors = device_colors()
         sources = source_devices(config.dataset_paths, config.target_device)
         target = config.target_device
 
@@ -501,7 +501,7 @@ class DataVisualizationBase:
     def domain_overlap(cls, figure_dir: Path | str):
         """Show how the input parameter space of every device overlaps, per normalization."""
         save_dir = Path(figure_dir) / "data_visualization" / "domain_overlap"
-        colors = _device_colors()
+        colors = device_colors()
 
         # Each study plots exactly the methods its VAR_GROUPS declares
         methods = list(cls.VAR_GROUPS)
