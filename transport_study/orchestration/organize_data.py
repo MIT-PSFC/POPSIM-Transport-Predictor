@@ -107,6 +107,7 @@ REQUIRED_SIGNALS_POWER_BALANCE = [
     # Extra
     "time",  # Data variable holding per-shot time values, promoted to the time coordinate downstream
     "b0",  # Visualization-only beta_tor of normalize_domain, normalized with b0 at r0 as IMAS does
+    "elongation_volumetric",  # Derived by add_volumetric_elongation
 ]
 
 
@@ -166,6 +167,7 @@ REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
     "geometric_axis_r",
     "minor_radius",
     "elongation",
+    "elongation_volumetric",  # Derived by add_volumetric_elongation
     "triangularity_upper",
     "triangularity_lower",
     "power_additional_MW",
@@ -176,6 +178,19 @@ REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
     "power_ohm_MW",  # Anchor target for the sciml-taue-shape training loss
     "power_radiated_MW",  # Anchor target for the sciml-taue-shape training loss
 ]
+
+# Derived by add_volumetric_elongation, no store holds it
+ELONGATION_VOLUMETRIC = "elongation_volumetric"
+# What the derivation reads, loaded for it whether or not the study keeps them
+VOLUMETRIC_ELONGATION_SOURCES = (
+    "beta_tor_norm",
+    "energy_mhd_MJ",
+    "minor_radius",
+    "geometric_axis_r",
+    "b0",
+    "ip_MA",
+    "fresh_equilibrium",
+)
 
 REQUIRED_SIGNALS = {
     "profile_transfer": REQUIRED_SIGNALS_PROFILE_TRANSFER,
@@ -323,7 +338,8 @@ def get_ds(
     """Open a device store and prepare it for one study.
 
     Reads only the store signals the study needs (the power balance study never loads the profiles),
-    converts to working units, keeps the max_ds_size most recent shots
+    converts to working units, adds the volumetric elongation where the study takes it,
+    keeps the max_ds_size most recent shots
     (and in debug at most DEBUG_MAX_SOURCE_SHOTS of a source device, the target keeps every shot),
     checks every shot is one contiguous 1 kHz segment,
     adds the hazard metric on the full 0D series so every study holds out the same target shots,
@@ -342,13 +358,21 @@ def get_ds(
         raise ValueError(f"Unknown study type: {study_type}")
     ds_path = Path(config.dataset_paths[source_ds])
     required_signals = REQUIRED_SIGNALS[study_type]
-    store_signals = store_signals_for(required_signals)
+    takes_volumetric_elongation = ELONGATION_VOLUMETRIC in required_signals
+    loaded_signals = [name for name in required_signals if name != ELONGATION_VOLUMETRIC]
+    if takes_volumetric_elongation:
+        # A dict keeps the first of each name in order
+        unique_signals = dict.fromkeys([*loaded_signals, *VOLUMETRIC_ELONGATION_SOURCES])
+        loaded_signals = list(unique_signals)
+    store_signals = store_signals_for(loaded_signals)
 
     with xr.open_dataset(ds_path) as ds_store:
         ds_selected = ds_store[store_signals].load()
 
     # Stores are IMAS names in SI, the study works in the suffixed working units
     ds_working = convert_to_working_units(ds_selected)
+    if takes_volumetric_elongation:
+        ds_working = add_volumetric_elongation(ds_working)
     ds = ds_working[required_signals]
     ds = ds.astype(jax.numpy.float64 if jax.config.jax_enable_x64 else jax.numpy.float32)
 
@@ -380,6 +404,54 @@ def get_ds(
         ds = ds.set_coords(TIME_COORD)
 
     return ds
+
+
+def add_volumetric_elongation(ds: xr.Dataset) -> xr.Dataset:
+    """Add elongation_volumetric = V / (2 pi^2 R_geo a^2), with V the plasma volume read back from the stored beta_tor_norm
+    TODO(ZanderKeith): The stores should be updated to save VOL so this derivation is not needed
+
+    The stores built beta_tor_norm from the volume, the plasma current, and the vacuum field of the reconstruction,
+    and V is read back with the stored ip and b0, which are measured on every device.
+    So V is the reconstruction volume times (Ip b0 of the reconstruction) / (ip b0 of the store), a ratio near 1.
+    The value is computed at the fresh equilibrium steps and held forward between them, as the store holds the reconstruction signals:
+    between two reconstructions the held beta_tor_norm sits beside a current measured at every step, and that ratio drifts.
+    A fresh step whose value is not finite and positive holds the value before it.
+    NaN before the first usable step of a shot and wherever the store holds no beta_tor_norm.
+    """
+    dims = (EPISODE_DIM, TIME_DIM)
+    sources = {}
+    for name in VOLUMETRIC_ELONGATION_SOURCES:
+        source_ordered = ds[name].transpose(*dims)
+        sources[name] = source_ordered.values.astype(np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        volume_m3 = plasma_parameters.volume_from_beta_tor_norm(
+            sources["beta_tor_norm"], sources["energy_mhd_MJ"], sources["minor_radius"], sources["b0"], sources["ip_MA"]
+        )
+        elongation_step = plasma_parameters.volumetric_elongation(volume_m3, sources["geometric_axis_r"], sources["minor_radius"])
+
+    mask_fresh = sources["fresh_equilibrium"] == 1
+    mask_finite = np.isfinite(elongation_step)
+    mask_usable = mask_fresh & mask_finite & (elongation_step > 0)
+    n_unusable = int((mask_fresh & ~mask_usable).sum())
+    if n_unusable:
+        logger.warning(
+            f"{n_unusable} of {int(mask_fresh.sum())} fresh equilibrium steps give no volumetric elongation and hold the one before"
+        )
+
+    # Index of the last usable step at or before each step, -1 where a shot has had none yet
+    step_idx = np.arange(elongation_step.shape[1])
+    usable_idx = np.where(mask_usable, step_idx, -1)
+    last_usable_idx = np.maximum.accumulate(usable_idx, axis=1)
+    gather_idx = np.clip(last_usable_idx, 0, None)
+    elongation_held = np.take_along_axis(elongation_step, gather_idx, axis=1)
+    mask_stored = np.isfinite(sources["beta_tor_norm"])
+    mask_held = (last_usable_idx >= 0) & mask_stored
+    elongation_volumetric = np.where(mask_held, elongation_held, np.nan)
+
+    template = ds["beta_tor_norm"].transpose(*dims)
+    ds_out = ds.copy()
+    ds_out[ELONGATION_VOLUMETRIC] = xr.DataArray(elongation_volumetric, coords=template.coords, dims=dims)
+    return ds_out
 
 
 def add_hazard(ds: xr.Dataset) -> xr.Dataset:
