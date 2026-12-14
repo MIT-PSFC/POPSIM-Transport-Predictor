@@ -8,7 +8,7 @@ exactly by the volume_approx / volume ratio.
 The Verdoolaege et al. 2021 parameters and the Bohm units are checked against the ITER point of the paper,
 against values computed by hand in SI, and against the identities that link them.
 The slow tests compare every conversion with what each PTPS_DATASET_PATHS store holds, one figure per device.
-The stores hold the IMAS elongation of the LCFS, and the volumetric elongation is recovered from the stored beta_tor_norm.
+The stores hold the LCFS elongation of the LCFS, and the volumetric elongation is recovered from the stored beta_tor_norm.
 """
 
 from pathlib import Path
@@ -158,7 +158,7 @@ def test_verdoolaege_parameters_at_iter_baseline():
     q_cyl = plasma_parameters.q_cylindrical(ip_MA, b_t, geometric_axis_r, minor_radius, elongation_volumetric)
     rho_star_percent = plasma_parameters.rho_star_percent(temperature_keV, b_t, minor_radius, mass_number)
     beta_t_percent = plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, b_t)
-    nu_star = plasma_parameters.ion_collisionality(temperature_keV, n_e_1e20, q_cyl, geometric_axis_r, minor_radius)
+    nu_star = plasma_parameters.nu_star(temperature_keV, n_e_1e20, q_cyl, geometric_axis_r, minor_radius)
 
     np.testing.assert_allclose(temperature_back_keV, temperature_keV, rtol=1e-6)
     np.testing.assert_allclose(q_cyl, 1.94, rtol=0.005)
@@ -259,7 +259,7 @@ def test_normalized_balance_equals_energy_balance():
 
 OUTPUT_DIR = Path(__file__).parents[1] / "test_outputs" / "modules" / "test_plasma_parameters"
 # What the stored beta_tor_norm was built from, from which the reconstruction volume is read back,
-# beside the stored IMAS elongation and the density
+# beside the stored LCFS elongation and the density
 RECONSTRUCTION_SIGNALS = (
     "geometric_axis_r",
     "minor_radius",
@@ -324,22 +324,22 @@ class TestStoreComparisons:
     The figure carries the spread.
     """
 
-    def test_volumes_of_imas_elongation_against_reconstruction_volume(self, device_store, request):
-        """Both closed-form volumes with the stored IMAS elongation in place of the elongation each expects"""
+    def test_volumes_of_lcfs_elongation_against_reconstruction_volume(self, device_store, request):
+        """Both closed-form volumes with the stored LCFS elongation in place of the elongation each expects"""
         device, ds = device_store
         rows = _rows(ds, "fresh_equilibrium", RECONSTRUCTION_SIGNALS)
         volume_store_m3, _ = _reconstruction_volume_and_temperature(rows)
-        geometry_imas = (rows["geometric_axis_r"], rows["minor_radius"], rows["elongation"])
-        volume_elliptic_m3 = plasma_parameters.volume_elliptic_torus(*geometry_imas)
-        volume_popcon_m3 = plasma_parameters.volume_approx(*geometry_imas)
-        # Also the IMAS elongation over the volumetric elongation
+        geometry_lcfs = (rows["geometric_axis_r"], rows["minor_radius"], rows["elongation"])
+        volume_elliptic_m3 = plasma_parameters.volume_elliptic_torus(*geometry_lcfs)
+        volume_popcon_m3 = plasma_parameters.volume_approx(*geometry_lcfs)
+        # Also the LCFS elongation over the volumetric elongation
         ratio_elliptic = np.asarray(volume_elliptic_m3 / volume_store_m3)
         ratio_popcon = np.asarray(volume_popcon_m3 / volume_store_m3)
 
         fig, ax = plt.subplots(figsize=(8.5, 4.5))
         ratios = {"elliptic torus, wants kappa_V": ratio_elliptic, "popcon volume_approx, wants areal": ratio_popcon}
-        ratio_histogram(ax, ratios, "volume of the IMAS elongation / reconstruction volume", log_ratio=False)
-        save_device_figure(fig, OUTPUT_DIR, request, device, "closed-form volumes with the IMAS elongation")
+        ratio_histogram(ax, ratios, "volume of the LCFS elongation / reconstruction volume", log_ratio=False)
+        save_device_figure(fig, OUTPUT_DIR, request, device, "closed-form volumes with the LCFS elongation")
 
         # A shaped LCFS holds less area than the ellipse of its height and width, so the elliptic volume is the larger
         assert 1.0 < np.median(ratio_elliptic) < 1.35

@@ -28,6 +28,11 @@ and energy_rate_scale maps its network output back to dW/dt.
 organize_data.normalize_domain (data visualization) is a thin wrapper around
 the fit/apply helpers in this file, so the visualized feature spaces are the
 ones the models actually consume.
+
+Feature sets (FEATURE_SETS, feature_values, logged_feature_vector) are the network inputs of the power balance family:
+the engineering inputs, their dimensionless combinations, and three sets between the two,
+each with an optional wall flag.
+Under every set but the engineering ones a network predicts in units of the Bohm time (energy_rate_MW).
 """
 
 from __future__ import annotations
@@ -91,6 +96,165 @@ CORAL_NORMALIZATIONS = ("coral", "physics-coral")
 # ZScoreFeatureNormalizer) and as the power-balance InputNormalizer
 # method PhysicsZScoreNormalizer
 STAT_NORMALIZATIONS = ("zscore", "physics-zscore", *CORAL_NORMALIZATIONS)
+
+
+# Slots of the engineering feature set: the measured inputs, a power, and the stored energy
+ENGINEERING_SLOTS = (
+    "ip_MA",
+    "b_geo",
+    "geometric_axis_r",
+    "minor_radius",
+    "elongation_volumetric",
+    "n_e_line_average_1e20",
+    "power_MW",
+    "energy_mhd_MJ",
+)
+# The dimensionless parameters of Verdoolaege et al. 2021 eqs. 1a to 1d, with two changes.
+# The safety factor is q_star without triangularity, which holds the aspect ratio term q_cyl lacks,
+# at the volumetric elongation in place of the areal one of its formula.
+# The power is in stored energies per Bohm time
+DIMENSIONLESS_SLOTS = (
+    "q_star",
+    "epsilon",
+    "elongation_volumetric",
+    "rho_star_percent",
+    "nu_star",
+    "beta_t_percent",
+    "bohm_heating_rate",
+)
+# The one dimensional direction the 7 dimensionless slots leave out of the 8 engineering ones, in three forms
+NORMALIZED_SLOTS = {
+    "normalized-fgw": "greenwald_fraction",
+    "normalized-debye": "debye_length_over_minor_radius",
+    "normalized-atomic": "temperature_over_rydberg",
+}
+WALL_FLAG_SLOT = "wall_flag"
+METAL_SUFFIX = "-metal"
+_PLAIN_FEATURE_SET_SLOTS = {
+    "engineering": ENGINEERING_SLOTS,
+    **{feature_set: (*DIMENSIONLESS_SLOTS, eighth_slot) for feature_set, eighth_slot in NORMALIZED_SLOTS.items()},
+    "dimensionless": DIMENSIONLESS_SLOTS,
+}
+# Slots of every feature set in order, a -metal set holds the wall flag last
+FEATURE_SET_SLOTS = {
+    **_PLAIN_FEATURE_SET_SLOTS,
+    **{feature_set + METAL_SUFFIX: (*slots, WALL_FLAG_SLOT) for feature_set, slots in _PLAIN_FEATURE_SET_SLOTS.items()},
+}
+FEATURE_SETS = tuple(FEATURE_SET_SLOTS)
+# Sets whose networks predict in units of the Bohm time, every set but the two engineering ones
+BOHM_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if not feature_set.startswith("engineering"))
+# Slots a network reads through a logarithm.
+# The stored energy [MJ], lambda_D / a, and T / E_R have a device whose median is below 0.03 or above 30,
+# and the collisionality spans more than two decades over the devices
+LOGGED_SLOTS = ("energy_mhd_MJ", "nu_star", "debye_length_over_minor_radius", "temperature_over_rydberg")
+# Devices with a metal wall, wall flag 1.
+# Every other device has a carbon wall, wall flag 0
+METAL_WALL_DEVICES = ("cmod",)
+DEUTERIUM_MASS_NUMBER = 2.0
+
+
+def stored_energy_bohm_time_s(
+    energy_mhd_MJ: ArrayLike,
+    n_e_line_average_1e20: ArrayLike,
+    b_geo: ArrayLike,
+    geometric_axis_r: ArrayLike,
+    minor_radius: ArrayLike,
+    elongation_volumetric: ArrayLike,
+) -> ArrayLike:
+    """Bohm time tau_B [s] at the temperature T = W / (3 n V) of a stored energy, the time unit of the BOHM_FEATURE_SETS"""
+    volume_m3 = plasma_parameters.volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric)
+    temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, n_e_line_average_1e20, volume_m3)
+    return plasma_parameters.bohm_time_s(temperature_keV, b_geo, minor_radius)
+
+
+def feature_values(
+    feature_set: str,
+    ip_MA: ArrayLike,
+    b_geo: ArrayLike,
+    geometric_axis_r: ArrayLike,
+    minor_radius: ArrayLike,
+    elongation_volumetric: ArrayLike,
+    n_e_line_average_1e20: ArrayLike,
+    power_MW: ArrayLike,
+    energy_mhd_MJ: ArrayLike,
+    wall_flag: ArrayLike,
+) -> dict[str, ArrayLike]:
+    """Return the slots of a feature set by name, in the order of FEATURE_SET_SLOTS, none logged
+
+    power_MW is the power of the power slot: P_aux for a network, the heating power for a scaling law.
+    energy_mhd_MJ is W_MHD, fast ions included,
+    so the temperature T = W / (3 n V) and every slot built on it are not the thermal ones of the ITPA databases.
+    energy_mhd_MJ has to be positive: the temperature slots divide by it.
+    wall_flag is read by the -metal sets alone.
+    """
+    slots = FEATURE_SET_SLOTS[feature_set]
+    if feature_set not in BOHM_FEATURE_SETS:
+        engineering_values = {
+            "ip_MA": ip_MA,
+            "b_geo": b_geo,
+            "geometric_axis_r": geometric_axis_r,
+            "minor_radius": minor_radius,
+            "elongation_volumetric": elongation_volumetric,
+            "n_e_line_average_1e20": n_e_line_average_1e20,
+            "power_MW": power_MW,
+            "energy_mhd_MJ": energy_mhd_MJ,
+            WALL_FLAG_SLOT: wall_flag,
+        }
+        return {slot: engineering_values[slot] for slot in slots}
+    volume_m3 = plasma_parameters.volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric)
+    temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, n_e_line_average_1e20, volume_m3)
+    no_triangularity = jnp.zeros_like(elongation_volumetric)
+    # q_star is written for the areal elongation, the volumetric one stands in for it
+    q_star = plasma_parameters.q_star(
+        ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric, no_triangularity, no_triangularity
+    )
+    epsilon = plasma_parameters.inverse_aspect_ratio(minor_radius, geometric_axis_r)
+    rho_star_percent = plasma_parameters.rho_star_percent(temperature_keV, b_geo, minor_radius, DEUTERIUM_MASS_NUMBER)
+    nu_star = plasma_parameters.nu_star(temperature_keV, n_e_line_average_1e20, q_star, geometric_axis_r, minor_radius)
+    beta_t_percent = plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, b_geo)
+    bohm_time_s = stored_energy_bohm_time_s(
+        energy_mhd_MJ, n_e_line_average_1e20, b_geo, geometric_axis_r, minor_radius, elongation_volumetric
+    )
+    # tau_B P / W, which is P_hat / beta_t^2 of plasma_parameters.normalized_power
+    bohm_heating_rate = bohm_time_s * power_MW / energy_mhd_MJ
+    greenwald_fraction = plasma_parameters.greenwald_fraction(n_e_line_average_1e20, ip_MA, minor_radius)
+    debye_length_over_minor_radius = plasma_parameters.debye_length_over_minor_radius(temperature_keV, n_e_line_average_1e20, minor_radius)
+    temperature_over_rydberg = plasma_parameters.temperature_over_rydberg(temperature_keV)
+    bohm_values = {
+        "q_star": q_star,
+        "epsilon": epsilon,
+        "elongation_volumetric": elongation_volumetric,
+        "rho_star_percent": rho_star_percent,
+        "nu_star": nu_star,
+        "beta_t_percent": beta_t_percent,
+        "bohm_heating_rate": bohm_heating_rate,
+        "greenwald_fraction": greenwald_fraction,
+        "debye_length_over_minor_radius": debye_length_over_minor_radius,
+        "temperature_over_rydberg": temperature_over_rydberg,
+        WALL_FLAG_SLOT: wall_flag,
+    }
+    return {slot: bohm_values[slot] for slot in slots}
+
+
+def logged_feature_vector(slot_values: dict[str, ArrayLike]) -> jnp.ndarray:
+    """Stack the slots of feature_values on a last axis into the vector a network reads, the LOGGED_SLOTS through a logarithm
+
+    The slots are broadcast against each other, so a scalar wall flag goes with batched inputs.
+    A logged slot that is not positive gives a NaN or an infinity, never a finite stand-in.
+    """
+    features = [jnp.log(value) if slot in LOGGED_SLOTS else value for slot, value in slot_values.items()]
+    features_broadcast = jnp.broadcast_arrays(*features)
+    return jnp.stack(features_broadcast, axis=-1)
+
+
+def energy_rate_MW(bohm_rate: ArrayLike, energy_mhd_MJ: ArrayLike, bohm_time_s: ArrayLike) -> ArrayLike:
+    """dW/dt [MW] of a network output under a Bohm feature set, tau_B dln(W)/dt
+
+    With Theta = tau_E / tau_B the energy balance dW/dt = P - W / tau_E reads tau_B dln(W)/dt = tau_B P / W - 1 / Theta in these units:
+    the bohm_heating_rate slot less 1 / Theta.
+    At a fixed density, field, and shape tau_B dln(W)/dt is tau_B dln(beta_t)/dt.
+    """
+    return energy_mhd_MJ / bohm_time_s * bohm_rate
 
 
 class InputNormalizer(TimeIndepModule):

@@ -136,8 +136,8 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
         return self.te_approx_of(beta_tor)
 
     def nu_star_from_energy_mhd(self, energy_mhd_MJ: ArrayLike) -> ArrayLike:
-        te_keV = self.te_approx_from_energy_mhd(energy_mhd_MJ)
-        return self.nu_star_of(te_keV)
+        te_approx_keV = self.te_approx_from_energy_mhd(energy_mhd_MJ)
+        return self.nu_star_of(te_approx_keV)
 
     def transport_nn_inputs(self, energy_mhd_MJ: ArrayLike) -> Array:
         # The 10 profile predictor feature slots in the same order, with every

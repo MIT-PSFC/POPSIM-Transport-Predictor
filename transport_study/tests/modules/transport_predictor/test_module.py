@@ -16,6 +16,7 @@ from popsim.simulate import StepperType
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import RADIAL_DIM
+from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
     CoralFeatureNormalizer,
     ZScoreFeatureNormalizer,
@@ -53,6 +54,7 @@ from transport_study.modules.transport_predictor.sciml_torax import (
 from transport_study.signals import convert_to_working_units
 from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     HISTORY_LEN,
+    INPUT_SCALARS,
     N_HISTORY_STEPS,
     NE0,
     RHO,
@@ -264,6 +266,19 @@ def test_runaway_time_scale_output_keeps_profiles_moving(transformer_module):
         change_gradient_host = np.asarray(change_gradient)
         np.testing.assert_allclose(change_gradient_host[:n_rho], UNIFORM_TIMEBASE_DT / tau_limits_s[0], rtol=1e-12)
         np.testing.assert_allclose(change_gradient_host[n_rho:], UNIFORM_TIMEBASE_DT / tau_limits_s[1], rtol=1e-12)
+
+
+def test_collisionality_of_stored_energy_at_equal_temperatures():
+    """Collisionality of a stored energy is nu_star at T = W / (3 n V), half of the single-fluid estimate"""
+    inputs = Inputs(**INPUT_SCALARS)
+    energy_mhd_MJ = 0.15
+    temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, inputs.n_e_line_average_1e20, inputs.volume_approx)
+    nu_star_expected = plasma_parameters.nu_star(
+        temperature_keV, inputs.n_e_line_average_1e20, inputs.q_star, inputs.geometric_axis_r, inputs.minor_radius
+    )
+    nu_star_of_energy = inputs.nu_star_from_energy_mhd(energy_mhd_MJ)
+    # nu* falls as T^-2, so a halving left out or applied twice is a factor of 4
+    np.testing.assert_allclose(nu_star_of_energy, nu_star_expected, rtol=1e-5)
 
 
 @requires_sample_data

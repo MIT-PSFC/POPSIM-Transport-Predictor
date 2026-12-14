@@ -4,12 +4,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import xarray as xr
+from scipy.constants import epsilon_0, eV, m_p
 
 from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
     CORAL_DEGENERATE_STD_FRAC,
     CORAL_EIGVAL_FLOOR,
+    ENGINEERING_SLOTS,
     FEATURE_NORMALIZATIONS,
+    FEATURE_SET_SLOTS,
+    FEATURE_SETS,
     INPUT_NORMALIZATIONS,
     MIN_CORAL_SHOTS,
     N_FEATURES,
@@ -22,11 +26,15 @@ from transport_study.modules.normalization import (
     RawNormalizer,
     ZScoreFeatureNormalizer,
     ZScoreNormalizer,
+    energy_rate_MW,
     feature_fit_arrays,
+    feature_values,
     fit_coral_stats,
     flat_columns,
+    logged_feature_vector,
     make_feature_normalizer,
     make_normalizer,
+    stored_energy_bohm_time_s,
 )
 from transport_study.orchestration.organize_data import normalize_domain
 
@@ -402,3 +410,109 @@ def test_feature_fit_arrays_drops_unattributed_rows():
     np.testing.assert_array_equal(kept_features, features[mask_attributed])
     np.testing.assert_array_equal(shot_idx, np.repeat([0, 2, 3], ds.sizes["time_idx"]))
     np.testing.assert_array_equal(source_idx, np.repeat(ds["ds_source_idx"].values[[0, 2, 3]], ds.sizes["time_idx"]).astype(int))
+
+
+# Ranges of the 8 engineering inputs over the four devices, in the order of ENGINEERING_SLOTS
+ENGINEERING_RANGES = ((0.1, 1.2), (0.5, 7.5), (0.65, 1.7), (0.2, 0.6), (1.2, 1.8), (0.1, 2.5), (0.5, 12.0), (0.005, 0.8))
+N_PLASMAS = 16
+
+
+def _random_plasmas() -> jnp.ndarray:
+    """Heated plasmas as rows of the 8 engineering inputs, each input log-uniform over its range"""
+    rng = np.random.default_rng(11)
+    log_ranges = np.log(ENGINEERING_RANGES)
+    log_inputs = rng.uniform(log_ranges[:, 0], log_ranges[:, 1], size=(N_PLASMAS, len(ENGINEERING_SLOTS)))
+    return jnp.exp(log_inputs)
+
+
+def _logged_features(engineering_inputs: jnp.ndarray, feature_set: str) -> jnp.ndarray:
+    """Return the vector a network reads at one row of the 8 engineering inputs, the wall flag at 1"""
+    inputs = dict(zip(ENGINEERING_SLOTS, engineering_inputs, strict=True))
+    slot_values = feature_values(feature_set, **inputs, wall_flag=1.0)
+    return logged_feature_vector(slot_values)
+
+
+def test_bohm_slots_at_iter_baseline():
+    """Every slot of the Bohm sets at the ITER Q = 10 point of Verdoolaege et al. 2021 section 3.2, against values worked by hand
+
+    n = 9.06e19 [m^-3] and T = 8.6 [keV] at Ip 15 [MA], B_t 5.3 [T], R_geo 6.2 [m], a 2.0 [m], kappa_V 1.7, with 50 [MW] of power.
+    The paper gives beta_t 2.24 percent, and nu* 0.014 at q_cyl 1.94, which the slot takes at q_star instead.
+    rho* is at M = 2, the paper quotes 0.20 [1e-2] at M_eff = 2.5.
+    """
+    ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric = 15.0, 5.3, 6.2, 2.0, 1.7
+    n_e_1e20, temperature_keV, power_MW = 0.906, 8.6, 50.0
+    volume_m3 = 2.0 * np.pi**2 * geometric_axis_r * minor_radius**2 * elongation_volumetric
+    energy_mhd_MJ = 3.0 * n_e_1e20 * 1e20 * temperature_keV * 1e3 * eV * volume_m3 / 1e6
+    epsilon = minor_radius / geometric_axis_r
+    q_cyl = 5.0 * minor_radius**2 * b_geo * elongation_volumetric / (geometric_axis_r * ip_MA)
+    shaping_over_elongation = (1.0 + elongation_volumetric**2) / (2.0 * elongation_volumetric)
+    aspect_ratio_term = (1.17 - 0.65 * epsilon) / (1.0 - epsilon**2) ** 2
+    q_star = q_cyl * shaping_over_elongation * aspect_ratio_term
+    bohm_time_s = 16.0 * minor_radius**2 * b_geo / (temperature_keV * 1e3)
+
+    inputs = (ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric, n_e_1e20, power_MW, energy_mhd_MJ)
+    slot_values = {}
+    for feature_set in ("normalized-fgw", "normalized-debye", "normalized-atomic-metal"):
+        set_values = feature_values(feature_set, *inputs, wall_flag=1.0)
+        assert tuple(set_values) == FEATURE_SET_SLOTS[feature_set]
+        slot_values.update(set_values)
+
+    expected = {
+        "q_star": (q_star, 1e-6),
+        "epsilon": (epsilon, 1e-6),
+        "elongation_volumetric": (elongation_volumetric, 1e-6),
+        "rho_star_percent": (100.0 * np.sqrt(2.0 * m_p * 2.0 * temperature_keV * 1e3 / eV) / (b_geo * minor_radius), 1e-6),
+        "nu_star": (0.014 * q_star / 1.94, 0.04),
+        "beta_t_percent": (2.24, 0.005),
+        "bohm_heating_rate": (bohm_time_s * power_MW / energy_mhd_MJ, 1e-6),
+        "greenwald_fraction": (n_e_1e20 * np.pi * minor_radius**2 / ip_MA, 1e-6),
+        "debye_length_over_minor_radius": (np.sqrt(epsilon_0 * temperature_keV * 1e3 / (n_e_1e20 * 1e20 * eV)) / minor_radius, 1e-6),
+        "temperature_over_rydberg": (temperature_keV * 1e3 / 13.6057, 1e-5),
+        "wall_flag": (1.0, 0.0),
+    }
+    assert set(slot_values) == set(expected)
+    for slot, (expected_value, rtol) in expected.items():
+        np.testing.assert_allclose(slot_values[slot], expected_value, rtol=rtol, err_msg=slot)
+    bohm_time_computed_s = stored_energy_bohm_time_s(energy_mhd_MJ, n_e_1e20, b_geo, geometric_axis_r, minor_radius, elongation_volumetric)
+    np.testing.assert_allclose(bohm_time_computed_s, bohm_time_s, rtol=1e-6)
+    # The heating slot and the conversion of the output share one time unit:
+    # a network output of the slot less tau_B / tau_E is the energy balance dW/dt = P - W / tau_E
+    confinement_time_s = 3.7
+    bohm_rate = slot_values["bohm_heating_rate"] - bohm_time_s / confinement_time_s
+    energy_rate = energy_rate_MW(bohm_rate, energy_mhd_MJ, bohm_time_s)
+    np.testing.assert_allclose(energy_rate, power_MW - energy_mhd_MJ / confinement_time_s, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("feature_set", "expected_rank"),
+    [("engineering", 8), ("normalized-fgw", 8), ("normalized-debye", 8), ("normalized-atomic", 8), ("dimensionless", 7)],
+)
+def test_feature_set_spans_input_directions(feature_set, expected_rank):
+    """The 7 dimensionless slots leave one direction of the 8 inputs out, and each eighth slot restores it"""
+
+    def _features_of_log_inputs(log_inputs):
+        engineering_inputs = jnp.exp(log_inputs)
+        return _logged_features(engineering_inputs, feature_set)
+
+    jacobian_fn = jax.jacfwd(_features_of_log_inputs)
+    log_plasmas = jnp.log(_random_plasmas())
+    jacobians = jax.vmap(jacobian_fn)(log_plasmas)
+    ranks = np.linalg.matrix_rank(np.asarray(jacobians), tol=1e-6)
+    np.testing.assert_array_equal(ranks, expected_rank)
+
+
+@pytest.mark.parametrize("feature_set", FEATURE_SETS)
+def test_ohmic_plasma_features_and_gradients_finite(feature_set):
+    """No slot is logged or divided by the power, which is 0 in an ohmic plasma"""
+    plasmas = _random_plasmas()
+    power_idx = ENGINEERING_SLOTS.index("power_MW")
+    ohmic_plasmas = plasmas.at[:, power_idx].set(0.0)
+    features = jax.vmap(_logged_features, in_axes=(0, None))(ohmic_plasmas, feature_set)
+    jacobian_fn = jax.jacfwd(_logged_features)
+    jacobians = jax.vmap(jacobian_fn, in_axes=(0, None))(ohmic_plasmas, feature_set)
+    assert np.isfinite(features).all()
+    assert np.isfinite(jacobians).all()
+    # The batched call with a scalar wall flag gives the rows of the per-plasma calls
+    slot_values = feature_values(feature_set, *ohmic_plasmas.T, wall_flag=1.0)
+    features_batched = logged_feature_vector(slot_values)
+    np.testing.assert_allclose(features_batched, features, rtol=1e-6)

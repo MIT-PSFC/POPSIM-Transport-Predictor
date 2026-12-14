@@ -30,7 +30,6 @@ from popsim.cfspopcon_jax.current_drive import (
 from popsim.cfspopcon_jax.figures_of_merit import calc_coulomb_logarithm
 from popsim.cfspopcon_jax.geometry import calc_plasma_volume
 from popsim.cfspopcon_jax.radiated_power.inherent import calc_bremsstrahlung_radiation
-from popsim.math_utils import safe_log
 from scipy.constants import epsilon_0, eV, m_p, mu_0, physical_constants
 from transport_validation_datasets.machine import generic
 
@@ -121,33 +120,6 @@ def te_approx_keV(beta_tor, b0, n_e_line_average_1e20):
     return pressure_keV20 / n_e_line_average_1e20
 
 
-def _collisionality_over_coulomb_logarithm(temperature_keV, n_e_line_average_1e20, safety_factor, geometric_axis_r, epsilon):
-    """Return e^4 n q R_geo / (2 pi eps0^2 T^2 epsilon^1.5), the collisionality without its Coulomb logarithm
-
-    SI formula with the temperature in joules, rearranged so the physical constants
-    and unit conversions fold into python-float coefficients before touching the arrays.
-    float32 array intermediates would otherwise overflow (ne_m3 / te_J^2 ~ 1e49)
-    or underflow (eV^4 ~ 6.6e-76) and produce inf * 0 = nan.
-    """
-    temperature_eV = temperature_keV * 1e3
-    # e^4 / (2 pi eps0^2) * ne_m3 / te_J^2
-    collision_coeff = eV**2 / (2 * jnp.pi * epsilon_0**2) * 1e20
-    collision_term = collision_coeff * n_e_line_average_1e20 / temperature_eV**2
-    geometry_term = safety_factor * geometric_axis_r / (epsilon**1.5)
-    return collision_term * geometry_term
-
-
-def nu_star(te_keV, n_e_line_average_1e20, q_star, geometric_axis_r, epsilon):
-    """Characteristic collisionality, https://arxiv.org/pdf/2406.18442 eqn 2."""
-    te_eV = te_keV * 1e3
-    # Coulomb logarithm of debye_length over b90,
-    # log of 4 pi eps0^1.5 te_J^1.5 / (e^3 ne_m3^0.5) with te_J = te_eV * e
-    lambda_coeff = 4 * jnp.pi * epsilon_0**1.5 / (eV**1.5 * 1e10)
-    ln_lambda = safe_log(lambda_coeff * te_eV**1.5 / jnp.sqrt(n_e_line_average_1e20))
-    collisionality_term = _collisionality_over_coulomb_logarithm(te_keV, n_e_line_average_1e20, q_star, geometric_axis_r, epsilon)
-    return collisionality_term * ln_lambda
-
-
 def volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric):
     """Plasma volume [m^3] of a torus with an elliptic cross-section, V = 2 pi^2 R_geo a^2 kappa_V
 
@@ -214,20 +186,26 @@ def q_cylindrical(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volum
     return current_coeff * b_geo * minor_radius**2 * elongation_volumetric / (geometric_axis_r * ip_MA)
 
 
-def ion_collisionality(temperature_keV, n_e_line_average_1e20, q_cyl, geometric_axis_r, minor_radius):
+def nu_star(temperature_keV, n_e_line_average_1e20, safety_factor, geometric_axis_r, minor_radius):
     """Ion collision frequency over the bounce frequency of trapped particles, Verdoolaege et al. 2021 eq. 1c
 
-    nu* = e^2 / (2 pi 3^(3/2) eps0^2) ln Lambda n q_cyl R_geo^(5/2) / (T[eV]^2 a^(3/2)),
+    nu* = e^2 / (2 pi 3^(3/2) eps0^2) ln Lambda n q R_geo^(5/2) / (T[eV]^2 a^(3/2)),
     with ln Lambda = 30.9 - ln(n^(1/2) / T[eV]), n in [m^-3].
-    nu_star, the collisionality of the profile and transport features, is 3^(3/2) times this form
-    at q_star and the Coulomb logarithm of the Debye length over the 90 degree impact parameter.
+    T is the temperature at T_e = T_i, half of the pressure over the density.
+    The paper takes q_cyl as the safety factor q.
+
+    The constants and the 1e20 of the density fold into one python-float coefficient before touching the arrays:
+    a float32 n[m^-3] / eps0^2 ~ 1e42 would overflow.
     """
     n_e_m3 = n_e_line_average_1e20 * 1e20
     temperature_eV = temperature_keV * 1e3
     ln_lambda = calc_coulomb_logarithm(n_e_m3, temperature_eV)
     epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
-    collisionality_term = _collisionality_over_coulomb_logarithm(temperature_keV, n_e_line_average_1e20, q_cyl, geometric_axis_r, epsilon)
-    return collisionality_term * ln_lambda / 3.0**1.5
+    # e^2 x 1e20 [m^-3] / (2 pi 3^(3/2) eps0^2), the temperature in [eV]
+    collision_coeff = eV**2 * 1e20 / (2 * jnp.pi * 3.0**1.5 * epsilon_0**2)
+    collision_term = collision_coeff * n_e_line_average_1e20 / temperature_eV**2
+    geometry_term = safety_factor * geometric_axis_r / epsilon**1.5
+    return collision_term * geometry_term * ln_lambda
 
 
 def bohm_time_s(temperature_keV, b_geo, minor_radius):

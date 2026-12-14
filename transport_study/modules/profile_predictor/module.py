@@ -94,8 +94,13 @@ class DerivedPlasmaParameters:
         """Single-fluid temperature estimate <p> / n_e [keV] of a toroidal beta."""
         return plasma_parameters.te_approx_keV(beta_tor, self.b0, self.n_e_line_average_1e20)
 
-    def nu_star_of(self, te_keV: ArrayLike) -> ArrayLike:
-        return plasma_parameters.nu_star(te_keV, self.n_e_line_average_1e20, self.q_star, self.geometric_axis_r, self.epsilon)
+    def nu_star_of(self, te_approx_keV: ArrayLike) -> ArrayLike:
+        """Collisionality at a single-fluid temperature estimate <p> / n_e [keV], twice the temperature at T_e = T_i
+
+        The safety factor is q_star of the LCFS shape, where Verdoolaege et al. 2021 take q_cyl.
+        """
+        temperature_keV = te_approx_keV / 2.0
+        return plasma_parameters.nu_star(temperature_keV, self.n_e_line_average_1e20, self.q_star, self.geometric_axis_r, self.minor_radius)
 
 
 @chex.dataclass

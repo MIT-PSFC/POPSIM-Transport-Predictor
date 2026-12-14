@@ -494,8 +494,8 @@ POWER_BALANCE_COMPLETE_SIGNALS = (
 @pytest.mark.slow
 @pytest.mark.parametrize("device", sorted(DEVICE_PATHS))
 class TestVolumetricElongationOnStores:
-    def test_held_elongation_against_imas_elongation(self, device, request):
-        """Compare add_volumetric_elongation on every complete step of a store with the IMAS elongation and with the value of each step alone"""
+    def test_held_elongation_against_lcfs_elongation(self, device, request):
+        """Compare add_volumetric_elongation on every complete step of a store with the LCFS elongation and with the value of each step alone"""
         if not DEVICE_PATHS[device].exists():
             pytest.skip(f"No {device} store at {DEVICE_PATHS[device]}")
         # A dict keeps the first of each name in order
@@ -529,7 +529,7 @@ class TestVolumetricElongationOnStores:
 
         fig, ax = plt.subplots(figsize=(8.5, 4.5))
         ratios = {"held from fresh equilibria": ratio_held, "each step alone": ratio_step}
-        ratio_histogram(ax, ratios, "IMAS elongation / volumetric elongation", log_ratio=False)
+        ratio_histogram(ax, ratios, "LCFS elongation / volumetric elongation", log_ratio=False)
         ax.set_title(
             f"no value on {100 * share_without_value:.2f} percent of complete steps, "
             f"each step alone off by more than 10 percent on {100 * share_step_far:.2f} percent, "
