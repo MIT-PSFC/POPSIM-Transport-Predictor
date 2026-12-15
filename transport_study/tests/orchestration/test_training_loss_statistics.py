@@ -23,7 +23,7 @@ def test_target_scale_comes_from_its_training_shot_alone(synthetic_device_stores
             training_datasets=("cmod",),
             domain_adaptation_methods=("addition",),
             model_types=("dd-mlp",),
-            data_normalization_methods=("physics",),
+            data_normalization_methods=("normalized-fgw",),
             num_target_shots_options=(1,),
         )
     )

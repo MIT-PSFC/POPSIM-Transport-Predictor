@@ -51,6 +51,7 @@ from transport_study.modules.transport_predictor.sciml_torax import (
     TE_SEED_FLOOR_KEV,
     TransportPredictorSciMLTorax,
 )
+from transport_study.orchestration.organize_data import add_volumetric_elongation
 from transport_study.signals import convert_to_working_units
 from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     HISTORY_LEN,
@@ -292,7 +293,8 @@ def test_normalizer_fit_features():
     assert TRANSPORT_NN_INPUT_NAMES[-1] == "paux_norm"
 
     ds_sample = xr.open_dataset(SAMPLE_DIR / "cmod-low1.nc").isel(shot=slice(0, 40), time_idx=slice(0, 600, 3))
-    ds = convert_to_working_units(ds_sample)
+    ds_working = convert_to_working_units(ds_sample)
+    ds = add_volumetric_elongation(ds_working)
     source_idx_per_shot = np.zeros(ds.sizes["shot"])
     source_idx_per_shot[30:35] = 1.0  # the target, too few shots for a CORAL source but enough as the reference
     source_idx_per_shot[35:] = np.nan  # unattributed shots (NaN-padded concat)
@@ -318,6 +320,7 @@ def test_normalizer_fit_features():
         "geometric_axis_r",
         "minor_radius",
         "elongation",
+        "elongation_volumetric",
         "triangularity_upper",
         "triangularity_lower",
         "power_additional_MW",

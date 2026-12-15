@@ -16,6 +16,7 @@ from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
 from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
+    FEATURE_STAT_STAGES,
     FeatureNormalizer,
     feature_fit_arrays,
     flat_columns,
@@ -217,13 +218,14 @@ def nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
 def make_nn_input_normalizer(method: str, fit_ds: xr.Dataset | None, n_devices: int, target_idx: int) -> FeatureNormalizer:
     """Build the per-device stat stage over the 10 dimensionless nn_inputs.
 
+    method is one of FEATURE_NORMALIZATIONS, mapped to its stat stage.
     Thin wrapper around normalization.make_feature_normalizer
-    (which holds the method dispatch shared with the transport predictor),
+    (which holds the stage dispatch shared with the transport predictor),
     so fit_ds None yields identity statistics with the correct pytree structure
     for callers about to overwrite the buffers from a checkpoint.
     """
     fit_data = None if fit_ds is None else feature_fit_arrays(fit_ds, nn_input_matrix(fit_ds))
-    return make_feature_normalizer(method, fit_data, n_devices, N_NN_INPUTS, target_idx)
+    return make_feature_normalizer(FEATURE_STAT_STAGES[method], fit_data, n_devices, N_NN_INPUTS, target_idx)
 
 
 @chex.dataclass

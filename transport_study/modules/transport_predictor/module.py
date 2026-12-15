@@ -24,11 +24,13 @@ from transport_study.modules.attention_block import (
 )
 from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
+    FEATURE_STAT_STAGES,
     FeatureNormalizer,
     InputNormalizer,
     feature_fit_arrays,
     flat_columns,
     make_feature_normalizer,
+    variable_arrays,
 )
 from transport_study.modules.power_balance.module import PowerBalance
 
@@ -75,13 +77,11 @@ TRANSPORT_INPUT_VARS = (
     "geometric_axis_r",
     "minor_radius",
     "elongation",
+    "elongation_volumetric",
     "triangularity_upper",
     "triangularity_lower",
     "power_additional_MW",
 )
-
-# Dataset variables transport_nn_inputs is derived from, the beta-derived slots from the stored energy
-TRANSPORT_NN_INPUT_SOURCE_VARS = (*TRANSPORT_INPUT_VARS, "energy_mhd_MJ")
 
 # Measured profiles of the steps before a sample, attached by the dataloader of a case whose class lists them in HISTORY_VARS
 NE_HISTORY_VAR = f"n_e_1e20{HISTORY_VAR_SUFFIX}"
@@ -109,7 +109,8 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
     n_e_line_average_1e20: float  # Line-averaged electron density [10^20 m^-3]
     geometric_axis_r: float  # Geometric major radius [m]
     minor_radius: float  # Minor radius [m]
-    elongation: float  # Elongation
+    elongation: float  # Elongation of the LCFS
+    elongation_volumetric: float  # Elongation of the plasma volume, V / (2 pi^2 R a^2), read by the power balance submodule
     triangularity_upper: float  # Upper triangularity
     triangularity_lower: float  # Bottom triangularity
     power_additional_MW: float  # Auxiliary heating power [MW]
@@ -178,7 +179,7 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
             b_geo=self.b_geo,
             geometric_axis_r=self.geometric_axis_r,
             minor_radius=self.minor_radius,
-            elongation=self.elongation,
+            elongation_volumetric=self.elongation_volumetric,
             n_e_line_average_1e20=self.n_e_line_average_1e20,
             power_additional_MW=self.power_additional_MW,
             ds_source_idx=self.ds_source_idx,
@@ -212,6 +213,7 @@ _TRANSPORT_NN_INPUT_MATRIX_VARS = (
     "geometric_axis_r",
     "minor_radius",
     "elongation",
+    "elongation_volumetric",
     "triangularity_upper",
     "triangularity_lower",
     "power_additional_MW",
@@ -236,13 +238,14 @@ def transport_nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
 def make_transport_nn_input_normalizer(method: str, fit_ds: xr.Dataset | None, n_devices: int, target_idx: int) -> FeatureNormalizer:
     """Build the per-device stat stage over the 11 transport features.
 
+    method is one of FEATURE_NORMALIZATIONS, mapped to its stat stage.
     Thin wrapper around normalization.make_feature_normalizer (which holds the
-    method dispatch shared with the profile predictor), so fit_ds None yields
+    stage dispatch shared with the profile predictor), so fit_ds None yields
     identity statistics with the correct pytree structure for callers about to
     overwrite the buffers from a checkpoint.
     """
     fit_data = None if fit_ds is None else feature_fit_arrays(fit_ds, transport_nn_input_matrix(fit_ds))
-    return make_feature_normalizer(method, fit_data, n_devices, N_TRANSPORT_NN_INPUTS, target_idx)
+    return make_feature_normalizer(FEATURE_STAT_STAGES[method], fit_data, n_devices, N_TRANSPORT_NN_INPUTS, target_idx)
 
 
 def energy_mhd_from_profiles(ne20: Array, te_keV: Array, rho: Array, volume_m3: ArrayLike) -> ArrayLike:
@@ -383,23 +386,13 @@ LOG_TAU_MULTIPLIER_LIMIT = math.log(TAU_REF_S / UNIFORM_TIMEBASE_DT)
 LOG_TAU_MULTIPLIER_KNEE_WIDTH = 1.0
 
 
-def zeroed_linear(linear: eqx.nn.Linear) -> eqx.nn.Linear:
-    """Return the layer with a zero weight and a zero bias
-
-    As the last layer of a data-driven transport model it changes no profile point and gives both time scales TAU_REF_S,
-    so training starts from persistence.
-    """
-    zero_weight = jnp.zeros_like(linear.weight)
-    zero_bias = jnp.zeros_like(linear.bias)
-    return eqx.tree_at(lambda layer: (layer.weight, layer.bias), linear, (zero_weight, zero_bias))
-
-
 class TransportPredictorDataDriven(TransportPredictor):
     """Base of the data-driven transport models, which carry the profiles as state and predict their change
 
     Every model reads the normalized transport features of the step and the peak-normalized profiles with their two peaks,
     no n_e_line_average or te_approx scale, and its last layer gives 2 n_rho + 2 change outputs (advanced_profiles).
-    The last layer starts at zero (zeroed_linear), so an untrained model holds the measured profile.
+    The last layer starts at zero (model_types.zeroed_linear), so an untrained model holds the measured profile:
+    it changes no profile point and gives both time scales TAU_REF_S.
     The profiles are DISCRETE state: the simple-Euler stepper integrates only continuous state
     and takes a discrete field as the next state directly (see popsim.simulate._single_step),
     so each call returns the profiles of the next step and the model MUST run under a SIMPLE_EULER stepper.
@@ -521,8 +514,7 @@ class TransportPredictorEnv(ModuleTrainingEnv):
     def create_inputs(inputs: dict[str, ArrayLike]):
         # Top-level module inputs are always in physical units,
         # normalization happens inside the modules
-        if isinstance(inputs, xr.Dataset):
-            inputs = {var: inputs[var].data for var in inputs.data_vars}
+        inputs = variable_arrays(inputs)
         return Inputs(
             ip_MA=inputs["ip_MA"],
             b0=inputs["b0"],
@@ -531,6 +523,7 @@ class TransportPredictorEnv(ModuleTrainingEnv):
             geometric_axis_r=inputs["geometric_axis_r"],
             minor_radius=inputs["minor_radius"],
             elongation=inputs["elongation"],
+            elongation_volumetric=inputs["elongation_volumetric"],
             triangularity_upper=inputs["triangularity_upper"],
             triangularity_lower=inputs["triangularity_lower"],
             power_additional_MW=inputs["power_additional_MW"],

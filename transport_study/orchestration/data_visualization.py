@@ -349,14 +349,14 @@ class DataVisualizationBase:
 
     Adapts to an arbitrary number of source datasets and a single distinct target
     dataset, both read from `config.dataset_paths` / `config.target_device`.
-    Subclasses set STUDY_TYPE and VAR_GROUPS (input-variable pairs to plot per
-    normalization method), and FEATURE_SPACE when their models do not consume
-    the power balance inputs.
+    Subclasses set STUDY_TYPE and VAR_GROUPS (variable pairs to plot per feature set and stat stage),
+    and FEATURE_SPACE when their models do not consume the power balance inputs.
     """
 
     STUDY_TYPE: ClassVar[str]
-    VAR_GROUPS: ClassVar[dict[str, list[list[str]]]]
-    # Feature vector the physics* normalizations run on, see normalize_domain
+    # Variable pairs of each domain overlap figure, keyed by the (feature_set, stat_stage) of normalize_domain
+    VAR_GROUPS: ClassVar[dict[tuple[str, str], list[list[str]]]]
+    # Model family whose features normalize_domain builds
     FEATURE_SPACE: ClassVar[str] = "power_balance"
 
     @classmethod
@@ -503,22 +503,26 @@ class DataVisualizationBase:
         save_dir = Path(figure_dir) / "data_visualization" / "domain_overlap"
         colors = device_colors()
 
-        # Each study plots exactly the methods its VAR_GROUPS declares
-        methods = list(cls.VAR_GROUPS)
-        if all((save_dir / f"domain_overlap_{method}.png").exists() for method in methods):
+        # Each study plots exactly the feature sets and stat stages its VAR_GROUPS declares
+        figure_paths = {}
+        for feature_set, stat_stage in cls.VAR_GROUPS:
+            figure_name = feature_set if stat_stage == "none" else f"{feature_set}_{stat_stage}"
+            figure_paths[(feature_set, stat_stage)] = save_dir / f"domain_overlap_{figure_name}.png"
+        if all(fig_path.exists() for fig_path in figure_paths.values()):
             return
 
         combined = _combined_raw_dataset(cls.STUDY_TYPE)
 
-        for method in methods:
-            fig_path = save_dir / f"domain_overlap_{method}.png"
+        for (feature_set, stat_stage), fig_path in figure_paths.items():
             if fig_path.exists():
                 continue
+            method = feature_set if stat_stage == "none" else f"{feature_set}, {stat_stage}"
             try:
-                ds_norm = normalize_domain(combined.copy(deep=True), method=method, feature_space=cls.FEATURE_SPACE)
+                ds_combined = combined.copy(deep=True)
+                ds_norm = normalize_domain(ds_combined, feature_set, stat_stage, cls.FEATURE_SPACE)
                 domain_plot(
                     ds=ds_norm,
-                    var_groups=cls.VAR_GROUPS[method],
+                    var_groups=cls.VAR_GROUPS[(feature_set, stat_stage)],
                     title=f"Domain overlap ({method})",
                     save_path=fig_path,
                     source_colors=colors,

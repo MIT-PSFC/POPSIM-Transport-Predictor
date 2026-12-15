@@ -19,6 +19,7 @@ from transport_study.modules.transport_predictor.module import (
 from transport_study.modules.transport_predictor.trb import TransportPredictorTRB
 from transport_study.tests.datasets.synthetic_store import write_synthetic_store
 from transport_study.tests.modules.history_buffers import seeded_buffers
+from transport_study.tests.modules.random_layers import random_linear
 from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     N_HISTORY_STEPS,
     N_RHO,
@@ -29,7 +30,6 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     fresh_reservoir,
     make_inputs,
     make_observations,
-    random_linear,
 )
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 

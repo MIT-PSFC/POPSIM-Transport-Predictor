@@ -1,7 +1,6 @@
 """Synthetic C-Mod-like plasma and the small models the transport predictor tests share"""
 
 import equinox as eqx
-import jax
 import numpy as np
 import xarray as xr
 from popsim.ml.dataloading import (
@@ -32,6 +31,7 @@ from transport_study.modules.transport_predictor.sciml_torax import (
 from transport_study.modules.transport_predictor.train_configs import (
     make_transport_torax_config,
 )
+from transport_study.tests.modules.random_layers import random_linear
 
 RHO = np.asarray(RHO_GRID)
 N_RHO = len(RHO)
@@ -56,6 +56,7 @@ INPUT_SCALARS = {
     "geometric_axis_r": 0.68,
     "minor_radius": 0.22,
     "elongation": 1.6,
+    "elongation_volumetric": 1.5,
     "triangularity_upper": 0.35,
     "triangularity_lower": 0.45,
     "power_additional_MW": 2.0,
@@ -128,15 +129,6 @@ def small_torax(
     }
     normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
     return TransportPredictorSciMLTorax.init(model_types_by_transport_model[transport_model], model_init_config, RHO, normalizer, None)
-
-
-def random_linear(linear: eqx.nn.Linear, seed: int = 0) -> eqx.nn.Linear:
-    """Return the layer with a small random weight and bias, as training leaves the zero last layer of a data-driven model"""
-    key = jax.random.PRNGKey(seed)
-    key_weight, key_bias = jax.random.split(key)
-    weight = 0.1 * jax.random.normal(key_weight, linear.weight.shape)
-    bias = 0.1 * jax.random.normal(key_bias, linear.bias.shape)
-    return eqx.tree_at(lambda layer: (layer.weight, layer.bias), linear, (weight, bias))
 
 
 def with_random_head(

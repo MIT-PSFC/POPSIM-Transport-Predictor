@@ -62,10 +62,10 @@ def _model_train_specs() -> dict[str, ModelTrainSpec]:
         submodule_configs = (
             dict.fromkeys(("p_oh_predictor", "p_rad_predictor")) if MODEL_CLASS_BY_TYPE[model_type].TAKES_SUBMODULES else None
         )
-        spec = power_balance_train_spec(model_type, {}, "physics", None, False, False, submodule_configs)
+        spec = power_balance_train_spec(model_type, {}, "normalized-fgw", "none", None, False, False, submodule_configs)
         specs[f"{PowerBalanceStudy.STUDY_TYPE}-{model_type}"] = spec
     for model_type in COMPONENT_MODEL_TYPES:
-        specs[f"{PowerBalanceStudy.STUDY_TYPE}-{model_type}"] = scalar_submodule_train_spec(model_type, {}, "physics", None)
+        specs[f"{PowerBalanceStudy.STUDY_TYPE}-{model_type}"] = scalar_submodule_train_spec(model_type, {}, "normalized-fgw", "none", None)
     for model_type in PROFILE_MODEL_TYPES:
         specs[f"{ProfileStudy.STUDY_TYPE}-{model_type}"] = profile_train_spec(model_type, {}, "physics", None, False, "circular")
     for model_type, model_class in TRANSPORT_CLASS_BY_TYPE.items():
@@ -155,7 +155,7 @@ def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, model_t
             target_test_set_size=1,
             training_datasets=("cmod",),
             model_types=(model_type,),
-            data_normalization_methods=("physics",),
+            data_normalization_methods=("normalized-fgw",),
             domain_adaptation_methods=("none", "addition"),
             num_target_shots_options=(0, 1),
             model_sizes=("default", "half"),

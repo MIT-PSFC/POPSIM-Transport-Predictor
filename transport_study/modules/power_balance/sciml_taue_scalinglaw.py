@@ -6,24 +6,15 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from jaxtyping import Array, ArrayLike
-from popsim.math_utils import identity_clamp
 
 from transport_study.modules.normalization import InputNormalizer
-from transport_study.modules.power_balance.module import (
-    BOUND_CLAMP_WIDTH_FRAC,
-    TauePredictorOutputs,
-)
+from transport_study.modules.power_balance.module import TauePredictorOutputs
 from transport_study.modules.power_balance.p_oh.module import OhmicPower
 from transport_study.modules.power_balance.p_rad.module import RadiatedPower
 from transport_study.modules.power_balance.sciml_taue import (
-    MAX_TAUE,
-    MIN_TAUE,
     PowerBalanceSciMLTaue,
+    bound_taue,
 )
-
-# Width of the bend at the floor of the scaling-law tau_e clamp [s],
-# narrow so a tau_e of 20-50 [ms], where devices commonly sit, passes through unchanged
-TAUE_CLAMP_MIN_WIDTH = 0.001
 
 # Sharpness of the sigmoid L-H mode blend in the scaling law
 # a hard jnp.where switch would zero the gradient of the P_LH threshold coefficients
@@ -106,7 +97,7 @@ class TaueScalingLaw(eqx.Module):
         b_geo: float  # Vacuum toroidal field at the geometric axis [T]
         geometric_axis_r: float  # Major radius [m]
         minor_radius: float  # Minor radius [m]
-        elongation: float  # Elongation [-]
+        elongation_volumetric: float  # V / (2 pi^2 R_geo a^2) [-]
         n_e_line_average_1e20: float  # Electron density [10^20 m^-3]
         power_additional_MW: float
 
@@ -136,7 +127,7 @@ class TaueScalingLaw(eqx.Module):
         ne19 = jnp.clip(inp.n_e_line_average_1e20 * 10, 0.001, None)
         ne20 = jnp.clip(inp.n_e_line_average_1e20, 0.001, None)
         P_abs_MW = jnp.clip(inp.P_abs_MW, 0.001, None)
-        elongation = jnp.clip(inp.elongation, 0.001, None)
+        elongation = jnp.clip(inp.elongation_volumetric, 0.001, None)
         epsilon = jnp.clip(inp.epsilon, 0.001, None)
         geometric_axis_r = jnp.clip(inp.geometric_axis_r, 0.001, None)
 
@@ -159,12 +150,7 @@ class TaueScalingLaw(eqx.Module):
         lh_weight = jax.nn.sigmoid(LH_BLEND_SHARPNESS * (P_abs_MW / p_thresh - 1.0))
         taue = (1.0 - lh_weight) * taue_lmode + lh_weight * taue_hmode
 
-        # The clamp input is the physical scaling-law tau_e,
-        # returned unchanged between 2 [ms] and 0.72 [s], the knees of the clamp.
-        # A floor width of the range fraction would bend every tau_e below 81 [ms], where devices commonly sit.
-        # TaueNN keeps symmetric widths, its clamp input is a raw NN output
-        width_max = BOUND_CLAMP_WIDTH_FRAC * (MAX_TAUE - MIN_TAUE)
-        bounded = identity_clamp(taue, MIN_TAUE, MAX_TAUE, TAUE_CLAMP_MIN_WIDTH, width_max)
+        bounded = bound_taue(taue)
         taue_pred = bounded.squeeze()
 
         out = TauePredictorOutputs(
@@ -217,14 +203,14 @@ class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
             return coefficient_leaves
         return eqx.filter(self.taue_predictor, eqx.is_inexact_array)
 
-    def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike) -> TauePredictorOutputs:
+    def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike, energy_mhd_MJ: ArrayLike) -> TauePredictorOutputs:
         # The scaling law is dimensional physics, it MUST see physical units
         taue_predictor_inputs = TaueScalingLaw.Inputs(
             ip_MA=inputs.ip_MA,
             b_geo=inputs.b_geo,
             geometric_axis_r=inputs.geometric_axis_r,
             minor_radius=inputs.minor_radius,
-            elongation=inputs.elongation,
+            elongation_volumetric=inputs.elongation_volumetric,
             n_e_line_average_1e20=inputs.n_e_line_average_1e20,
             power_additional_MW=inputs.power_additional_MW,
             power_ohm_MW=power_ohm_MW,

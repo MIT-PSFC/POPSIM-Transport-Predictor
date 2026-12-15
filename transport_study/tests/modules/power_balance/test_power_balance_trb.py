@@ -32,6 +32,7 @@ from transport_study.modules.trb_utils import (
     make_grouped_exponential_adamw,
 )
 from transport_study.tests.modules.power_balance.small_models import (
+    DEVICE_NAMES,
     N_HISTORY_STEPS,
     SMALL_NN_CONFIG,
     make_submodules,
@@ -39,6 +40,7 @@ from transport_study.tests.modules.power_balance.small_models import (
     scalar_inputs,
     transformer_observations,
 )
+from transport_study.tests.modules.random_layers import random_linear
 
 ##################
 # Loss functions #
@@ -208,20 +210,18 @@ def test_structured_outputs_carry_submodule_predictions():
     inputs = scalar_inputs()
     state = PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.1))
 
-    expected_p_oh = p_oh(inputs).power_ohm_MW_pred
-    expected_p_rad = p_rad(inputs).power_radiated_MW_pred
+    expected_p_oh = p_oh(inputs, state.energy_mhd_MJ).power_ohm_MW_pred
+    expected_p_rad = p_rad(inputs, state.energy_mhd_MJ).power_radiated_MW_pred
 
-    raw_normalizer = make_normalizer("raw", None, 1, target_idx=0)
-    sciml = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, raw_normalizer, (p_oh, p_rad))
+    normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0)
+    sciml = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     scalinglaw = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, (p_oh, p_rad))
     for module in (sciml, scalinglaw):
         _, output = module(state, inputs)
         assert np.isclose(float(output.power_ohm_MW_pred), float(expected_p_oh))
         assert np.isclose(float(output.power_radiated_MW_pred), float(expected_p_rad))
 
-    # The models fed their own Wtot take a normalizer built with_energy
-    energy_normalizer = make_normalizer("zscore", None, 1, target_idx=0, with_energy=True)
-    mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, energy_normalizer, None)
+    mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, normalizer, None)
     _, output = mlp(state, inputs)
     assert np.isnan(float(output.power_ohm_MW_pred))
     assert np.isnan(float(output.power_radiated_MW_pred))
@@ -239,13 +239,33 @@ def test_structured_outputs_carry_submodule_predictions():
 
 def test_mlp_feeds_back_its_predicted_wtot():
     """The mlp's dW/dt depends on its own state, without that feedback a rollout is an open-loop integrator."""
-    mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, make_normalizer("raw", None, 1, target_idx=0), None)
+    normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0)
+    mlp_untrained = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, normalizer, None)
+    # A random last layer in place of the zero init, as training leaves it
+    last_layer_random = random_linear(mlp_untrained.nn.layers[-1])
+    mlp = eqx.tree_at(lambda module: module.nn.layers[-1], mlp_untrained, last_layer_random)
     inputs = scalar_inputs()
 
     state_dot_low, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.05)), inputs)
     state_dot_high, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.5)), inputs)
 
     assert float(state_dot_low.energy_mhd_MJ) != float(state_dot_high.energy_mhd_MJ)
+
+
+@pytest.mark.parametrize("feature_set", ["engineering", "normalized-fgw"])
+def test_untrained_data_driven_models_hold_stored_energy(feature_set):
+    """Last layer of the mlp and of the transformer head starts at zero, so dW/dt is 0 before any training step"""
+    normalizer = make_normalizer(feature_set, "none", None, DEVICE_NAMES, target_idx=0)
+    inputs = scalar_inputs()
+    mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, normalizer, None)
+    mlp_state_dot, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.3)), inputs)
+    assert float(mlp_state_dot.energy_mhd_MJ) == 0.0
+
+    transformer = make_transformer(random_head=False, feature_set=feature_set)
+    observations = transformer_observations(np.ones(N_HISTORY_STEPS, dtype=bool))
+    transformer_state = transformer.initial_state(observations)
+    transformer_state_dot, _ = transformer(transformer_state, inputs)
+    assert float(transformer_state_dot.energy_mhd_MJ) == 0.0
 
 
 #####################

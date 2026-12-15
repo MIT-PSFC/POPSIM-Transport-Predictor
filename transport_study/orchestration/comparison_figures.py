@@ -55,22 +55,55 @@ DA_LABELS = {
     "transfer_pretrain": "Transfer pretrain",
 }
 
+# The data_normalization values of every study: the methods of the profile study (normalization.FEATURE_NORMALIZATIONS)
+# and the feature sets of the power balance study (normalization.FEATURE_SETS), never drawn in one figure.
+# A -metal set is a lighter color of the hue of its plain set,
+# and any two of the 10 feature sets are at least 10 apart in OKLab x 100 under protanopia and deuteranopia,
+# and at least 17 apart under normal vision
 NORM_COLORS = {
-    "raw": "#ff4d4d",
     "physics": "#8dff36",
-    "zscore": "#0095ff",
-    "coral": "#ff60ec",
     "physics-coral": "#ffb52e",
     "physics-zscore": "#40e0d0",
+    "engineering": "#e60000",
+    "normalized-fgw": "#608062",
+    "normalized-debye": "#cc913d",
+    "normalized-atomic": "#b21ba6",
+    "dimensionless": "#0039e6",
+    "engineering-metal": "#ff73a2",
+    "normalized-fgw-metal": "#88e645",
+    "normalized-debye-metal": "#f6ff99",
+    "normalized-atomic-metal": "#c573ff",
+    "dimensionless-metal": "#73f3ff",
 }
 
 NORM_LABELS = {
-    "raw": "Raw",
     "physics": "Physics",
-    "zscore": "Z-score",
-    "coral": "CORAL",
     "physics-coral": "Physics CORAL",
     "physics-zscore": "Physics z-score",
+    "engineering": "Engineering",
+    "normalized-fgw": "Normalized, f_GW",
+    "normalized-debye": "Normalized, lambda_D / a",
+    "normalized-atomic": "Normalized, T / E_R",
+    "dimensionless": "Dimensionless",
+    "engineering-metal": "Engineering, wall flag",
+    "normalized-fgw-metal": "Normalized, f_GW, wall flag",
+    "normalized-debye-metal": "Normalized, lambda_D / a, wall flag",
+    "normalized-atomic-metal": "Normalized, T / E_R, wall flag",
+    "dimensionless-metal": "Dimensionless, wall flag",
+}
+
+# The stat stages of the power balance study (normalization.STAT_STAGES),
+# any two at least 16 apart in OKLab x 100 under protanopia and deuteranopia
+STAT_COLORS = {
+    "none": "#c0c0c0",
+    "zscore-local": "#0095ff",
+    "coral": "#ff8c1a",
+}
+
+STAT_LABELS = {
+    "none": "No stat stage",
+    "zscore-local": "Per-device z-score",
+    "coral": "CORAL",
 }
 
 # The target shot orders (see orchestration/target_shots.py)

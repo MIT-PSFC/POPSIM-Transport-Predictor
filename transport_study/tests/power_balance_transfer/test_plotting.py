@@ -21,7 +21,7 @@ def results_ds() -> xr.Dataset:
     one row per case along case_idx with the case-grid coords and err_E_D_S vars."""
     model_types = ["sciml-taue-scalinglaw", "sciml-taue-nn", "dd-mlp", "dd-transformer", "p_oh"]
     training_datasets = ["cmod", "exnihilo"]
-    normalizations = ["raw", "coral"]
+    normalizations = ["engineering", "normalized-fgw"]
     adaptations = ["none", "weighted", "addition", "transfer"]
     shots_options = [0, 1, 10]
 
@@ -33,19 +33,22 @@ def results_ds() -> xr.Dataset:
             continue
         if (da == "transfer" or td == "exnihilo") and shots == 0:
             continue
-        rows.append((mt, td, dn, da, False, shots, "ascending", False, "default", True))
+        rows.append((mt, td, dn, da, False, shots, "ascending", False, "default", True, "none"))
         # Without target shots every case takes the base order
         if shots > 0:
-            rows.append((mt, td, dn, da, False, shots, "spanning", False, "default", True))
+            rows.append((mt, td, dn, da, False, shots, "spanning", False, "default", True, "none"))
         # The child-study axes: frozen sciml submodules, sciml without a dedicated P_rad, and multiobjective transformers
         if mt.startswith("sciml"):
-            rows.append((mt, td, dn, da, True, shots, "ascending", False, "default", True))
-            rows.append((mt, td, dn, da, False, shots, "ascending", False, "default", False))
+            rows.append((mt, td, dn, da, True, shots, "ascending", False, "default", True, "none"))
+            rows.append((mt, td, dn, da, False, shots, "ascending", False, "default", False, "none"))
         if mt == "dd-transformer":
-            rows.append((mt, td, dn, da, False, shots, "ascending", True, "default", True))
+            rows.append((mt, td, dn, da, False, shots, "ascending", True, "default", True, "none"))
+        # The stat stage axis, a CORAL stage beside no stage where target shots train beside the sources
+        if da != "none" and td != "exnihilo" and shots > 0:
+            rows.append((mt, td, dn, da, False, shots, "ascending", False, "default", True, "coral"))
         # The model_size child axis, a half-size mlp beside the default size
         if mt == "dd-mlp":
-            rows.append((mt, td, dn, da, False, shots, "ascending", False, "half", True))
+            rows.append((mt, td, dn, da, False, shots, "ascending", False, "half", True, "none"))
 
     rng = np.random.default_rng(0)
     n = len(rows)
@@ -62,8 +65,9 @@ def results_ds() -> xr.Dataset:
             "multiobjective",
             "model_size",
             "dedicated_p_rad",
+            "stat_normalization",
         ),
-        range(10),
+        range(11),
         strict=True,
     ):
         ds = ds.assign_coords({coord_name: ("case_idx", [row[idx] for row in rows])})

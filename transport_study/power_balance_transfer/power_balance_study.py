@@ -14,7 +14,12 @@ from pydantic import Field
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
-from transport_study.modules.normalization import INPUT_NORMALIZATIONS, NORM_INPUT_VARS
+from transport_study.modules.normalization import (
+    FEATURE_SETS,
+    METAL_SUFFIX,
+    NORM_INPUT_VARS,
+    STAT_STAGES,
+)
 from transport_study.modules.power_balance.models import (
     COMPONENT_CLASS_BY_TYPE,
     COMPONENT_MODEL_TYPES,
@@ -50,6 +55,8 @@ from transport_study.power_balance_transfer.tables import SPEC as TABLE_SPEC
 # done inside the modules (transport_study.modules.normalization), so the
 # dataloader always pulls exactly these (the TRB adds ds_source_idx itself)
 POWER_BALANCE_INPUT_VARS = list(NORM_INPUT_VARS)
+# A p_oh or p_rad case trained alone also reads the measured stored energy, the state of the model that holds it as a submodule
+SCALAR_SUBMODULE_INPUT_VARS = [*POWER_BALANCE_INPUT_VARS, "energy_mhd_MJ"]
 
 # Every model type a case of this study can have, the prereq components included
 STUDY_MODEL_TYPES = (*MODEL_TYPES, *COMPONENT_MODEL_TYPES)
@@ -126,7 +133,7 @@ POWER_BALANCE_LOSS_DEFAULTS = {
 
 
 def scalar_submodule_train_spec(
-    submodule_type: str, dataloader_config_base: dict, data_normalization: str, domain_adaptation: str | None
+    submodule_type: str, dataloader_config_base: dict, data_normalization: str, stat_normalization: str, domain_adaptation: str | None
 ) -> ModelTrainSpec:
     """The spec of a p_oh or p_rad prereq case, the power balance study's and the transport study's pseudo-type's alike."""
     settings = SCALAR_SUBMODULE_SETTINGS[submodule_type]
@@ -135,7 +142,7 @@ def scalar_submodule_train_spec(
         dataloader_config={
             "target_vars": settings["target_vars"],
             "fresh_var": settings["fresh_var"],
-            "input_vars": POWER_BALANCE_INPUT_VARS,
+            "input_vars": SCALAR_SUBMODULE_INPUT_VARS,
             # The submodules load the power balance view
             "data_train_run_builder": POWER_BALANCE_TRB,
             **dataloader_config_base,
@@ -145,6 +152,7 @@ def scalar_submodule_train_spec(
             "model_type": submodule_type,
             **NN_INIT_DEFAULTS,
             "data_normalization": data_normalization,
+            "stat_normalization": stat_normalization,
             "domain_adaptation": domain_adaptation,
         },
         model_class=COMPONENT_CLASS_BY_TYPE[submodule_type],
@@ -156,6 +164,7 @@ def power_balance_train_spec(
     model_type: str,
     dataloader_config_base: dict,
     data_normalization: str,
+    stat_normalization: str,
     domain_adaptation: str | None,
     freeze_submodules: bool,
     multiobjective: bool,
@@ -191,6 +200,7 @@ def power_balance_train_spec(
     model_init_config = {
         "model_type": model_type,
         "data_normalization": data_normalization,
+        "stat_normalization": stat_normalization,
         "domain_adaptation": domain_adaptation,
         **model_class.model_init_defaults(model_type),
     }
@@ -227,9 +237,10 @@ class PowerBalanceStudy(Study):
     class Config(CaseGridConfig):
         # The different cases being compared in this study
         model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: MODEL_TYPES)
-        data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = Field(
-            default_factory=lambda: INPUT_NORMALIZATIONS
-        )
+        # Feature sets of the network inputs (normalization.FEATURE_SETS)
+        data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = Field(default_factory=lambda: FEATURE_SETS)
+        # Stat stages applied to the feature vector (normalization.STAT_STAGES)
+        stat_normalization_methods: Annotated[tuple[str, ...], CaseAxis("stat_normalization")] = Field(default_factory=lambda: ("none",))
         freeze_submodules_options: Annotated[tuple[bool, ...], CaseAxis("freeze_submodules")] = Field(default_factory=lambda: (False,))
         multiobjective_options: Annotated[tuple[bool, ...], CaseAxis("multiobjective")] = Field(default_factory=lambda: (False,))
         dedicated_p_rad_options: Annotated[tuple[bool, ...], CaseAxis("dedicated_p_rad")] = Field(default_factory=lambda: (True,))
@@ -238,15 +249,18 @@ class PowerBalanceStudy(Study):
         )
         # Hyperparameter tuning case configuration
         # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
-        hyperparam_data_normalization: str = "physics"
+        hyperparam_data_normalization: str = "normalized-fgw"
+        hyperparam_stat_normalization: str = "none"
         hyperparam_freeze_submodules: bool = False
         hyperparam_multiobjective: bool = False
         hyperparam_dedicated_p_rad: bool = True
 
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(STUDY_MODEL_TYPES),
-            "data_normalization_methods": INPUT_NORMALIZATIONS,
-            "hyperparam_data_normalization": INPUT_NORMALIZATIONS,
+            "data_normalization_methods": FEATURE_SETS,
+            "hyperparam_data_normalization": FEATURE_SETS,
+            "stat_normalization_methods": STAT_STAGES,
+            "hyperparam_stat_normalization": STAT_STAGES,
         }
 
     @dataclass
@@ -257,16 +271,24 @@ class PowerBalanceStudy(Study):
         - sciml-taue-scalinglaw: H89, H98 and P_LH scaling laws predict tau_e
         - sciml-taue-nn: a neural network predicts tau_e, the power balance does the rest
         - dd-mlp: an MLP predicts the stored-energy evolution from the inputs and its own predicted stored energy
-        - dd-transformer: one attention block over the stored energies and input features of the recent steps
+        - dd-transformer: one attention block over the input features of the recent steps
         - p_oh / p_rad: the submodule predictors, prereq cases of the sciml-taue-* types alone
 
-        data_normalization: the input normalization of the model's NN,
-        a POPSIM module fitted on the training data only (transport_study/modules/normalization.py)
-        - raw: Ip, Wtot and the rest in their working units
-        - physics: dimensionless parameters like q_star and f_G
-        - zscore: per-device zero mean and unit variance
+        data_normalization: the feature set the networks of the model read (normalization.FEATURE_SETS),
+        which also sets the unit of what they predict
+        - engineering: Ip, the stored energy, and the rest in their working units, predictions in physical units
+        - dimensionless: q_star, epsilon, the elongation, rho*, nu*, beta_t, and the heating rate per Bohm time,
+          predictions in units of the Bohm time
+        - normalized-fgw / normalized-debye / normalized-atomic: the dimensionless slots and one dimensional slot,
+          the Greenwald fraction, lambda_D / a, or T / E_R
+        - <set>-metal: the set and a wall flag, 1 on a metal-wall device
+
+        stat_normalization: the stage applied to the feature vector (normalization.STAT_STAGES),
+        fitted on the training data only.
+        Named stat_<stage> unless none
+        - none: the features as they are
+        - zscore-local: per-device zero mean and unit variance
         - coral: per-device covariance alignment to the target device (https://arxiv.org/abs/1612.01939)
-        - physics-coral / physics-zscore: the physics parameters followed by the per-device stage fitted on them
 
         freeze_submodules: whether the sciml-taue-* types keep their p_oh / p_rad submodules fixed in joint training,
         the alternative letting them drift from the measured powers toward a better Wtot
@@ -283,20 +305,24 @@ class PowerBalanceStudy(Study):
         """
 
         data_normalization: str
+        stat_normalization: str
         freeze_submodules: bool
         multiobjective: bool
         dedicated_p_rad: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
-        # Unfrozen submodules, single-objective training, and a dedicated P_rad are the defaults, so only the others show in the name
+        # No stat stage, unfrozen submodules, single-objective training, and a dedicated P_rad are the defaults,
+        # so only the others show in the name
         STR_TOKEN_FIELDS = (
             ("norm_", "data_normalization"),
+            ("stat_", "stat_normalization", "none"),
             ("freeze_", "freeze_submodules", False),
             ("mo_", "multiobjective", False),
             ("prad_", "dedicated_p_rad", True),
         )
         HYPERPARAM_FIELDS = (
             "data_normalization",
+            "stat_normalization",
             "domain_adaptation",
             "freeze_submodules",
             "multiobjective",
@@ -319,20 +345,38 @@ class PowerBalanceStudy(Study):
             multiobjective: bool = False,
             model_size: str = BASE_MODEL_SIZE,
             dedicated_p_rad: bool = True,
+            stat_normalization: str = "none",
         ):
             self.data_normalization = data_normalization
+            self.stat_normalization = stat_normalization
             self.freeze_submodules = freeze_submodules
             self.multiobjective = multiobjective
             self.dedicated_p_rad = dedicated_p_rad
             self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
 
-        def normalization_method(self) -> str | None:
-            return self.data_normalization
+        def stat_stage(self) -> str:
+            return self.stat_normalization
 
         def validate(self):
             super().validate()
-            if self.data_normalization not in INPUT_NORMALIZATIONS:
-                raise ValueError(f"Unknown data normalization method: {self.data_normalization}")
+            if self.data_normalization not in FEATURE_SETS:
+                raise ValueError(f"Unknown feature set: {self.data_normalization}")
+            if self.stat_normalization not in STAT_STAGES:
+                raise ValueError(f"Unknown stat stage: {self.stat_normalization}")
+
+        def is_impossible(self) -> bool:
+            # The wall flag is constant inside a device, so a per-device z-score sets it to 0 on every device,
+            # a duplicate of the set without the flag.
+            # CORAL passes the flag through unaligned, so its cases stay
+            duplicates_plain_set = self.data_normalization.endswith(METAL_SUFFIX) and self.stat_normalization == "zscore-local"
+            # CORAL is the identity without target shots to align to,
+            # so a case trained on the sources alone is a duplicate of the one without a stat stage
+            source_only = self.domain_adaptation is None and not self.training_data.exnihilo
+            duplicates_no_stat_stage = source_only and self.stat_normalization == "coral"
+            # The hyperparam case stays, every other case is built on it
+            if (duplicates_plain_set or duplicates_no_stat_stage) and not self.is_hyperparam_case():
+                return True
+            return super().is_impossible()
 
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:
@@ -405,7 +449,9 @@ class PowerBalanceStudy(Study):
 
     def model_train_spec(self, case: Case, dataloader_config_base: dict) -> ModelTrainSpec:
         if case.model_type in COMPONENT_MODEL_TYPES:
-            return scalar_submodule_train_spec(case.model_type, dataloader_config_base, case.data_normalization, case.domain_adaptation)
+            return scalar_submodule_train_spec(
+                case.model_type, dataloader_config_base, case.data_normalization, case.stat_normalization, case.domain_adaptation
+            )
         submodule_configs = None
         if case.model_type in MODEL_TYPES_WITH_SUBMODULES:
             submodule_configs = {"p_oh_predictor": self.make_submodule_config(case, "p_oh")}
@@ -415,6 +461,7 @@ class PowerBalanceStudy(Study):
             case.model_type,
             dataloader_config_base,
             case.data_normalization,
+            case.stat_normalization,
             case.domain_adaptation,
             case.freeze_submodules,
             case.multiobjective,

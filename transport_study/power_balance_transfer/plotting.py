@@ -35,6 +35,8 @@ from transport_study.orchestration.comparison_figures import (
     NORM_LABELS,
     ORDER_COLORS,
     ORDER_LABELS,
+    STAT_COLORS,
+    STAT_LABELS,
     SUBSET_LABELS,
     TD_COLORS,
     TD_LABELS,
@@ -73,6 +75,7 @@ LAYOUT = ComparisonLayout(
         "model_type",
         "training_data",
         "data_normalization",
+        "stat_normalization",
         "domain_adaptation",
         "freeze_submodules",
         "multiobjective",
@@ -84,6 +87,7 @@ LAYOUT = ComparisonLayout(
         "model_type": "{}",
         "training_data": "td_{}",
         "data_normalization": "norm_{}",
+        "stat_normalization": "stat_{}",
         "domain_adaptation": "da_{}",
         "freeze_submodules": "freeze_{}",
         "multiobjective": "mo_{}",
@@ -95,6 +99,7 @@ LAYOUT = ComparisonLayout(
         "model_type": MODEL_LABELS,
         "training_data": TD_LABELS,
         "data_normalization": NORM_LABELS,
+        "stat_normalization": STAT_LABELS,
         "domain_adaptation": DA_LABELS,
         "freeze_submodules": FREEZE_LABELS,
         "multiobjective": MULTIOBJECTIVE_LABELS,
@@ -123,7 +128,9 @@ SUBSET_LAYOUT = replace(
 COMPARISON_FAMILIES = (
     ComparisonFamily("training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, include_exnihilo=True),
     ComparisonFamily("model_comparison", "model_type", "Model comparison", MODEL_COLORS),
-    ComparisonFamily("data_normalization_comparison", "data_normalization", "Data normalization comparison", NORM_COLORS),
+    ComparisonFamily("data_normalization_comparison", "data_normalization", "Feature set comparison", NORM_COLORS),
+    # Only renders in a study that varies the stat stage
+    ComparisonFamily("stat_normalization_comparison", "stat_normalization", "Stat stage comparison", STAT_COLORS, min_series=2),
     # The no-adaptation baseline only exists at num_target_shots = 0 for non-exnihilo training data,
     # so it typically shows up as a single point rather than a trend
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),

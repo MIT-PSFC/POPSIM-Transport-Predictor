@@ -4,7 +4,7 @@ import pytest
 
 from transport_study.modules.normalization import (
     CoralFeatureNormalizer,
-    RawNormalizer,
+    make_normalizer,
 )
 from transport_study.modules.power_balance.p_oh.module import OhmicPower
 from transport_study.modules.power_balance.p_rad.module import RadiatedPower
@@ -40,9 +40,10 @@ def transformer_module() -> TransportPredictorTransformer:
 @pytest.fixture(scope="module")
 def sciml_module() -> TransportPredictorSciMLTaueShape:
     small_nn_config = {"nn_width": 4, "nn_depth": 1}
-    p_oh = OhmicPower.init("p_oh", {**small_nn_config, "prng_seed": 0}, RawNormalizer())
-    p_rad = RadiatedPower.init("p_rad", {**small_nn_config, "prng_seed": 1}, RawNormalizer())
-    power_balance = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", {**small_nn_config, "prng_seed": 42}, RawNormalizer(), (p_oh, p_rad))
+    normalizer = make_normalizer("normalized-fgw", "none", None, ("cmod", "mast"), target_idx=1)
+    p_oh = OhmicPower.init("p_oh", {**small_nn_config, "prng_seed": 0}, normalizer)
+    p_rad = RadiatedPower.init("p_rad", {**small_nn_config, "prng_seed": 1}, normalizer)
+    power_balance = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", {**small_nn_config, "prng_seed": 42}, normalizer, (p_oh, p_rad))
     profile_normalizer = CoralFeatureNormalizer.identity(2, N_NN_INPUTS)
     # No fit data: the shapes are the zero skeleton a restore fills, which the selection and state tests never evaluate
     profile_init_config = {**small_nn_config, "prng_seed": 0, "n_shapes": 3, "in_size": N_NN_INPUTS}

@@ -1,40 +1,53 @@
 """Tests of the tau_e power balance step, with and without a dedicated P_rad"""
 
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from transport_study.modules.normalization import make_normalizer
+from transport_study.modules.normalization import (
+    make_normalizer,
+    stored_energy_bohm_time_s,
+)
 from transport_study.modules.power_balance.module import (
     FREEZABLE_SUBMODULES,
     PowerBalance,
 )
-from transport_study.modules.power_balance.sciml_taue_nn import PowerBalanceSciMLTaueNN
+from transport_study.modules.power_balance.sciml_taue import bound_taue
+from transport_study.modules.power_balance.sciml_taue_nn import (
+    BOHM_MULTIPLE_START,
+    PowerBalanceSciMLTaueNN,
+)
 from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     PowerBalanceSciMLTaueScalingLaw,
 )
 from transport_study.tests.modules.power_balance.small_models import (
+    DEVICE_NAMES,
+    INPUT_SCALARS,
     SMALL_NN_CONFIG,
     make_submodules,
     scalar_inputs,
 )
 
+# A Bohm set, whose untrained networks start near the measured tau_e and powers
+FEATURE_SET = "normalized-fgw"
+
 
 def _tau_e_models(submodules: tuple) -> list[PowerBalance]:
-    raw_normalizer = make_normalizer("raw", None, 1, target_idx=0)
+    normalizer = make_normalizer(FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0)
     return [
-        PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, raw_normalizer, submodules),
+        PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, submodules),
         PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, submodules),
     ]
 
 
 def test_step_without_dedicated_p_rad_drops_only_radiated_power():
     """Both steps share P_oh and tau_e, so their dW/dt differ by the predicted P_rad alone"""
-    p_oh, p_rad = make_submodules()
+    p_oh, p_rad = make_submodules(FEATURE_SET)
     inputs = scalar_inputs()
-    # Small enough that Wtot / tau_e of the untrained tau_e network keeps dW/dt between the knees of its bound
-    state = PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.01))
-    p_rad_output = p_rad(inputs)
+    # Where the untrained powers and Wtot / tau_e keep dW/dt between the knees of its bound
+    state = PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.3))
+    p_rad_output = p_rad(inputs, state.energy_mhd_MJ)
     power_radiated_MW = float(p_rad_output.power_radiated_MW_pred)
     assert power_radiated_MW > 0.1
 
@@ -57,7 +70,7 @@ def test_step_without_dedicated_p_rad_drops_only_radiated_power():
 
 
 def test_trainable_leaves_without_dedicated_p_rad_hold_no_p_rad():
-    p_oh, _ = make_submodules()
+    p_oh, _ = make_submodules(FEATURE_SET)
     for model in _tau_e_models((p_oh, None)):
         trainable = model.trainable_leaves(transfer=False, freeze_submodules=[])
         assert sorted(trainable) == ["p_oh_predictor", "taue_predictor"]
@@ -67,3 +80,35 @@ def test_trainable_leaves_without_dedicated_p_rad_hold_no_p_rad():
         taue_leaves = model.taue_trainable_leaves(transfer=True)
         transfer_leaves = model.trainable_leaves(transfer=True, freeze_submodules=[])
         assert len(transfer_leaves) == len(taue_leaves) + 2
+
+
+def test_bohm_taue_network_starts_at_multiple_of_bohm_time():
+    """Under a Bohm feature set a zero network output gives tau_e = BOHM_MULTIPLE_START Bohm times at the state stored energy"""
+    submodules = make_submodules(FEATURE_SET)
+    normalizer = make_normalizer(FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0)
+    model = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, submodules)
+    last_layer = model.taue_predictor.nn.layers[-1]
+    model = eqx.tree_at(
+        lambda m: (m.taue_predictor.nn.layers[-1].weight, m.taue_predictor.nn.layers[-1].bias),
+        model,
+        (jnp.zeros_like(last_layer.weight), jnp.zeros_like(last_layer.bias)),
+    )
+    inputs = scalar_inputs()
+    energy_mhd_MJ = 1.0
+    state = PowerBalance.State(energy_mhd_MJ=jnp.asarray(energy_mhd_MJ))
+
+    _, output = model(state, inputs)
+
+    bohm_time_s = stored_energy_bohm_time_s(
+        energy_mhd_MJ,
+        INPUT_SCALARS["n_e_line_average_1e20"],
+        INPUT_SCALARS["b_geo"],
+        INPUT_SCALARS["geometric_axis_r"],
+        INPUT_SCALARS["minor_radius"],
+        INPUT_SCALARS["elongation_volumetric"],
+    )
+    taue_expected_s = bound_taue(BOHM_MULTIPLE_START * bohm_time_s)
+    # Inside the bounds of tau_e, so the product is returned unchanged
+    assert 0.01 < float(taue_expected_s) < 0.5
+    np.testing.assert_allclose(output.P_cond_MW, energy_mhd_MJ / taue_expected_s, rtol=1e-6)
+    np.testing.assert_allclose(taue_expected_s, BOHM_MULTIPLE_START * bohm_time_s, rtol=1e-9)

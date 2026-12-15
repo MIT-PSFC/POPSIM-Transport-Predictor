@@ -1,38 +1,29 @@
-"""Input normalization implemented as POPSIM modules.
+"""Input normalization implemented as POPSIM modules
 
-Each normalizer maps the 7 physical power-balance inputs (NORM_INPUT_VARS) to 7 NN-ready features.
-Dimensionality is maintained so no new information is provided.
-Stats-bearing methods (zscore, coral, and their physics- variants) are fitted
-from TRAINING data only, at model_init time, and store their statistics as
-frozen buffers on the module.
-The arrays live in the pytree (so they checkpoint and restore with the model,
-which is what carries source-fitted stats through transfer learning), but the
-trainable selectors never include them so they are never updated by the
-optimizer.
-
-Methods:
-- raw: identity, features are the physical values
-- physics: dimensionless / device-invariant combinations computed in-graph
-- zscore: per-device zero mean and unit variance
-- coral: per-device covariance alignment to the target device covariance
-  (https://arxiv.org/abs/1612.01939)
-- physics-coral: the physics transform followed by CORAL alignment fitted in
-  the dimensionless physics feature space
-- physics-zscore: the physics transform followed by a per-device z-score
-  fitted in the dimensionless physics feature space
-
-The power balance mlp also normalizes its own state, the stored energy, as an 8th slot
-(normalize_with_energy, a normalizer built with_energy),
-and energy_rate_scale maps its network output back to dW/dt.
-
-organize_data.normalize_domain (data visualization) is a thin wrapper around
-the fit/apply helpers in this file, so the visualized feature spaces are the
-ones the models actually consume.
-
-Feature sets (FEATURE_SETS, feature_values, logged_feature_vector) are the network inputs of the power balance family:
-the engineering inputs, their dimensionless combinations, and three sets between the two,
+The power balance family reads its network inputs through an InputNormalizer:
+the slots of a feature set (FEATURE_SETS, feature_values, logged_feature_vector),
+computed in-graph from the 7 measured inputs (NORM_INPUT_VARS) and the stored energy,
+then a per-device stat stage over that vector (STAT_STAGES).
+The feature sets are the engineering inputs, their dimensionless combinations, and three sets between the two,
 each with an optional wall flag.
 Under every set but the engineering ones a network predicts in units of the Bohm time (energy_rate_MW).
+
+The profile and transport predictors build their dimensionless feature vector themselves
+and hold the stat stage alone (make_feature_normalizer, FEATURE_STAT_STAGES).
+
+Stat stages:
+- none: the features unchanged
+- zscore-local: per-device zero mean and unit variance
+- zscore-global: global zero mean and unit variance
+- coral: per-device covariance alignment to the target device covariance (https://arxiv.org/abs/1612.01939)
+
+The statistics are fitted from TRAINING data only, at model_init time, and stored as frozen buffers on the module.
+The arrays live in the pytree, so they checkpoint and restore with the model,
+which is what carries source-fitted statistics through transfer learning,
+but the trainable selectors never include them, so the optimizer never updates them.
+
+organize_data.normalize_domain (data visualization) calls the fit and apply helpers of this file,
+so the visualized feature spaces are the ones the models consume.
 """
 
 from __future__ import annotations
@@ -40,38 +31,37 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import chex
-import jax
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from loguru import logger
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from jaxtyping import ArrayLike
-from popsim.cfspopcon_jax.geometry import calc_plasma_surface_area
 from popsim.module_base import TimeIndepModule
 
 from transport_study.modules import plasma_parameters
 
+# The measured inputs of every power balance model
 NORM_INPUT_VARS = (
     "ip_MA",
     "b_geo",
     "geometric_axis_r",
     "minor_radius",
-    "elongation",
+    "elongation_volumetric",
     "n_e_line_average_1e20",
     "power_additional_MW",
 )
-N_FEATURES = len(NORM_INPUT_VARS)
-# The stored energy, the 8th slot of a normalizer built with_energy
-ENERGY_VAR = "energy_mhd_MJ"
-# Time unit [s] of the dW/dt output of the methods that normalize the stored energy,
-# ~tau_E on C-Mod and MAST so the network output sits near 1
-TAU_REF_S = 0.03
+# Floor of the stored energy [MJ] a feature or a physics term is computed at, the temperature slots divide by it
+MIN_WTOT_MJ = 0.001
 
 # A feature whose within-device spread is below this fraction of the target spread
 # is treated as constant for that device.
 # Whitening it would amplify measurement noise by more than 1/frac, so it keeps the identity slot.
+# TODO(ZanderKeith): This treatment sometimes fails for W on TCV, for some reason. MUST revisit handling!
 CORAL_DEGENERATE_STD_FRAC = 0.05
 # Eigenvalue floor for the device and target covariances in target-std units.
 # On the device side it guards non-axis-aligned degeneracy (collinear features) the same way,
@@ -85,17 +75,17 @@ CORAL_EIGVAL_FLOOR = CORAL_DEGENERATE_STD_FRAC**2
 # The target is exempt: its few-shot statistics are poor but still the alignment reference.
 MIN_CORAL_SHOTS = 8
 
-# Methods that align every device to the target device's covariance (see fit_coral_stats)
-CORAL_NORMALIZATIONS = ("coral", "physics-coral")
-# Methods whose per-device statistics are fitted from data
-# Their transfer cases pretrain through a dedicated transfer_pretrain prereq
-# case whose stats are fitted on the combined historic + target data and
-# inherited via the checkpoint restore (see Study.Case.transfer_pretrain_case)
-# physics-zscore doubles as the profile/transport feature-stage method (a
-# z-score over the predictor's dimensionless nn_inputs, see
-# ZScoreFeatureNormalizer) and as the power-balance InputNormalizer
-# method PhysicsZScoreNormalizer
-STAT_NORMALIZATIONS = ("zscore", "physics-zscore", *CORAL_NORMALIZATIONS)
+# Per-device stages applied to a feature vector, see make_feature_normalizer
+STAT_STAGES = ("none", "zscore-local", "zscore-global", "coral")
+# Stat stages whose per-device statistics are fitted from data.
+# Their transfer cases pretrain through a dedicated transfer_pretrain prereq case,
+# whose statistics are fitted on the historic and target data together
+# and inherited through the checkpoint restore (see Study.Case.transfer_pretrain_case)
+FITTED_STAT_STAGES = ("zscore-local", "zscore-global", "coral")
+# Stat stage of each method of the profile and transport studies,
+# whose models normalize their dimensionless feature vector themselves and hold the stat stage alone
+FEATURE_STAT_STAGES = {"physics": "none", "physics-coral": "coral", "physics-zscore": "zscore-local"}
+FEATURE_NORMALIZATIONS = tuple(FEATURE_STAT_STAGES)
 
 
 # Slots of the engineering feature set: the measured inputs, a power, and the stored energy
@@ -141,6 +131,8 @@ FEATURE_SET_SLOTS = {
     **{feature_set + METAL_SUFFIX: (*slots, WALL_FLAG_SLOT) for feature_set, slots in _PLAIN_FEATURE_SET_SLOTS.items()},
 }
 FEATURE_SETS = tuple(FEATURE_SET_SLOTS)
+# Longest feature vector, the narrowest hidden layer a sized network of the family takes
+MAX_FEATURE_COUNT = max(len(slots) for slots in FEATURE_SET_SLOTS.values())
 # Sets whose networks predict in units of the Bohm time, every set but the two engineering ones
 BOHM_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if not feature_set.startswith("engineering"))
 # Slots a network reads through a logarithm.
@@ -257,208 +249,22 @@ def energy_rate_MW(bohm_rate: ArrayLike, energy_mhd_MJ: ArrayLike, bohm_time_s: 
     return energy_mhd_MJ / bohm_time_s * bohm_rate
 
 
-class InputNormalizer(TimeIndepModule):
-    """Base class mapping the 7 physical inputs to 7 NN features.
-
-    ds_source_idx selects the per-device statistics for stats-bearing methods
-    (the global device index from config.ds_source_to_idx), raw and physics
-    ignore it.
-    """
-
-    @chex.dataclass
-    class Inputs:
-        ip_MA: float
-        b_geo: float
-        geometric_axis_r: float
-        minor_radius: float
-        elongation: float
-        n_e_line_average_1e20: float
-        power_additional_MW: float
-        ds_source_idx: float
-
-    @chex.dataclass
-    class Output:
-        ip_MA: float
-        b_geo: float
-        geometric_axis_r: float
-        minor_radius: float
-        elongation: float
-        n_e_line_average_1e20: float
-        power_additional_MW: float
-
-        def to_vec(self) -> jnp.ndarray:
-            return jnp.stack(
-                [
-                    self.ip_MA,
-                    self.b_geo,
-                    self.geometric_axis_r,
-                    self.minor_radius,
-                    self.elongation,
-                    self.n_e_line_average_1e20,
-                    self.power_additional_MW,
-                ]
-            )
-
-    @staticmethod
-    def input_vec(inputs: InputNormalizer.Inputs) -> jnp.ndarray:
-        """The 7 physical inputs stacked in NORM_INPUT_VARS order."""
-        return jnp.stack(
-            [
-                inputs.ip_MA,
-                inputs.b_geo,
-                inputs.geometric_axis_r,
-                inputs.minor_radius,
-                inputs.elongation,
-                inputs.n_e_line_average_1e20,
-                inputs.power_additional_MW,
-            ]
-        )
-
-    @classmethod
-    def inputs_from_dict(cls, data: dict[str, ArrayLike] | xr.Dataset) -> InputNormalizer.Inputs:
-        """Build Inputs from dataset variables keyed by their NORM_INPUT_VARS names."""
-        if isinstance(data, xr.Dataset):
-            data = {var: data[var].data for var in data.data_vars}
-        return cls.Inputs(
-            ip_MA=data["ip_MA"],
-            b_geo=data["b_geo"],
-            geometric_axis_r=data["geometric_axis_r"],
-            minor_radius=data["minor_radius"],
-            elongation=data["elongation"],
-            n_e_line_average_1e20=data["n_e_line_average_1e20"],
-            power_additional_MW=data["power_additional_MW"],
-            ds_source_idx=data["ds_source_idx"],
-        )
-
-    def _normalize_vec(self, vec: jnp.ndarray, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        raise NotImplementedError
-
-    def normalize_with_energy(self, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
-        """The 7 normalized inputs followed by the normalized stored energy, from a normalizer built with_energy."""
-        input_vec = self.input_vec(inputs)
-        vec = jnp.append(input_vec, energy_mhd_MJ)
-        return self._normalize_vec(vec, inputs.ds_source_idx)
-
-    def energy_rate_scale(self, inputs: Inputs) -> ArrayLike:
-        """dW/dt [MW] per unit of a network output predicting it.
-
-        Methods that keep the stored energy in MJ (raw, coral) take the output in MW.
-        The others take it in their normalized energy units per TAU_REF_S.
-        """
-        return 1.0
-
-    def __call__(self, inputs: Inputs) -> Output:
-        vec = self.input_vec(inputs)
-        out = self._normalize_vec(vec, inputs.ds_source_idx)
-        return self.Output(
-            ip_MA=out[0],
-            b_geo=out[1],
-            geometric_axis_r=out[2],
-            minor_radius=out[3],
-            elongation=out[4],
-            n_e_line_average_1e20=out[5],
-            power_additional_MW=out[6],
-        )
-
-
-class RawNormalizer(InputNormalizer):
-    """Identity, features are the raw physical values."""
-
-    def _normalize_vec(self, vec: jnp.ndarray, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        return vec
-
-
-# Names of the physics_feature_vec output slots, in order
-PHYSICS_FEATURE_NAMES = (
-    "ip_MA",
-    "q_star",
-    "epsilon",
-    "aB0",
-    "elongation",
-    "f_G",
-    "surface_power_density",
-)
-
-
-def energy_at_unit_beta_n_MJ(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation):
-    """Stored energy [MJ] at beta_N = 1, the energy unit of the physics methods.
-
-    b_geo stands in for b0, the power balance inputs carry no b0.
-    """
-    volume_m3 = plasma_parameters.volume_approx(geometric_axis_r, minor_radius, elongation)
-    return plasma_parameters.energy_mhd_MJ_from_beta_tor_norm(1.0, volume_m3, minor_radius, b_geo, ip_MA)
-
-
-def physics_energy_unit_MJ(inputs: InputNormalizer.Inputs) -> ArrayLike:
-    """energy_at_unit_beta_n_MJ at the physical inputs."""
-    return energy_at_unit_beta_n_MJ(inputs.ip_MA, inputs.b_geo, inputs.geometric_axis_r, inputs.minor_radius, inputs.elongation)
-
-
-def physics_energy_rate_scale(inputs: InputNormalizer.Inputs) -> ArrayLike:
-    """dW/dt [MW] per unit rate of the beta_N slot, one beta_N of stored energy per TAU_REF_S."""
-    energy_unit_MJ = physics_energy_unit_MJ(inputs)
-    return energy_unit_MJ / TAU_REF_S
-
-
-def physics_feature_vec(vec: jnp.ndarray) -> jnp.ndarray:
-    """The dimensionless physics features for a stacked 7-input vector, or 8 with the stored energy.
-
-    Slot mapping (slot name -> feature):
-    - ip_MA                  -> ip_MA (kept raw, sufficiently device-invariant)
-    - b_geo                  -> q_star (zero triangularity, consistent with H89/H98)
-    - geometric_axis_r       -> epsilon = minor_radius / geometric_axis_r
-    - minor_radius           -> aB0 = minor_radius * b_geo (dimensional, but the dimensionless
-                                alternatives like normalized gyroradius need a temperature,
-                                which the scaling-law baselines do not have.
-                                A fair comparison keeps the same information budget)
-    - elongation             -> elongation
-    - n_e_line_average_1e20  -> Greenwald fraction f_G
-    - power_additional_MW    -> P_aux / plasma surface area
-    - energy_mhd_MJ (8th)    -> beta_N, the stored energy over energy_at_unit_beta_n_MJ
-    """
-    ip_ma, b_geo, r_geo, a_minor, kappa, ne20, p_aux = vec[:N_FEATURES]
-    epsilon = plasma_parameters.inverse_aspect_ratio(a_minor, r_geo)
-    no_triangularity = jnp.zeros_like(epsilon)
-    q_star = plasma_parameters.q_star(ip_ma, b_geo, r_geo, a_minor, kappa, no_triangularity, no_triangularity)
-    f_g = plasma_parameters.greenwald_fraction(ne20, ip_ma, a_minor)
-    a_b0 = plasma_parameters.a_b0(a_minor, b_geo)
-    surface_area = calc_plasma_surface_area(r_geo, epsilon, kappa)
-    surface_power_density = p_aux / surface_area
-    features = [ip_ma, q_star, epsilon, a_b0, kappa, f_g, surface_power_density]
-    if vec.shape[0] > N_FEATURES:
-        energy_unit_MJ = energy_at_unit_beta_n_MJ(ip_ma, b_geo, r_geo, a_minor, kappa)
-        features.append(vec[N_FEATURES] / energy_unit_MJ)
-    return jnp.stack(features)
-
-
-class PhysicsNormalizer(InputNormalizer):
-    """Dimensionless / device-invariant features computed in-graph.
-
-    Stateless, nothing is fitted. See physics_feature_vec for the slot
-    mapping.
-    """
-
-    def _normalize_vec(self, vec: jnp.ndarray, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        return physics_feature_vec(vec)
-
-    def energy_rate_scale(self, inputs: InputNormalizer.Inputs) -> ArrayLike:
-        return physics_energy_rate_scale(inputs)
-
-
 def fit_z_score_stats(features: np.ndarray, source_idx: np.ndarray, n_devices: int) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Per-device mean/std from an (N, F) feature matrix.
 
-    Per-feature statistics ignore NaNs independently (z-scoring is
-    elementwise, so incomplete rows still contribute their valid entries).
+    Per-feature statistics ignore the entries that are not finite independently
+    (z-scoring is elementwise, so incomplete rows still contribute their valid entries).
     Devices absent from the data keep the identity row (mean 0, std 1), as do
     features with zero or undefined spread.
     """
     n_features = features.shape[1]
     means = np.zeros((n_devices, n_features))
     stds = np.ones((n_devices, n_features))
+    mask_finite = np.isfinite(features)
+    features_finite = np.where(mask_finite, features, np.nan)
     for device_val in np.unique(source_idx):
         device = int(device_val)
-        rows = features[source_idx == device]
+        rows = features_finite[source_idx == device]
         with np.errstate(all="ignore"):
             mean = np.nanmean(rows, axis=0)
             std = np.nanstd(rows, axis=0)
@@ -473,65 +279,6 @@ def apply_z_score(vec: jnp.ndarray, ds_source_idx: ArrayLike, means: jnp.ndarray
     mean = jnp.take(means, idx, axis=0)
     std = jnp.take(stds, idx, axis=0)
     return (vec - mean) / std
-
-
-class ZScoreNormalizer(InputNormalizer):
-    """Per-device zero mean, unit variance of the 7 inputs.
-
-    means/stds have shape (n_devices, 7), row order follows the global
-    config.ds_source_to_idx. Devices absent from the fitting data keep the
-    identity row (mean 0, std 1) so their features pass through raw. Sizing by
-    the global device registry keeps the pytree structure identical across
-    cases, so checkpoints restore cleanly regardless of which devices a case
-    was trained on.
-    """
-
-    means: jnp.ndarray
-    stds: jnp.ndarray
-
-    @staticmethod
-    def features(vec: jnp.ndarray) -> jnp.ndarray:
-        """The feature vector the statistics standardize, the inputs themselves."""
-        return vec
-
-    @staticmethod
-    def energy_unit_MJ(inputs: InputNormalizer.Inputs) -> ArrayLike:
-        """MJ per unit of the energy slot before standardization."""
-        return 1.0
-
-    def _normalize_vec(self, vec: jnp.ndarray, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        return apply_z_score(self.features(vec), ds_source_idx, self.means, self.stds)
-
-    def energy_rate_scale(self, inputs: InputNormalizer.Inputs) -> ArrayLike:
-        """One device std of the energy slot per TAU_REF_S."""
-        if self.stds.shape[1] != N_FEATURES + 1:
-            raise ValueError("energy_rate_scale needs a normalizer built with_energy")
-        idx = jnp.asarray(inputs.ds_source_idx).astype(jnp.int32)
-        energy_std = jnp.take(self.stds[:, N_FEATURES], idx)
-        energy_unit_MJ = self.energy_unit_MJ(inputs)
-        return energy_std * energy_unit_MJ / TAU_REF_S
-
-    @classmethod
-    def identity(cls, n_devices: int, n_features: int = N_FEATURES) -> ZScoreNormalizer:
-        return cls(means=jnp.zeros((n_devices, n_features)), stds=jnp.ones((n_devices, n_features)))
-
-    @classmethod
-    def fit(cls, ds: xr.Dataset, n_devices: int, variables: tuple[str, ...] = NORM_INPUT_VARS) -> ZScoreNormalizer:
-        """Fit per-device mean/std of the features of variables over the training rows."""
-        inputs, source_idx, _ = _feature_matrix(ds, variables)
-        means, stds = fit_z_score_stats(_feature_rows(cls.features, inputs), source_idx, n_devices)
-        return cls(means=means, stds=stds)
-
-
-class PhysicsZScoreNormalizer(ZScoreNormalizer):
-    """The physics transform followed by a per-device z-score in physics space.
-
-    The standardization removes the per-device offset and scale of the dimensionless parameters
-    rather than of the raw inputs. Features come out centered, z-scoring does not re-add the device mean the way CORAL does.
-    """
-
-    features = staticmethod(physics_feature_vec)
-    energy_unit_MJ = staticmethod(physics_energy_unit_MJ)
 
 
 def identity_coral_stats(n_devices: int, n_features: int) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -561,7 +308,7 @@ def fit_coral_stats(
     For device d the transform is: center with the device mean, whiten with C_d^{-1/2},
     re-color with C_t^{1/2} (C_t the target device covariance), then re-add the device mean.
     CORAL aligns second moments only, so every device keeps its own mean.
-    Only rows complete in all F features contribute (covariances need complete rows).
+    Only rows finite in all F features contribute (covariances need complete rows).
 
     The target keeps the identity transform, it is the reference.
     Any number of complete target rows is accepted.
@@ -577,7 +324,8 @@ def fit_coral_stats(
       and keeps the re-coloring by a rank-deficient target covariance full rank
     """
     n_features = features.shape[1]
-    valid = ~np.any(np.isnan(features), axis=1)
+    mask_finite = np.isfinite(features)
+    valid = np.all(mask_finite, axis=1)
     target_rows = features[valid & (source_idx == target_idx)]
     target_std = np.std(target_rows, axis=0) if len(target_rows) else np.zeros(n_features)
     mask_target_spread = target_std > 0
@@ -623,59 +371,14 @@ def apply_coral(vec: jnp.ndarray, ds_source_idx: ArrayLike, means: jnp.ndarray, 
     return (vec - mean) @ transform + mean
 
 
-class CoralNormalizer(InputNormalizer):
-    """Per-device CORAL alignment of the 7 inputs to the target device covariance.
-
-    transforms has shape (n_devices, 7, 7) and means (n_devices, 7), rows
-    follow the global config.ds_source_to_idx. Unfitted devices keep the
-    identity transform. See fit_coral_stats for the math.
-    """
-
-    means: jnp.ndarray
-    transforms: jnp.ndarray
-
-    @staticmethod
-    def features(vec: jnp.ndarray) -> jnp.ndarray:
-        """The feature vector the transforms align, the 7 inputs themselves."""
-        return vec
-
-    def _normalize_vec(self, vec: jnp.ndarray, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        return apply_coral(self.features(vec), ds_source_idx, self.means, self.transforms)
-
-    @classmethod
-    def identity(cls, n_devices: int, n_features: int = N_FEATURES) -> CoralNormalizer:
-        means, transforms = identity_coral_stats(n_devices, n_features)
-        return cls(means=means, transforms=transforms)
-
-    @classmethod
-    def fit(cls, ds: xr.Dataset, n_devices: int, target_idx: int, variables: tuple[str, ...] = NORM_INPUT_VARS) -> CoralNormalizer:
-        """Fit per-device CORAL transforms of the features of variables over the training rows."""
-        inputs, source_idx, shot_idx = _feature_matrix(ds, variables)
-        stats = fit_coral_stats(_feature_rows(cls.features, inputs), source_idx, n_devices, shot_idx, target_idx)
-        if stats is None:
-            return cls.identity(n_devices, len(variables))
-        means, transforms = stats
-        return cls(means=means, transforms=transforms)
-
-
-class PhysicsCoralNormalizer(CoralNormalizer):
-    """The physics transform followed by CORAL alignment in physics space.
-
-    The alignment corrects the per-device distribution of the dimensionless parameters rather than of the raw inputs.
-    """
-
-    features = staticmethod(physics_feature_vec)
-
-    def energy_rate_scale(self, inputs: InputNormalizer.Inputs) -> ArrayLike:
-        return physics_energy_rate_scale(inputs)
-
-
 class CoralFeatureNormalizer(TimeIndepModule):
-    """Generic per-device CORAL stage over an arbitrary feature vector.
+    """Per-device CORAL stage over a feature vector, also the identity stage of the stat stage none
 
-    Used by the profile predictor on its 10 dimensionless nn_inputs. The
-    statistics are frozen buffers exactly like the InputNormalizer methods:
-    they checkpoint with the model and are never in a trainable selection.
+    The statistics are frozen buffers: they checkpoint with the model and are never in a trainable selection.
+    transforms has shape (n_devices, F, F) and means (n_devices, F), rows in the order of the global config.ds_source_to_idx.
+    Sizing by the global device registry keeps the pytree the same whatever devices a case trains on,
+    so checkpoints restore between cases.
+    An unfitted device keeps the identity transform, see fit_coral_stats for the math.
     """
 
     means: jnp.ndarray
@@ -701,14 +404,13 @@ class CoralFeatureNormalizer(TimeIndepModule):
 
 
 class ZScoreFeatureNormalizer(TimeIndepModule):
-    """Generic per-device z-score stage over an arbitrary feature vector.
+    """Per-device z-score stage over a feature vector
 
-    The z-score counterpart of CoralFeatureNormalizer, used by the profile
-    predictor under the physics-zscore method: per-feature mean/std only, no
-    covariance alignment, and features come out centered (z-scoring does not
-    re-add the device mean the way CORAL does). Same frozen-buffer semantics:
-    the stats checkpoint with the model and are never in a trainable
-    selection.
+    Per-feature mean and std only, no covariance alignment,
+    and the features come out centered (a z-score does not add the device mean back the way CORAL does).
+    means and stds have shape (n_devices, F), rows in the order of the global config.ds_source_to_idx.
+    A device absent from the fit data keeps the identity row (mean 0, std 1), so its features pass through unchanged.
+    The same frozen buffers as CoralFeatureNormalizer.
     """
 
     means: jnp.ndarray
@@ -727,14 +429,9 @@ class ZScoreFeatureNormalizer(TimeIndepModule):
         return cls(means=means, stds=stds)
 
 
-# Either per-device stat stage a profile or transport predictor module can
-# hold. The two classes have different pytree structures, so a study must keep
-# one method for its whole lifetime (data_normalization is config-lock guarded)
+# Either stat stage a module can hold.
+# The two classes have different pytree structures, so a restore needs the stat stage its checkpoint was written with
 FeatureNormalizer = CoralFeatureNormalizer | ZScoreFeatureNormalizer
-
-# Methods available to the studies whose models normalize their own
-# dimensionless feature vector rather than the 7 physical inputs
-FEATURE_NORMALIZATIONS = ("physics", "physics-coral", "physics-zscore")
 
 
 def flat_columns(ds: xr.Dataset, variables: tuple[str, ...] | list[str]) -> np.ndarray:
@@ -758,91 +455,189 @@ def feature_fit_arrays(ds: xr.Dataset, features: np.ndarray) -> tuple[np.ndarray
 
 
 def make_feature_normalizer(
-    method: str,
+    stat_stage: str,
     fit_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
     n_devices: int,
     n_features: int,
     target_idx: int,
 ) -> FeatureNormalizer:
-    """Build the per-device stat stage over an arbitrary dimensionless feature vector.
+    """Build the per-device stat stage over a feature vector
 
-    The counterpart of make_normalizer for the profile and transport predictors,
-    whose models normalize their own nn_inputs instead of the 7 physical inputs,
-    with the same contract: fit_data None yields identity statistics with the
-    correct pytree structure, for callers about to overwrite the buffers from a
-    checkpoint (transfer restore).
-
-    fit_data is the (features, source_idx, shot_idx) triple from
-    feature_fit_arrays. "physics" feeds the features to the network unchanged,
-    so it keeps the CORAL identity buffers (the class is arbitrary for an
-    identity transform, but it is fixed here because it names the checkpointed
-    pytree). target_idx is the device physics-coral aligns every other device to.
+    fit_data is the (features, source_idx, shot_idx) triple from feature_fit_arrays.
+    None gives identity statistics with the pytree structure of the fitted ones,
+    for a caller about to overwrite the buffers from a checkpoint (transfer restore).
+    The stage none feeds the features to the network unchanged and holds the CORAL identity buffers:
+    the class is arbitrary for an identity transform, and fixed here because it names the checkpointed pytree.
+    target_idx is the device the coral stage aligns every other device to.
     """
-    if method == "physics":
+    if stat_stage == "none":
         return CoralFeatureNormalizer.identity(n_devices, n_features)
-    if method == "physics-coral":
+    if stat_stage == "coral":
         if fit_data is None:
             return CoralFeatureNormalizer.identity(n_devices, n_features)
         features, source_idx, shot_idx = fit_data
         return CoralFeatureNormalizer.fit_from_features(features, source_idx, n_devices, shot_idx, target_idx)
-    if method == "physics-zscore":
+    if stat_stage == "zscore-local":
         if fit_data is None:
             return ZScoreFeatureNormalizer.identity(n_devices, n_features)
         features, source_idx, _ = fit_data
         return ZScoreFeatureNormalizer.fit_from_features(features, source_idx, n_devices)
-    raise ValueError(f"Unknown feature normalization method: {method}. Must be one of {FEATURE_NORMALIZATIONS}.")
+    if stat_stage == "zscore-global":
+        # TODO(ZanderKeith): Implement this
+        raise NotImplementedError("Global z-score is not implemented yet.")
+    raise ValueError(f"Unknown stat stage: {stat_stage}. Must be one of {STAT_STAGES}.")
 
 
-def _feature_matrix(ds: xr.Dataset, variables: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """variables as an (N, len(variables)) matrix with the matching (N,) device and shot indices, see feature_fit_arrays."""
-    return feature_fit_arrays(ds, flat_columns(ds, variables))
+def device_wall_flags(device_names: Iterable[str]) -> tuple[float, ...]:
+    """Wall flag of each named device, 1 with a metal wall and 0 with a carbon wall"""
+    return tuple(float(device in METAL_WALL_DEVICES) for device in device_names)
 
 
-def _feature_rows(features_fn, inputs: np.ndarray) -> np.ndarray:
-    """features_fn applied to every row of an input matrix."""
-    return np.asarray(jax.vmap(features_fn)(jnp.asarray(inputs)))
+def variable_arrays(data: dict[str, ArrayLike] | xr.Dataset) -> dict[str, ArrayLike]:
+    """Arrays of the variables of a dataloader batch by name, a dict is returned unchanged"""
+    if isinstance(data, xr.Dataset):
+        return {var: data[var].data for var in data.data_vars}
+    return data
 
 
-# The InputNormalizer classes per method, grouped by what their fit needs
-_STATELESS_NORMALIZERS: dict[str, type[InputNormalizer]] = {"raw": RawNormalizer, "physics": PhysicsNormalizer}
-_ZSCORE_NORMALIZERS: dict[str, type[ZScoreNormalizer]] = {
-    "zscore": ZScoreNormalizer,
-    "physics-zscore": PhysicsZScoreNormalizer,
-}
-_CORAL_NORMALIZERS: dict[str, type[CoralNormalizer]] = {
-    "coral": CoralNormalizer,
-    "physics-coral": PhysicsCoralNormalizer,
-}
-# Every method make_normalizer builds
-INPUT_NORMALIZATIONS = (*_STATELESS_NORMALIZERS, *_ZSCORE_NORMALIZERS, *_CORAL_NORMALIZERS)
+def measured_feature_matrix(feature_set: str, ds: xr.Dataset, wall_flag: np.ndarray) -> np.ndarray:
+    """(N, F) logged feature matrix of every timeslice of a dataset, flattened as flat_columns does
+
+    The stored energy is the measured one, floored at MIN_WTOT_MJ as the models floor their state,
+    and the power is the auxiliary power, so a row is what a network reads at that timeslice before the stat stage.
+    wall_flag: (N,) wall flag of the device of each timeslice
+    """
+    measured_vars = (*NORM_INPUT_VARS, "energy_mhd_MJ")
+    columns = flat_columns(ds, measured_vars)
+    measured = {var: columns[:, column_idx] for column_idx, var in enumerate(measured_vars)}
+    energy_mhd_MJ = np.maximum(measured["energy_mhd_MJ"], MIN_WTOT_MJ)
+    slot_values = feature_values(
+        feature_set,
+        measured["ip_MA"],
+        measured["b_geo"],
+        measured["geometric_axis_r"],
+        measured["minor_radius"],
+        measured["elongation_volumetric"],
+        measured["n_e_line_average_1e20"],
+        measured["power_additional_MW"],
+        energy_mhd_MJ,
+        wall_flag,
+    )
+    features = logged_feature_vector(slot_values)
+    return np.asarray(features)
+
+
+class InputNormalizer(TimeIndepModule):
+    """Network inputs of the power balance family: the logged slots of a feature set, then a per-device stat stage
+
+    Every model, the p_oh and p_rad components included, reads the same vector:
+    the slots of its feature set at the measured inputs, the auxiliary power, and the stored energy.
+    The feature set and the wall flags are static and the statistics of the stat stage are frozen buffers,
+    so a checkpoint carries the statistics and a restore needs a skeleton of the same feature set and stat stage.
+    """
+
+    stat_normalizer: FeatureNormalizer
+    feature_set: str = eqx.field(static=True)
+    # Wall flag of every device, in the order of the global config.ds_source_to_idx
+    wall_flags: tuple[float, ...] = eqx.field(static=True)
+
+    @chex.dataclass
+    class Inputs:
+        ip_MA: float  # Plasma current [MA]
+        b_geo: float  # Vacuum toroidal field at the geometric axis [T]
+        geometric_axis_r: float  # Geometric major radius [m]
+        minor_radius: float  # Minor radius [m]
+        elongation_volumetric: float  # V / (2 pi^2 R_geo a^2)
+        n_e_line_average_1e20: float  # Line-averaged electron density [10^20 m^-3]
+        power_additional_MW: float  # Auxiliary heating power [MW]
+        ds_source_idx: float  # Device index, which selects the wall flag and the statistics of the stat stage
+
+    @classmethod
+    def inputs_from_dict(cls, data: dict[str, ArrayLike] | xr.Dataset) -> InputNormalizer.Inputs:
+        """Build Inputs from dataset variables keyed by their NORM_INPUT_VARS names."""
+        data = variable_arrays(data)
+        return cls.Inputs(
+            ip_MA=data["ip_MA"],
+            b_geo=data["b_geo"],
+            geometric_axis_r=data["geometric_axis_r"],
+            minor_radius=data["minor_radius"],
+            elongation_volumetric=data["elongation_volumetric"],
+            n_e_line_average_1e20=data["n_e_line_average_1e20"],
+            power_additional_MW=data["power_additional_MW"],
+            ds_source_idx=data["ds_source_idx"],
+        )
+
+    @property
+    def n_features(self) -> int:
+        """Length of the feature vector"""
+        return len(FEATURE_SET_SLOTS[self.feature_set])
+
+    def __call__(self, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
+        """Feature vector of one plasma at a positive stored energy, the auxiliary power in the power slot"""
+        device_idx = jnp.asarray(inputs.ds_source_idx).astype(jnp.int32)
+        device_wall_flags = jnp.asarray(self.wall_flags)
+        wall_flag = jnp.take(device_wall_flags, device_idx)
+        slot_values = feature_values(
+            self.feature_set,
+            inputs.ip_MA,
+            inputs.b_geo,
+            inputs.geometric_axis_r,
+            inputs.minor_radius,
+            inputs.elongation_volumetric,
+            inputs.n_e_line_average_1e20,
+            inputs.power_additional_MW,
+            energy_mhd_MJ,
+            wall_flag,
+        )
+        features = logged_feature_vector(slot_values)
+        return self.stat_normalizer(features, inputs.ds_source_idx)
+
+    def network_energy_rate_MW(self, network_output: ArrayLike, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> ArrayLike:
+        """dW/dt [MW] of a network output predicting it: the output itself under an engineering set, tau_B dln(W)/dt under a Bohm set
+
+        Set by the feature set alone, the stat stage never touches an output.
+        """
+        if self.feature_set not in BOHM_FEATURE_SETS:
+            return network_output
+        bohm_time_s = stored_energy_bohm_time_s(
+            energy_mhd_MJ,
+            inputs.n_e_line_average_1e20,
+            inputs.b_geo,
+            inputs.geometric_axis_r,
+            inputs.minor_radius,
+            inputs.elongation_volumetric,
+        )
+        return energy_rate_MW(network_output, energy_mhd_MJ, bohm_time_s)
 
 
 def make_normalizer(
-    method: str,
-    train_ds: xr.Dataset | None,
-    n_devices: int,
+    feature_set: str,
+    stat_stage: str,
+    fit_ds: xr.Dataset | None,
+    device_names: tuple[str, ...],
     target_idx: int,
-    with_energy: bool = False,
 ) -> InputNormalizer:
-    """Build the normalizer for a case.
+    """Build the InputNormalizer of a case
 
-    train_ds is required for the stats-bearing methods unless the caller is
-    about to overwrite the module from a checkpoint (transfer restore), then
-    passing None yields identity stats with the correct pytree structure.
-    target_idx is the device the CORAL methods align every other device to.
-    with_energy adds the stored energy as an 8th slot (see normalize_with_energy).
+    device_names: every device of the global registry in index order, which sets the wall flags and the rows of the statistics
+    fit_ds: training data the stat stage is fitted on, at the measured stored energy.
+    None gives identity statistics with the pytree structure of the fitted ones,
+    for a caller about to overwrite the module from a checkpoint (transfer restore).
+    target_idx: the device the coral stage aligns every other device to
     """
-    variables = (*NORM_INPUT_VARS, ENERGY_VAR) if with_energy else NORM_INPUT_VARS
-    if method in _STATELESS_NORMALIZERS:
-        return _STATELESS_NORMALIZERS[method]()
-    if method in _ZSCORE_NORMALIZERS:
-        zscore_cls = _ZSCORE_NORMALIZERS[method]
-        if train_ds is None:
-            return zscore_cls.identity(n_devices, len(variables))
-        return zscore_cls.fit(train_ds, n_devices, variables)
-    if method in _CORAL_NORMALIZERS:
-        coral_cls = _CORAL_NORMALIZERS[method]
-        if train_ds is None:
-            return coral_cls.identity(n_devices, len(variables))
-        return coral_cls.fit(train_ds, n_devices, target_idx, variables)
-    raise ValueError(f"Unknown normalization method: {method}")
+    if feature_set not in FEATURE_SET_SLOTS:
+        raise ValueError(f"Unknown feature set: {feature_set}. Must be one of {FEATURE_SETS}.")
+    wall_flags = device_wall_flags(device_names)
+    fit_data = None
+    if fit_ds is not None and stat_stage in FITTED_STAT_STAGES:
+        source_idx = flat_columns(fit_ds, ["ds_source_idx"])[:, 0]
+        # A NaN device index marks NaN padding, whose rows feature_fit_arrays drops
+        mask_padding = np.isnan(source_idx)
+        device_idx = np.where(mask_padding, 0, source_idx).astype(int)
+        wall_flag_by_device = np.asarray(wall_flags)
+        wall_flag = wall_flag_by_device[device_idx]
+        features = measured_feature_matrix(feature_set, fit_ds, wall_flag)
+        fit_data = feature_fit_arrays(fit_ds, features)
+    n_features = len(FEATURE_SET_SLOTS[feature_set])
+    stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(device_names), n_features, target_idx)
+    return InputNormalizer(stat_normalizer=stat_normalizer, feature_set=feature_set, wall_flags=wall_flags)

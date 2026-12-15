@@ -22,7 +22,8 @@ def _results_ds() -> xr.Dataset:
         "case_idx": [0, 1, 2],
         "model_type": ("case_idx", np.array(["sciml-taue-nn", "sciml-taue-scalinglaw", "p_oh"])),
         "training_data": ("case_idx", np.array(["cmod"] * 3)),
-        "data_normalization": ("case_idx", np.array(["physics"] * 3)),
+        "data_normalization": ("case_idx", np.array(["normalized-fgw"] * 3)),
+        "stat_normalization": "none",
         "domain_adaptation": ("case_idx", np.array(["none"] * 3)),
         "num_target_shots": ("case_idx", np.array([0, 0, 0])),
         "freeze_submodules": "none",
@@ -77,7 +78,7 @@ def test_write_comparison_tables(tmp_path):
         tmp_path
         / "tables"
         / "model_type"
-        / "td_cmod.norm_physics.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
+        / "td_cmod.norm_normalized-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     assert "| sciml-taue-nn |" in content
@@ -90,7 +91,7 @@ def test_missing_metrics_render_as_dash(tmp_path):
         tmp_path
         / "tables"
         / "model_type"
-        / "td_cmod.norm_physics.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
+        / "td_cmod.norm_normalized-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     assert "| sciml-taue-nn | - |" in content

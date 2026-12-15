@@ -30,24 +30,24 @@ def _load_transport_config(**overrides):
 
 
 @pytest.mark.parametrize(
-    ("data_normalization", "power_balance_data_normalization", "twin_targ"),
+    ("data_normalization", "power_balance_stat_normalization", "twin_targ"),
     [
-        # Stateless power balance normalization under a stat study-wide one: one shared twin
-        ("physics-coral", "physics", HYPERPARAM_TARGET_SHOTS),
-        # Stat power balance normalization under a stateless study-wide one: the twin keeps n
+        # No power balance stat stage under a fitted study-wide one: one shared twin
+        ("physics-coral", "none", HYPERPARAM_TARGET_SHOTS),
+        # A fitted power balance stat stage under a study-wide method without one: the twin keeps n
         ("physics", "coral", 3),
     ],
 )
 @pytest.mark.parametrize("model_type", ["power_balance", "p_oh", "p_rad"])
 def test_power_balance_submodule_twins_follow_their_own_normalization(
-    model_type, data_normalization, power_balance_data_normalization, twin_targ
+    model_type, data_normalization, power_balance_stat_normalization, twin_targ
 ):
-    """The power balance submodule cases train with power_balance_data_normalization,
-    so their transfer twin keeps num_target_shots exactly when that method fits statistics,
+    """The power balance submodule cases train with power_balance_stat_normalization,
+    so their transfer twin keeps num_target_shots exactly when that stage fits statistics,
     whatever the study-wide data_normalization is."""
     _load_transport_config(
         data_normalization=data_normalization,
-        power_balance_data_normalization=power_balance_data_normalization,
+        power_balance_stat_normalization=power_balance_stat_normalization,
     )
     case = TransportStudy.Case(
         model_type=model_type,

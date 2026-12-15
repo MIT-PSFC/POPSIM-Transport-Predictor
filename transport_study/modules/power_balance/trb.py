@@ -8,7 +8,6 @@ import xarray as xr
 from popsim.ml import DataLoader, IntegralLoss, TrainRunBuilder
 from popsim.ml.eval import EvaluationSuite
 
-from transport_study.config import config
 from transport_study.modules.attention_block import LAYER_NORM_FIELDS
 from transport_study.modules.model_types import config_with_fitted_widths
 from transport_study.modules.normalization import make_normalizer
@@ -26,6 +25,7 @@ from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
 from transport_study.modules.trb_utils import (
     DIVERGED_SCALAR_LIMIT,
     TimeAveragedLoss,
+    device_names_by_idx,
     freshness_weight,
     get_time_dep_dataloaders,
     make_grouped_exponential_adamw,
@@ -98,10 +98,10 @@ class PowerBalanceTRB(TrainRunBuilder):
         if model_class.NORMALIZES_INPUTS:
             normalizer = make_normalizer(
                 build_config["data_normalization"],
+                build_config["stat_normalization"],
                 normalizer_fit_dataset(train_dl, build_config),
-                len(config.ds_source_to_idx),
+                device_names_by_idx(),
                 target_device_idx(),
-                with_energy=model_class.TAKES_ENERGY_INPUT,
             )
         submodules = _prereq_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         return model_class.init(model_type, build_config, normalizer, submodules)

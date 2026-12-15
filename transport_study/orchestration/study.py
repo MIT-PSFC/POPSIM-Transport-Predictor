@@ -56,10 +56,7 @@ from transport_study.modules.model_types import (
     config_with_width_fit,
     sized_width_updates,
 )
-from transport_study.modules.normalization import (
-    CORAL_NORMALIZATIONS,
-    STAT_NORMALIZATIONS,
-)
+from transport_study.modules.normalization import FITTED_STAT_STAGES
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
     CHECKPOINT_FORMAT,
@@ -771,9 +768,9 @@ class Study:
                 restored.append(self.transfer_pretrain_case())
             return restored
 
-        def normalization_method(self) -> str | None:
-            """The input normalization method this case trains with, None when the study has none."""
-            return None
+        def stat_stage(self) -> str:
+            """Stat stage (normalization.STAT_STAGES) applied to the network inputs of this case"""
+            return "none"
 
         @property
         def trains_on_target_only(self) -> bool:
@@ -787,15 +784,14 @@ class Study:
             twin: it trains on historic data only, with checkpoint selection on
             the target test set like every other domain-adaptation case.
 
-            Stat-based normalizations (zscore, coral, physics-coral, physics-zscore) must fit their per-device
+            A fitted stat stage (normalization.FITTED_STAT_STAGES) must fit its per-device
             statistics on the combined historic + target data of THIS case
             (a shared source-only pretrain would leave the target device's stats at identity),
-            so their twin keeps this case's num_target_shots and fits the
-            normalizer on historic + target shots. The stateless
-            normalizations (raw, physics) have nothing to fit, so all their
-            transfer cases share one twin at HYPERPARAM_TARGET_SHOTS.
+            so its twin keeps the num_target_shots of this case and fits the normalizer on historic + target shots.
+            Without a stat stage there is nothing to fit,
+            so all those transfer cases share one twin at HYPERPARAM_TARGET_SHOTS.
             """
-            if self.normalization_method() in STAT_NORMALIZATIONS:
+            if self.stat_stage() in FITTED_STAT_STAGES:
                 return self.replace(domain_adaptation="transfer_pretrain")
             return self.replace(
                 domain_adaptation="transfer_pretrain",
@@ -866,16 +862,16 @@ class Study:
                 return True
 
             # CORAL aligns every other device to the target, which keeps the identity,
-            # so on the target alone it is a duplicate of its stateless method
-            if self.training_data.exnihilo and self.normalization_method() in CORAL_NORMALIZATIONS:
+            # so on the target alone it is a duplicate of the case without a stat stage
+            if self.training_data.exnihilo and self.stat_stage() == "coral":
                 return True
 
-            # A stat normalization fits nothing of a target it never saw:
+            # A fitted stat stage fits nothing of a target it never saw:
             # a z-score leaves the target unstandardized beside standardized sources,
-            # and CORAL falls back to the identity on every device, a duplicate of its stateless method.
-            # That covers the stat pretrain twins too, a stateless twin runs at HYPERPARAM_TARGET_SHOTS (see transfer_pretrain_case).
+            # and CORAL falls back to the identity on every device, a duplicate of the case without a stat stage.
+            # That covers the pretrain twins of a fitted stage too, a twin without one runs at HYPERPARAM_TARGET_SHOTS (see transfer_pretrain_case).
             # The da None cases train and score on the sources alone, so their z-scores are well-posed and they stay
-            if self.domain_adaptation is not None and self.num_target_shots == 0 and self.normalization_method() in STAT_NORMALIZATIONS:
+            if self.domain_adaptation is not None and self.num_target_shots == 0 and self.stat_stage() in FITTED_STAT_STAGES:
                 return True
 
             # A case built on an impossible prereq can never run either

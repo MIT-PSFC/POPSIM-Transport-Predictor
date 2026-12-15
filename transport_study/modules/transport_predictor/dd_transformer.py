@@ -19,6 +19,7 @@ from transport_study.modules.model_types import (
     NN_INIT_DEFAULTS,
     linear_parameter_count,
     mlp_parameter_count,
+    zeroed_linear,
 )
 from transport_study.modules.normalization import FeatureNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
@@ -30,7 +31,6 @@ from transport_study.modules.transport_predictor.module import (
     Output,
     TransportPredictorDataDriven,
     peak_normalized_rows,
-    zeroed_linear,
 )
 
 

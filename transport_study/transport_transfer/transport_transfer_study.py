@@ -12,7 +12,10 @@ from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
 from transport_study.modules.normalization import (
     FEATURE_NORMALIZATIONS,
-    INPUT_NORMALIZATIONS,
+    FEATURE_SETS,
+    FEATURE_STAT_STAGES,
+    METAL_SUFFIX,
+    STAT_STAGES,
 )
 from transport_study.modules.power_balance import models as power_balance_models
 from transport_study.modules.profile_predictor import models as profile_models
@@ -109,6 +112,10 @@ TRANSPORT_STATE_VARS = ["energy_mhd_MJ", *TRANSPORT_PROFILE_TARGETS, *TRANSPORT_
 STUDY_MODEL_TYPES = (*MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
 # The submodule cases that train with power_balance_data_normalization instead of the study-wide data_normalization
 POWER_BALANCE_SUBMODULE_TYPES = ("power_balance", "p_oh", "p_rad")
+# Feature sets of the power balance prereq cases.
+# The wall flag sets are left to the power balance study,
+# whose case grid drops them under a per-device z-score, which sets the flag to 0 on every device
+POWER_BALANCE_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if not feature_set.endswith(METAL_SUFFIX))
 
 # Power balance variants allowed as the sciml-taue-shape stored-energy submodule (the
 # structured ones, so profile-loss gradients flow into physical parameters)
@@ -168,7 +175,9 @@ class TransportStudy(Study):
         # Study-wide settings rather than case axes.
         # They change model semantics under unchanged case names, so they are locked.
         power_balance_model_type: str = "sciml-taue-nn"
-        power_balance_data_normalization: str = "physics"
+        # Feature set and stat stage of the power balance prereq and its p_oh / p_rad
+        power_balance_data_normalization: str = "normalized-fgw"
+        power_balance_stat_normalization: str = "none"
         # Whether the power balance prereq case freezes ITS p_oh/p_rad
         # submodules during training (the power balance study default)
         power_balance_freeze_submodules: bool = False
@@ -178,7 +187,8 @@ class TransportStudy(Study):
             **model_type_field_choices(STUDY_MODEL_TYPES),
             "geometry_builders": VALID_GEOMETRY_BUILDERS,
             "data_normalization": FEATURE_NORMALIZATIONS,
-            "power_balance_data_normalization": INPUT_NORMALIZATIONS,
+            "power_balance_data_normalization": POWER_BALANCE_FEATURE_SETS,
+            "power_balance_stat_normalization": STAT_STAGES,
             "power_balance_model_type": VALID_POWER_BALANCE_MODEL_TYPES,
             "profile_model_type": VALID_PROFILE_MODEL_TYPES,
         }
@@ -250,11 +260,11 @@ class TransportStudy(Study):
             self.multiobjective = multiobjective
             self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
 
-        def normalization_method(self) -> str | None:
+        def stat_stage(self) -> str:
             # Study-wide settings, not case axes
             if self.model_type in POWER_BALANCE_SUBMODULE_TYPES:
-                return config.power_balance_data_normalization
-            return config.data_normalization
+                return config.power_balance_stat_normalization
+            return FEATURE_STAT_STAGES[config.data_normalization]
 
         def validate(self):
             super().validate()
@@ -379,7 +389,11 @@ class TransportStudy(Study):
         # The pseudo-types are built by the owning studies' builders, so they train exactly as those studies' cases do
         if case.model_type in SCALAR_SUBMODULE_SETTINGS:
             return scalar_submodule_train_spec(
-                case.model_type, dataloader_config_base, config.power_balance_data_normalization, case.domain_adaptation
+                case.model_type,
+                dataloader_config_base,
+                config.power_balance_data_normalization,
+                config.power_balance_stat_normalization,
+                case.domain_adaptation,
             )
         if case.model_type == "power_balance":
             submodule_configs = {
@@ -390,6 +404,7 @@ class TransportStudy(Study):
                 config.power_balance_model_type,
                 {**dataloader_config_base, "batch_size": POWER_BALANCE_BATCH_SIZE},
                 config.power_balance_data_normalization,
+                config.power_balance_stat_normalization,
                 case.domain_adaptation,
                 config.power_balance_freeze_submodules,
                 multiobjective=False,

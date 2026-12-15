@@ -3,40 +3,46 @@ from typing import ClassVar
 import chex
 import equinox as eqx
 import jax
-import jax.numpy as jnp
+from jaxtyping import ArrayLike
 from popsim.module_base import TimeIndepModule
 
 from transport_study.modules.model_types import (
     DeclaresModelTypes,
     mlp_parameter_count,
 )
-from transport_study.modules.normalization import N_FEATURES, InputNormalizer
-from transport_study.modules.power_balance.scalar_power import leaky_softplus
+from transport_study.modules.normalization import (
+    FEATURE_SET_SLOTS,
+    MAX_FEATURE_COUNT,
+    InputNormalizer,
+    variable_arrays,
+)
+from transport_study.modules.power_balance.module import PowerBalance
+from transport_study.modules.power_balance.scalar_power import ohmic_power_MW
 
 
 class OhmicPower(TimeIndepModule, DeclaresModelTypes):
     """Model that predicts ohmic heating power from plasma parameters.
 
-    P_oh = |Ip| * leaky_softplus(network),
-    i.e. the network predicts a loop voltage,
-    positive except for the leak that keeps a very negative network learning.
+    P_oh is the Spitzer ohmic power of the plasma times leaky_softplus(network), see scalar_power.ohmic_power_MW.
 
-    Consumes PHYSICAL inputs and normalizes them internally with its own normalizer,
+    Consumes PHYSICAL inputs and the stored energy, and builds its network inputs internally with its normalizer,
     so its NN weights and normalization statistics always travel together through checkpoints
-    (standalone training, submodule restore, and transfer learning all round-trip both)
+    (standalone training, submodule restore, and transfer learning all round-trip both).
+    The stored energy is the state of the model that holds it as a submodule,
+    and the measured one in standalone training.
     """
 
     # A prereq component of the SciML tau_E models, no study compares it as a model
     PARADIGM: ClassVar[str | None] = None
     MODEL_TYPES: ClassVar[dict[str, str]] = {"p_oh": "P_oh component"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
-    # No hidden layer is narrower than the inputs of the network
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_FEATURES}
+    # No hidden layer is narrower than the inputs of the network under any feature set
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT}
 
     nn: eqx.Module
     normalizer: InputNormalizer
 
-    # Physical inputs plus the device index selecting per-device normalization stats
+    # Physical inputs plus the device index, which selects the wall flag and the normalization statistics
     Inputs = InputNormalizer.Inputs
 
     @chex.dataclass
@@ -44,21 +50,22 @@ class OhmicPower(TimeIndepModule, DeclaresModelTypes):
         power_ohm_MW_pred: float
         debug_info: dict
 
-    def __call__(self, inputs: InputNormalizer.Inputs) -> Output:
+    def __call__(self, inputs: InputNormalizer.Inputs, energy_mhd_MJ: ArrayLike | None = None) -> Output:
         if not isinstance(inputs, InputNormalizer.Inputs):
-            # Standalone training feeds a dataloader batch of raw dataset variables
-            inputs = InputNormalizer.inputs_from_dict(inputs)
+            # Standalone training feeds a dataloader batch of raw dataset variables, the measured stored energy among them
+            measured = variable_arrays(inputs)
+            energy_mhd_MJ = measured["energy_mhd_MJ"]
+            inputs = InputNormalizer.inputs_from_dict(measured)
 
-        features = self.normalizer(inputs)
-        nn_out = self.nn(features.to_vec())
-        ip_magnitude = jnp.abs(inputs.ip_MA)
-        loop_voltage = leaky_softplus(nn_out)
-        p_oh = (ip_magnitude * loop_voltage).squeeze()
+        energy_floored_MJ = PowerBalance.positive_wtot(energy_mhd_MJ)
+        features = self.normalizer(inputs, energy_floored_MJ)
+        nn_out = self.nn(features).squeeze()
+        power_ohm_MW_pred = ohmic_power_MW(nn_out, inputs, energy_floored_MJ)
 
         output = OhmicPower.Output(
-            power_ohm_MW_pred=p_oh,
+            power_ohm_MW_pred=power_ohm_MW_pred,
             debug_info={
-                "nn_out": nn_out.squeeze(),
+                "nn_out": nn_out,
             },
         )
 
@@ -66,12 +73,13 @@ class OhmicPower(TimeIndepModule, DeclaresModelTypes):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
-        return mlp_parameter_count(N_FEATURES, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
+        n_features = len(FEATURE_SET_SLOTS[model_init_config["data_normalization"]])
+        return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
     def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer) -> "OhmicPower":
         nn = eqx.nn.MLP(
-            in_size=N_FEATURES,
+            in_size=normalizer.n_features,
             out_size=1,
             width_size=model_init_config["nn_width"],
             depth=model_init_config["nn_depth"],

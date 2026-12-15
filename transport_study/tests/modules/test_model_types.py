@@ -27,7 +27,7 @@ from transport_study.modules.transport_predictor.dd_transformer import (
 
 def test_instance_refuses_model_type_its_class_does_not_declare():
     model_init_config = {"nn_width": 4, "nn_depth": 1, "prng_seed": 0}
-    normalizer = make_normalizer("raw", None, 1, target_idx=0, with_energy=True)
+    normalizer = make_normalizer("engineering", "none", None, ("cmod",), target_idx=0)
     module = PowerBalanceMLP.init("dd-mlp", model_init_config, normalizer, None)
     assert module.model_type == "dd-mlp"
     with pytest.raises(ValueError, match="not model type 'dd-transformer'"):
@@ -63,7 +63,11 @@ def test_sized_widths_keep_proportions_at_scale_closest_to_target(parameter_coun
 
 def test_sized_transformer_ignores_multiobjective_heads_and_keeps_d_model_on_multiple():
     """Size a multiobjective transformer as the plain one, its d_model on the multiple every swept num_heads divides and never below its floor"""
-    plain_config = {**PowerBalanceTransformer.model_init_defaults("dd-transformer"), "multiobjective": False}
+    plain_config = {
+        **PowerBalanceTransformer.model_init_defaults("dd-transformer"),
+        "multiobjective": False,
+        "data_normalization": "normalized-fgw",
+    }
     multiobjective_config = {**plain_config, "multiobjective": True}
     # The first target is below the count at the width floors
     for parameter_count_target in (30, 2000, 4650, 23_250):
@@ -94,7 +98,11 @@ def test_narrow_head_on_wide_d_model_fitted_without_raising():
 
 def test_head_width_closes_gap_left_by_d_model_step():
     """Target between two d_model steps of the power balance transformer: d_model holds the step below it, and the head alone is widened to it"""
-    model_init_config = {**PowerBalanceTransformer.model_init_defaults("dd-transformer"), "multiobjective": False}
+    model_init_config = {
+        **PowerBalanceTransformer.model_init_defaults("dd-transformer"),
+        "multiobjective": False,
+        "data_normalization": "normalized-fgw",
+    }
     parameter_count_target = 16_000
 
     def count_of(sized_widths: dict) -> int:
@@ -123,7 +131,11 @@ def test_fitted_head_width_not_below_its_share_of_d_model_at_any_target():
 
     A d_model step is more than the head width alone can make up from above, so the fit holds the step below the target and widens the head.
     """
-    model_init_config = {**PowerBalanceTransformer.model_init_defaults("dd-transformer"), "multiobjective": False}
+    model_init_config = {
+        **PowerBalanceTransformer.model_init_defaults("dd-transformer"),
+        "multiobjective": False,
+        "data_normalization": "normalized-fgw",
+    }
     head_width_per_d_model = model_init_config["nn_width"] / model_init_config["d_model"]
     for parameter_count_target in range(1_500, 40_000, 37):
         widths_fitted = sized_width_updates(PowerBalanceTransformer, "dd-transformer", model_init_config, parameter_count_target)
@@ -135,7 +147,7 @@ def test_fitted_head_width_not_below_its_share_of_d_model_at_any_target():
 
 def test_count_that_ignores_its_width_raises():
     """An MLP without a hidden layer has one count at every width, which no size can be searched on"""
-    model_init_config = {"nn_width": 16, "nn_depth": 0, "prng_seed": 0}
+    model_init_config = {"nn_width": 16, "nn_depth": 0, "prng_seed": 0, "data_normalization": "normalized-fgw"}
     with pytest.raises(ValueError, match="does not grow with its widths"):
         sized_width_updates(PowerBalanceMLP, "dd-mlp", model_init_config, 4650)
 

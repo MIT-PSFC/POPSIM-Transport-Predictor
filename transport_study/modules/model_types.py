@@ -3,11 +3,13 @@
 Every module class names the model types it serves, with their labels, and each instance holds the one it was built as.
 A family lists its classes once (the models.py of the family) and everything else is derived from that tuple with the helpers here:
 the valid model types of a study, the labels of its figures, and the model types sharing a capability.
+Also the pieces the classes of every family build with: parameter counts, zero last layer, and the width search of the model sizes.
 """
 
 from typing import ClassVar
 
 import equinox as eqx
+import jax.numpy as jnp
 from loguru import logger
 
 # The network size and init seed the model init defaults of a class start from.
@@ -24,6 +26,16 @@ WIDTH_HYPERPARAMETER_NAMES = (
     "bottleneck_size",  # Width of the linear layer between the CNN encoding and its head
     "conv_channels",  # Channels of the first CNN conv block, the second has twice as many
 )
+
+
+def zeroed_linear(linear: eqx.nn.Linear) -> eqx.nn.Linear:
+    """Return the layer with a zero weight and a zero bias
+
+    As the last layer of a network that predicts a rate of change, an untrained model holds its state, so training starts from persistence.
+    """
+    zero_weight = jnp.zeros_like(linear.weight)
+    zero_bias = jnp.zeros_like(linear.bias)
+    return eqx.tree_at(lambda layer: (layer.weight, layer.bias), linear, (zero_weight, zero_bias))
 
 
 def linear_parameter_count(in_size: int, out_size: int) -> int:

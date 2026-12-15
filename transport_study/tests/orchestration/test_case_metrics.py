@@ -196,7 +196,7 @@ def test_lead_time_item_matches_result_file_of_trained_case(tmp_path, make_synth
         store_paths[device] = tmp_path / f"{device}.zarr"
         write_synthetic_store(store_paths[device], internal=False, time_growth=0.5)
     study = make_synthetic_study(
-        PowerBalanceStudy, store_paths, "dd-mlp", "none", 20, 10, debug=True, data_normalization_methods=("physics",)
+        PowerBalanceStudy, store_paths, "dd-mlp", "none", 20, 10, debug=True, data_normalization_methods=("normalized-fgw",)
     )
     (case,) = study.cases
     run_case_seeds(study, case)

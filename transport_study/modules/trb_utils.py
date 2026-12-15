@@ -417,6 +417,11 @@ def target_device_idx() -> int:
     return config.ds_source_to_idx[config.target_device]
 
 
+def device_names_by_idx() -> tuple[str, ...]:
+    """Every device of the global registry, in the order of its device index"""
+    return tuple(config.ds_source_to_idx)
+
+
 def trapezoid_dropna(y, x):
     """Trapezoid-integrate y over x ignoring NaN pairs, NaN when fewer than 2 valid points."""
     mask = ~np.isnan(x) & ~np.isnan(y)

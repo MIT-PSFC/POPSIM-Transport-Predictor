@@ -244,7 +244,7 @@ def collected_datasets() -> tuple[xr.Dataset, xr.Dataset]:
     """Synthetic collected_results.nc / collected_stage_metrics.nc pair sharing
     case_idx, with a p_oh submodule case and one case missing from metrics."""
     model_types = ["sciml-taue-nn", "dd-transformer", "p_oh"]
-    normalizations = ["raw", "coral"]
+    normalizations = ["engineering", "normalized-fgw"]
     shots_options = [0, 3, 10]
 
     rows = [(mt, "cmod_tcv", dn, "addition", True, n) for mt, dn, n in product(model_types, normalizations, shots_options)]
@@ -259,7 +259,9 @@ def collected_datasets() -> tuple[xr.Dataset, xr.Dataset]:
     ):
         results = results.assign_coords({coord_name: ("case_idx", [row[idx] for row in rows])})
     # A single configured value is a scalar coord in real collected files
-    results = results.assign_coords(target_shot_order="ascending", multiobjective=False, dedicated_p_rad=True, model_size="default")
+    results = results.assign_coords(
+        stat_normalization="none", target_shot_order="ascending", multiobjective=False, dedicated_p_rad=True, model_size="default"
+    )
     for err in ("err_abs", "err_rel"):
         for domain in ("shot", "ts"):
             for stat in ("mean", "std", "med", "p25", "p75", "min", "max"):

@@ -1,7 +1,7 @@
 """The transfer_pretrain twin every transfer case pretrains through (Study.Case.transfer_pretrain_case).
 
-Stateless normalizations (raw, physics) share one twin at HYPERPARAM_TARGET_SHOTS.
-Stat normalizations keep one twin per num_target_shots, their statistics are fitted on historic + n target shots.
+The cases without a stat stage share one twin at HYPERPARAM_TARGET_SHOTS.
+A fitted stat stage keeps one twin per num_target_shots, its statistics are fitted on historic + n target shots.
 """
 
 from collections import Counter
@@ -13,6 +13,7 @@ from popsim.ml.launch import resolve_transition_frac
 
 from transport_study import EPISODE_DIM
 from transport_study.config import config
+from transport_study.modules.normalization import FITTED_STAT_STAGES, STAT_STAGES
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.orchestration.organize_data import (
     TrainingData,
@@ -23,8 +24,6 @@ from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
 from transport_study.orchestration.target_shots import TargetSplit
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
-
-STATELESS_NORMALIZATIONS = ("raw", "physics")
 
 
 def _study(
@@ -41,7 +40,8 @@ def _study(
             training_datasets=("cmod",),
             domain_adaptation_methods=("none", "transfer"),
             model_types=("dd-mlp", "sciml-taue-nn"),
-            data_normalization_methods=("physics", "coral"),
+            data_normalization_methods=("normalized-fgw",),
+            stat_normalization_methods=("none", "coral"),
             num_target_shots_options=num_target_shots_options,
             **config_overrides,
         )
@@ -58,7 +58,8 @@ def _case(**overrides) -> PowerBalanceStudy.Case:
     kwargs: dict[str, Any] = {
         "model_type": "dd-mlp",
         "training_data": "cmod",
-        "data_normalization": "physics",
+        "data_normalization": "normalized-fgw",
+        "stat_normalization": "none",
         "domain_adaptation": "transfer",
         # The mlp has no submodules, its freeze axis is pinned to the hyperparam value
         "freeze_submodules": False,
@@ -68,67 +69,78 @@ def _case(**overrides) -> PowerBalanceStudy.Case:
     return PowerBalanceStudy.Case(**kwargs)
 
 
-@pytest.mark.parametrize("data_normalization", ["raw", "physics", "coral", "physics-zscore"])
-def test_twin_target_shots_follow_normalization(study, data_normalization):
-    twins = [_case(data_normalization=data_normalization, num_target_shots=n).transfer_pretrain_case() for n in (1, 2)]
+@pytest.mark.parametrize("stat_normalization", STAT_STAGES)
+def test_twin_target_shots_follow_stat_stage(study, stat_normalization):
+    twins = [_case(stat_normalization=stat_normalization, num_target_shots=n).transfer_pretrain_case() for n in (1, 2)]
 
     assert all(twin.domain_adaptation == "transfer_pretrain" for twin in twins)
-    if data_normalization in STATELESS_NORMALIZATIONS:
+    if stat_normalization in FITTED_STAT_STAGES:
+        assert [twin.num_target_shots for twin in twins] == [1, 2]
+    else:
         assert twins[0] == twins[1]
         assert twins[0].num_target_shots == HYPERPARAM_TARGET_SHOTS
-    else:
-        assert [twin.num_target_shots for twin in twins] == [1, 2]
 
 
-def test_case_grid_holds_one_stateless_twin_per_combination(study):
+def test_case_grid_holds_one_twin_without_stat_stage_per_combination(study):
     twin_counts = Counter(
-        (case.model_type, case.data_normalization) for case in study.cases if case.domain_adaptation == "transfer_pretrain"
+        (case.model_type, case.stat_normalization) for case in study.cases if case.domain_adaptation == "transfer_pretrain"
     )
 
-    # Both shot counts share the physics twin, coral has one per shot count
-    assert twin_counts[("dd-mlp", "physics")] == 1
+    # Both shot counts share the twin without a stat stage, coral has one per shot count
+    assert twin_counts[("dd-mlp", "none")] == 1
     assert twin_counts[("dd-mlp", "coral")] == 2
 
 
 @pytest.mark.parametrize(
-    ("domain_adaptation", "data_normalization", "impossible"),
+    ("domain_adaptation", "stat_normalization", "impossible"),
     [
         # Nothing to finetune on
-        ("transfer", "physics", True),
-        # Transfer pretrain needs at least one target shot of data to set up the stateful normalizer
+        ("transfer", "none", True),
+        # Transfer pretrain needs at least one target shot of data to fit a stat stage
         ("transfer_pretrain", "coral", True),
-        # Transfer pretrain needs no target shots of data to set up the stateless normalizer
-        ("transfer_pretrain", "physics", False),
-        # Stateful normalizers need at least one target shot
-        ("weighted", "zscore", True),
-        ("addition", "physics-zscore", True),
+        # Transfer pretrain needs no target shots of data without a stat stage
+        ("transfer_pretrain", "none", False),
+        # A fitted stat stage needs at least one target shot
+        ("weighted", "zscore-local", True),
+        ("addition", "zscore-local", True),
         ("weighted", "coral", True),
-        ("weighted", "physics-coral", True),
-        # Stateless normalizers work with zero target shots
-        ("weighted", "physics", False),
-        ("addition", "raw", False),
+        # Without a stat stage a case works with zero target shots
+        ("weighted", "none", False),
+        ("addition", "none", False),
         # A da None case never sees the target
-        (None, "zscore", False),
+        (None, "zscore-local", False),
+        # CORAL without target shots is the identity, the case without a stat stage
+        (None, "coral", True),
     ],
 )
-def test_zero_target_shot_impossibility(study, domain_adaptation, data_normalization, impossible):
-    case = _case(domain_adaptation=domain_adaptation, data_normalization=data_normalization, num_target_shots=0)
+def test_zero_target_shot_impossibility(study, domain_adaptation, stat_normalization, impossible):
+    case = _case(domain_adaptation=domain_adaptation, stat_normalization=stat_normalization, num_target_shots=0)
     assert case.is_impossible() == impossible
 
 
+def test_grid_keeps_coral_hyperparam_case(synthetic_device_stores, tmp_path):
+    """The source-only hyperparam case is the identity under CORAL, and every other case is built on it"""
+    study = _study(
+        synthetic_device_stores, tmp_path, target_test_set_size=1, num_target_shots_options=(1,), hyperparam_stat_normalization="coral"
+    )
+    source_only_coral_cases = [case for case in study.cases if case.domain_adaptation is None and case.stat_normalization == "coral"]
+    assert source_only_coral_cases
+    assert all(case.is_hyperparam_case() for case in source_only_coral_cases)
+    assert any(case.domain_adaptation == "transfer" for case in study.cases)
+
+
 @pytest.mark.parametrize(
-    ("data_normalization", "impossible"),
+    ("stat_normalization", "impossible"),
     [
-        # CORAL on the target alone is the identity, doesn't need to be run
-        ("coral", True),  # This is the same as 'raw', ignore
-        ("physics-coral", True),  # This is the same as 'physics', ignore
+        # CORAL on the target alone is the identity, the case without a stat stage
+        ("coral", True),
         # A z-score of the target alone is well-posed
-        ("physics-zscore", False),
-        ("physics", False),
+        ("zscore-local", False),
+        ("none", False),
     ],
 )
-def test_exnihilo_coral_impossibility(study, data_normalization, impossible):
-    case = _case(training_data="exnihilo", domain_adaptation=None, data_normalization=data_normalization, num_target_shots=1)
+def test_exnihilo_coral_impossibility(study, stat_normalization, impossible):
+    case = _case(training_data="exnihilo", domain_adaptation=None, stat_normalization=stat_normalization, num_target_shots=1)
     assert case.is_impossible() == impossible
 
 

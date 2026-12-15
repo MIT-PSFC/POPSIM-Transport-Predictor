@@ -18,6 +18,7 @@ from popsim.ml.dataloading import HISTORY_VALID_VAR, make_dataloaders
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import load_config, reset_config
+from transport_study.modules.normalization import NORM_INPUT_VARS
 from transport_study.modules.trb_utils import (
     MAX_PADDING_FRACTION_TRAIN,
     prepared_for_dataloader,
@@ -179,7 +180,7 @@ def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_
         domain_adaptation,
         segment_length=20,
         segment_overlap=10,
-        data_normalization_methods=("physics",),
+        data_normalization_methods=("normalized-fgw",),
     )
     case = next(case for case in study.cases if case.domain_adaptation == domain_adaptation)
     train_config = study.make_train_config(case)
@@ -255,7 +256,7 @@ def test_real_debug_segments_match_merged_dataloader(study_rel, case_name):
             "extra_vars": None,
             "history_vars": list(PowerBalanceTransformer.HISTORY_VARS),
         }
-        input_vars = ["ip_MA", "b_geo", "geometric_axis_r", "minor_radius", "elongation", "n_e_line_average_1e20", "power_additional_MW"]
+        input_vars = list(NORM_INPUT_VARS)
     else:
         from transport_study.transport_transfer.transport_transfer_study import (
             TRANSPORT_STATE_VARS,

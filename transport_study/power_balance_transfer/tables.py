@@ -1,6 +1,6 @@
 """Per-axis comparison tables for power balance transfer study results.
 
-For every case axis (model type, training dataset, data normalization, domain
+For every case axis (model type, training dataset, feature set, stat stage, domain
 adaptation, frozen submodules, multiobjective, dedicated P_rad, number of target shots, target shot order, model size)
 and every combination of the remaining axes,
 one markdown table comparing the cases that differ only along that axis.
@@ -22,6 +22,7 @@ CASE_FIELD_ORDER = (
     "model_type",
     "training_data",
     "data_normalization",
+    "stat_normalization",
     "domain_adaptation",
     "freeze_submodules",
     "multiobjective",
@@ -36,6 +37,7 @@ SPEC = ComparisonTableSpec(
         "model_type",
         "training_data",
         "data_normalization",
+        "stat_normalization",
         "domain_adaptation",
         "freeze_submodules",
         "multiobjective",
@@ -50,6 +52,7 @@ SPEC = ComparisonTableSpec(
         "model_type": "{}",
         "training_data": "td_{}",
         "data_normalization": "norm_{}",
+        "stat_normalization": "stat_{}",
         "domain_adaptation": "da_{}",
         "freeze_submodules": "freeze_{}",
         "multiobjective": "mo_{}",

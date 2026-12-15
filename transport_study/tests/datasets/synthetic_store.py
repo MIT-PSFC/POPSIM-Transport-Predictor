@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import xarray as xr
+from transport_validation_datasets.machine import generic
 from transport_validation_datasets.store_schema import STORE_SIGNAL_ATTRS
 
 RHO = np.linspace(0.0, 1.1, 12)
@@ -53,11 +54,17 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
     # Amplitudes growing with the shot index, so the hazard sort is known
     growth = (1.0 + 0.2 * np.arange(n_shots))[:, None]
     growth_in_time = 1.0 + time_growth * np.arange(N_TIME_PADDED)[None, :] / N_TIME_PADDED
+    ip = sign * IP_A * growth
+    b0 = sign * B0_T
+    energy_mhd = ENERGY_MHD_J * growth * growth_in_time
+    # The beta_tor_norm of a plasma of volumetric elongation ELONGATION, which the study reads the plasma volume back from
+    volume_m3 = 2.0 * np.pi**2 * GEOMETRIC_AXIS_R_M * MINOR_RADIUS_M**2 * ELONGATION
+    beta_tor_norm = generic.normalized_beta(energy_mhd, volume_m3, MINOR_RADIUS_M, b0, ip)
     scalars = {
-        "ip": sign * IP_A * growth,
-        "b0": sign * B0_T,
-        "energy_mhd": ENERGY_MHD_J * growth * growth_in_time,
-        "beta_tor_norm": 1.0,
+        "ip": ip,
+        "b0": b0,
+        "energy_mhd": energy_mhd,
+        "beta_tor_norm": beta_tor_norm,
         "n_e_line_average": 1e20,
         "minor_radius": MINOR_RADIUS_M,
         "geometric_axis_r": GEOMETRIC_AXIS_R_M,

@@ -41,7 +41,7 @@ def test_rerun_after_clean_results_reproduces_results_without_training(synthetic
         debug=True,
         training_datasets=("cmod",),
         model_types=("sciml-taue-nn",),
-        data_normalization_methods=("physics",),
+        data_normalization_methods=("normalized-fgw",),
         domain_adaptation_methods=("none",),
         num_target_shots_options=(0,),
     )

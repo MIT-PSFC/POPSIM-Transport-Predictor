@@ -1,4 +1,5 @@
 import abc
+import math
 from typing import ClassVar
 
 import chex
@@ -11,17 +12,33 @@ from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
 
 from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
-from transport_study.modules.normalization import InputNormalizer
+from transport_study.modules.normalization import MIN_WTOT_MJ, InputNormalizer
 
 MIN_POWER = -40  # Lower bound on the predicted dW/dt [MW]
 MAX_POWER = 40  # Upper bound on the predicted dW/dt [MW]
-MIN_WTOT_MJ = 0.001  # Floor for predicted stored energy [MJ], keeps Wtot strictly positive
 
 # Width of the bend at an identity_clamp bound, as a fraction of the bound range
-# (the floor of the scaling-law tau_e takes TAUE_CLAMP_MIN_WIDTH instead).
+# (the floor of a physical tau_e takes sciml_taue.TAUE_CLAMP_MIN_WIDTH instead).
 # A value passes through unchanged between the knees, one width inside each bound,
 # and past a knee its gradient decays as exp(-overshoot / width)
 BOUND_CLAMP_WIDTH_FRAC = 0.1
+
+# Bound of a network output read as the logarithm of a multiplier, a factor 100 each way of the start of the head.
+# Without it a runaway output overflows the exponential, and its gradient with it
+LOG_MULTIPLIER_LIMIT = math.log(100.0)
+# Width of the bend at each bound of the logarithm, an output further than this from both bounds is unchanged
+LOG_MULTIPLIER_CLAMP_WIDTH = 1.0
+
+
+def log_head_multiplier(network_output: ArrayLike) -> ArrayLike:
+    """Multiplier of a log head, exp of the network output bounded to +-LOG_MULTIPLIER_LIMIT
+
+    1 at a zero output, between 0.01 and 100, and exp(output) itself while the output is within 3.6 of zero.
+    """
+    log_multiplier = identity_clamp(
+        network_output, -LOG_MULTIPLIER_LIMIT, LOG_MULTIPLIER_LIMIT, LOG_MULTIPLIER_CLAMP_WIDTH, LOG_MULTIPLIER_CLAMP_WIDTH
+    )
+    return jnp.exp(log_multiplier)
 
 
 @chex.dataclass
@@ -34,9 +51,10 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
     """Base for the time-dependent stored-energy models.
 
     Inputs are always in PHYSICAL units plus the device index
-    Each concrete model normalizes for its neural networks internally
-    (see transport_study.modules.normalization)
-    physics pieces like the scaling laws and the Wtot/tau_e power balance consume the physical values.
+    Each concrete model builds the inputs of its neural networks internally,
+    from those inputs and its stored-energy state (normalization.InputNormalizer),
+    and turns a network output back into physical units (see the feature sets there).
+    Physics pieces like the scaling laws and the Wtot/tau_e power balance consume the physical values.
 
     A subclass declares its model types (DeclaresModelTypes) and what the study and the TRB must prepare for it in the ClassVars below,
     and implements init, trainable_leaves, and __call__.
@@ -44,8 +62,6 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
 
     # Holds p_oh / p_rad submodule predictors, each trained as a prereq case and handed to init
     TAKES_SUBMODULES: ClassVar[bool] = False
-    # Fed the predicted Wtot, so the normalizer handed to init is built with_energy
-    TAKES_ENERGY_INPUT: ClassVar[bool] = False
     # False for a model that consumes physical units alone, init is then handed no normalizer
     NORMALIZES_INPUTS: ClassVar[bool] = True
     # Measured signals the training loss anchors the predictions of the model to, whatever the multiobjective axis.
@@ -60,7 +76,7 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
     class State:
         energy_mhd_MJ: float
 
-    # The 7 physical inputs plus the device index selecting per-device normalization statistics
+    # The 7 physical inputs plus the device index, which selects the wall flag and the normalization statistics
     Inputs = InputNormalizer.Inputs
 
     @chex.dataclass
@@ -104,7 +120,7 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
 
     @staticmethod
     def positive_wtot(wtot_mj: ArrayLike) -> ArrayLike:
-        """Stored energy floored to MIN_WTOT_MJ, used for outputs and physics terms.
+        """Stored energy floored to MIN_WTOT_MJ, used for outputs, network inputs, and physics terms.
 
         The Euler stepper can integrate the raw state below zero
         (nothing bounds dW/dt against it), so every consumer of the
@@ -122,8 +138,8 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
         Then blocks further decrease once the integrated state is at the Wtot floor,
         so the raw state cannot run away to large negative values.
         The clamp is the same physical prior for all model types:
-        the structured models can otherwise emit unbounded dW/dt
-        (P_cond at the tau_e floor, the unbounded leaky softplus P_oh/P_rad submodules).
+        the structured models can otherwise emit a very large dW/dt
+        (P_cond at the tau_e floor, the Spitzer scale of P_oh at a low stored energy).
         """
         width = BOUND_CLAMP_WIDTH_FRAC * (MAX_POWER - MIN_POWER)
         bounded = identity_clamp(wtot_mj_dot, MIN_POWER, MAX_POWER, width, width)

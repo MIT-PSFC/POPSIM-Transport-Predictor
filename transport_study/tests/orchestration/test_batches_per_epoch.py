@@ -21,7 +21,7 @@ def _config(synthetic_device_stores, working_dir_base, **overrides) -> PowerBala
             "target_test_set_size": 1,
             "training_datasets": ("cmod",),
             "model_types": ("dd-mlp",),
-            "data_normalization_methods": ("physics",),
+            "data_normalization_methods": ("normalized-fgw",),
             "domain_adaptation_methods": ("none", "transfer"),
             "num_target_shots_options": (0, 1),
             **overrides,

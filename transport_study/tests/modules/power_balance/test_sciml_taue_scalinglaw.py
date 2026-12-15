@@ -37,7 +37,7 @@ def test_confinement_laws_match_published_units():
         b_geo=B0_T,
         geometric_axis_r=R0_M,
         minor_radius=A_MINOR_M,
-        elongation=KAPPA,
+        elongation_volumetric=KAPPA,
         n_e_line_average_1e20=NE20,
         power_additional_MW=P_AUX_MW,
         power_ohm_MW=P_OH_MW,

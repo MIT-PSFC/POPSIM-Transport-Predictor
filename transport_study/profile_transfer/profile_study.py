@@ -12,7 +12,10 @@ from pydantic import Field
 
 from transport_study import PACKAGE_ROOT, TIME_DIM
 from transport_study.config import CaseAxis, config
-from transport_study.modules.normalization import FEATURE_NORMALIZATIONS
+from transport_study.modules.normalization import (
+    FEATURE_NORMALIZATIONS,
+    FEATURE_STAT_STAGES,
+)
 from transport_study.modules.profile_predictor.models import (
     MODEL_CLASS_BY_TYPE,
     MODEL_TYPES,
@@ -261,8 +264,8 @@ class ProfileStudy(Study):
         # The dataclass decorator would null an inherited __hash__
         __hash__ = Study.Case.__hash__
 
-        def normalization_method(self) -> str | None:
-            return self.data_normalization
+        def stat_stage(self) -> str:
+            return FEATURE_STAT_STAGES[self.data_normalization]
 
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:

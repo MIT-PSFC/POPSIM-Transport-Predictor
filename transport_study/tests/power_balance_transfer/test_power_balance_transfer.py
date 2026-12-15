@@ -9,7 +9,7 @@ import xarray as xr
 
 from transport_study import PACKAGE_ROOT
 from transport_study.config import config
-from transport_study.modules.normalization import STAT_NORMALIZATIONS
+from transport_study.modules.normalization import FITTED_STAT_STAGES, METAL_SUFFIX
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.orchestration.organize_data import get_train_test_datasets
 from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
@@ -50,7 +50,8 @@ def _make_config(study_name: str, **overrides) -> PowerBalanceStudy.Config:
         num_seeds=1,
         model_types=("sciml-taue-nn", "dd-mlp"),
         training_datasets=("cmod-low1", "cmod-low1_cmod-low2"),
-        data_normalization_methods=("coral",),
+        data_normalization_methods=("normalized-fgw",),
+        stat_normalization_methods=("coral",),
         domain_adaptation_methods=(None, "weighted", "addition", "transfer"),
         freeze_submodules_options=(True,),
         num_target_shots_options=(0, 3),
@@ -89,7 +90,8 @@ def test_power_balance_transfer_cases(tmp_path):
             "xfer_test",
             working_dir_base=tmp_path,
             model_types=("sciml-taue-nn", "dd-mlp", "dd-transformer"),
-            data_normalization_methods=("raw", "coral"),
+            data_normalization_methods=("engineering", "normalized-fgw-metal"),
+            stat_normalization_methods=("none", "zscore-local", "coral"),
             freeze_submodules_options=(True, False),
             num_target_shots_options=(0, 1),
             target_shot_orders=("ascending", "spanning"),
@@ -124,12 +126,22 @@ def test_power_balance_transfer_cases(tmp_path):
     for case in study.cases:
         assert not case.is_impossible(), f"Impossible case in study: {case}"
 
+    # A per-device z-score sets the wall flag to 0, so it alone drops the wall flag cases
+    metal_stat_stages = {case.stat_normalization for case in study.cases if case.data_normalization.endswith(METAL_SUFFIX)}
+    assert metal_stat_stages == {"none", "coral"}
+
+    # CORAL without target shots is the identity, so no source-only case trains under it
+    coral_cases = [case for case in study.cases if case.stat_normalization == "coral"]
+    assert coral_cases
+    assert all(case.domain_adaptation is not None for case in coral_cases)
+
     def _submodule_prereqs(case):
         return [
             PowerBalanceStudy.Case(
                 model_type=submodule_type,
                 training_data=case.training_data,
                 data_normalization=case.data_normalization,
+                stat_normalization=case.stat_normalization,
                 domain_adaptation=case.domain_adaptation,
                 freeze_submodules=config.hyperparam_freeze_submodules,
                 num_target_shots=case.num_target_shots,
@@ -146,11 +158,10 @@ def test_power_balance_transfer_cases(tmp_path):
                 continue
             expected_prereqs = _submodule_prereqs(case)
         elif case.domain_adaptation == "transfer":
-            # Stat normalizations fit their per-device statistics on the
-            # combined historic + target data of THIS case, so their twin
-            # keeps its target shots. Stateless normalizations have
-            # nothing to fit, so all their transfer cases share one twin
-            if case.data_normalization in STAT_NORMALIZATIONS:
+            # A fitted stat stage fits its per-device statistics on the historic and target data of this case,
+            # so its twin keeps its target shots.
+            # Without a stat stage there is nothing to fit, so every transfer case shares one twin
+            if case.stat_normalization in FITTED_STAT_STAGES:
                 twin_shots = {"num_target_shots": case.num_target_shots, "target_shot_order": case.target_shot_order}
             else:
                 twin_shots = {"num_target_shots": HYPERPARAM_TARGET_SHOTS, "target_shot_order": BASE_TARGET_SHOT_ORDER}
@@ -158,6 +169,7 @@ def test_power_balance_transfer_cases(tmp_path):
                 model_type=case.model_type,
                 training_data=case.training_data,
                 data_normalization=case.data_normalization,
+                stat_normalization=case.stat_normalization,
                 domain_adaptation="transfer_pretrain",
                 freeze_submodules=case.freeze_submodules,
                 **twin_shots,
@@ -197,7 +209,8 @@ def test_weighted_device_weight():
     case_p_oh = PowerBalanceStudy.Case(
         model_type="p_oh",
         training_data="cmod-low1_cmod-low2",
-        data_normalization="coral",
+        data_normalization="normalized-fgw",
+        stat_normalization="coral",
         domain_adaptation="weighted",
         freeze_submodules=config.hyperparam_freeze_submodules,
         num_target_shots=3,
@@ -239,7 +252,8 @@ def test_addition_no_device_weights(tmp_path):
         return PowerBalanceStudy.Case(
             model_type="dd-mlp",
             training_data="cmod-low1_cmod-low2",
-            data_normalization="coral",
+            data_normalization="normalized-fgw",
+            stat_normalization="coral",
             domain_adaptation=domain_adaptation,
             freeze_submodules=config.hyperparam_freeze_submodules,
             num_target_shots=3,
@@ -288,6 +302,7 @@ def test_transformer_training():
             model_types=("dd-transformer",),
             training_datasets=("cmod-low1",),
             domain_adaptation_methods=(None,),
+            stat_normalization_methods=("zscore-local",),
             num_target_shots_options=(0,),
         )
     )
@@ -295,7 +310,8 @@ def test_transformer_training():
     case = PowerBalanceStudy.Case(
         model_type="dd-transformer",
         training_data="cmod-low1",
-        data_normalization="coral",
+        data_normalization="normalized-fgw",
+        stat_normalization="zscore-local",
         domain_adaptation=None,
         freeze_submodules=config.hyperparam_freeze_submodules,
         num_target_shots=0,
@@ -328,6 +344,7 @@ def test_submodule_freezing():
             training_datasets=("cmod-low1_cmod-low2",),
             domain_adaptation_methods=(None,),
             freeze_submodules_options=(True, False),
+            stat_normalization_methods=("zscore-local",),
             num_target_shots_options=(0,),
         )
     )
@@ -336,7 +353,8 @@ def test_submodule_freezing():
         return PowerBalanceStudy.Case(
             model_type=model_type,
             training_data="cmod-low1_cmod-low2",
-            data_normalization="coral",
+            data_normalization="normalized-fgw",
+            stat_normalization="zscore-local",
             domain_adaptation=None,
             freeze_submodules=freeze,
             num_target_shots=HYPERPARAM_TARGET_SHOTS,
@@ -399,7 +417,8 @@ def test_transfer_weights():
     case_transfer = PowerBalanceStudy.Case(
         model_type="dd-mlp",
         training_data="cmod-low1_cmod-low2",
-        data_normalization="coral",
+        data_normalization="normalized-fgw",
+        stat_normalization="coral",
         domain_adaptation="transfer",
         freeze_submodules=config.hyperparam_freeze_submodules,
         num_target_shots=3,
@@ -427,7 +446,7 @@ def test_transfer_weights():
     # CORAL aligns every source device to the target, which keeps the identity transform as the reference,
     # so the pretrain twin's fit on historic + the case's target shots shows on the sources
     target_idx = config.ds_source_to_idx[config.target_device]
-    transforms = pretrain_final.normalizer.transforms
+    transforms = pretrain_final.normalizer.stat_normalizer.transforms
     n = np.asarray(transforms[target_idx]).shape[0]
     assert np.allclose(np.asarray(transforms[target_idx]), np.eye(n)), "The target device is the CORAL reference"
     for source in case_transfer.training_data.sources:
@@ -438,7 +457,7 @@ def test_transfer_weights():
     chex.assert_trees_all_equal(pretrain_final.normalizer, transfer_init.normalizer)
     chex.assert_trees_all_equal(pretrain_final.normalizer, transfer_final.normalizer)
 
-    # The pretrain trained the full network from the random init
+    # The pretrain trained every layer of the network from its init
     pretrain_random_init = study.restore_trainer(case_pretrain, 0, restore_best_checkpoint=False)[0].eval_model.module
     for i in range(len(pretrain_final.nn.layers)):
         with pytest.raises(AssertionError):
@@ -471,7 +490,8 @@ def test_transfer_weights_submodules(freeze_submodules):
         return PowerBalanceStudy.Case(
             model_type=model_type,
             training_data="cmod-low1_cmod-low2",
-            data_normalization="coral",
+            data_normalization="normalized-fgw",
+            stat_normalization="coral",
             domain_adaptation=domain_adaptation,
             freeze_submodules=freeze,
             num_target_shots=HYPERPARAM_TARGET_SHOTS if domain_adaptation is None else 3,

@@ -8,11 +8,11 @@ import optax
 from popsim.ml import DataLoader, TrainRunBuilder
 from popsim.ml.eval import EvaluationSuite
 
-from transport_study.config import config
 from transport_study.modules.model_types import config_with_fitted_widths
 from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.trb_utils import (
     DIVERGED_SCALAR_LIMIT,
+    device_names_by_idx,
     make_exponential_adamw,
     make_loss_eval_suite,
     module_build_config,
@@ -53,8 +53,9 @@ class ScalarPowerTRB(TrainRunBuilder):
         build_config = module_build_config(model_init_config)
         normalizer = make_normalizer(
             model_init_config["data_normalization"],
+            model_init_config["stat_normalization"],
             normalizer_fit_dataset(train_dl, build_config),
-            len(config.ds_source_to_idx),
+            device_names_by_idx(),
             target_device_idx(),
         )
         module = cls.MODULE_CLS.init(model_init_config["model_type"], model_init_config, normalizer)

@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -20,19 +19,19 @@ from transport_study.config import (
 )
 from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
+    FEATURE_SET_SLOTS,
+    LOGGED_SLOTS,
     NORM_INPUT_VARS,
-    PHYSICS_FEATURE_NAMES,
     apply_coral,
     apply_z_score,
+    device_wall_flags,
     fit_coral_stats,
     fit_z_score_stats,
-    flat_columns,
     identity_coral_stats,
-    physics_feature_vec,
+    measured_feature_matrix,
 )
 from transport_study.modules.profile_predictor.module import (
     NN_INPUT_NAMES,
-    NN_INPUT_SOURCE_VARS,
     nn_input_matrix,
 )
 from transport_study.orchestration.target_shots import (
@@ -42,9 +41,6 @@ from transport_study.orchestration.target_shots import (
     target_shot_split,
 )
 from transport_study.signals import convert_to_working_units, store_signals_for
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 
 @dataclass(frozen=True)
@@ -100,14 +96,12 @@ REQUIRED_SIGNALS_POWER_BALANCE = [
     "ip_MA",
     "b_geo",
     "geometric_axis_r",
-    "elongation",
     "minor_radius",  # For inverse aspect ratio
+    "elongation_volumetric",  # Derived by add_volumetric_elongation
     "n_e_line_average_1e20",
     "power_additional_MW",
     # Extra
     "time",  # Data variable holding per-shot time values, promoted to the time coordinate downstream
-    "b0",  # Visualization-only beta_tor of normalize_domain, normalized with b0 at r0 as IMAS does
-    "elongation_volumetric",  # Derived by add_volumetric_elongation
 ]
 
 
@@ -485,130 +479,97 @@ def add_hazard(ds: xr.Dataset) -> xr.Dataset:
     return ds
 
 
-def normalize_domain(ds: xr.Dataset, method: str = "raw", feature_space: str = "power_balance") -> xr.Dataset:
-    """Apply a domain normalization method to a dataset holding every device, for data visualization only.
+def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_space: str) -> xr.Dataset:
+    """Add the network features of a model family to a dataset holding every device, for data visualization only
 
-    Thin wrapper around transport_study.modules.normalization:
-    the per-method math (physics features, per-device z-score, CORAL) is exactly the module implementation the models consume,
+    The math is the module implementation the models consume (transport_study.modules.normalization),
     fitted on ds and applied to it.
     The dataset is modified in place and returned.
 
-    feature_space selects which model family's features the physics* methods run on,
-    so each study visualizes what its own modules consume:
-        - "power_balance": the 7 physics features of normalization.physics_feature_vec, fitted over the 7 physical inputs
-        - "profile": the 10 dimensionless nn_inputs of the profile predictor
-        - "transport": those 10 slots with the beta-derived ones from the measured energy_mhd_MJ, plus paux_norm
-    The raw-variable methods ("zscore", "coral") are power-balance inputs by definition.
+    feature_set: "raw" adds nothing, the variables stay in their working units and there is no stat stage.
+    Any other name is read in the feature space of the study:
+        - "power_balance": a feature set of normalization.FEATURE_SETS, at the measured stored energy and the auxiliary power
+        - "profile": "physics", the 10 dimensionless nn_inputs of the profile predictor
+        - "transport": "physics", those 10 slots with the beta-derived ones from the measured energy_mhd_MJ, plus paux_norm
+    A feature is a variable named for its slot, log_<slot> where a power balance network reads the slot through a logarithm.
 
-    Methods:
-        - "raw": no normalization, variables stay in their working units
-        - "physics": the module's dimensionless features.
-          The power-balance space adds beta as a visualization-only extra, the other spaces carry their own beta slot.
-        - "zscore": per-device zero mean and unit variance of each variable, `_z` suffix.
-          energy_mhd_MJ is a visualization-only extra column.
-        - "coral": CORAL alignment of every device's covariance to the target device's over the 7 input vars, `_coral` suffix
-        - "physics-coral": the same CORAL alignment over the physics features of the feature space, `_pcoral` suffix
-        - "physics-zscore": per-device z-score over the physics features of the feature space, `_pz` suffix
+    stat_stage (normalization.STAT_STAGES):
+        - "none": the features as they are, a slot that already is a variable of the dataset is left alone
+        - "zscore-local": per-device zero mean and unit variance of each feature, `_z` suffix
+        - "coral": CORAL alignment of the covariance of every device to that of the target device, `_coral` suffix
     """
-    physics_names: tuple[str, ...]
-    physics_source_vars: tuple[str, ...]
-    physics_matrix_fn: Callable[[xr.Dataset], np.ndarray] | None
-    if feature_space == "transport":
-        # Function-level import: the transport predictor module pulls in TORAX,
-        # and organize_data is imported by everything
-        from transport_study.modules.transport_predictor.module import (
-            TRANSPORT_NN_INPUT_NAMES,
-            TRANSPORT_NN_INPUT_SOURCE_VARS,
-            transport_nn_input_matrix,
-        )
-
-        physics_names, physics_source_vars, physics_matrix_fn = (
-            TRANSPORT_NN_INPUT_NAMES,
-            TRANSPORT_NN_INPUT_SOURCE_VARS,
-            transport_nn_input_matrix,
-        )
-    elif feature_space == "profile":
-        physics_names, physics_source_vars, physics_matrix_fn = NN_INPUT_NAMES, NN_INPUT_SOURCE_VARS, nn_input_matrix
-    elif feature_space == "power_balance":
-        physics_names, physics_source_vars, physics_matrix_fn = PHYSICS_FEATURE_NAMES, NORM_INPUT_VARS, None
-    else:
-        raise ValueError(f"Unknown feature space: {feature_space}")
+    if feature_set == "raw":
+        if stat_stage != "none":
+            raise ValueError(f"The raw variables take no stat stage, got {stat_stage}")
+        return ds
     # Broadcast template carrying the full per-sample dims
     reference = ds[NORM_INPUT_VARS[0]]
-
-    def _feature_matrix_for(variables: tuple[str, ...]) -> np.ndarray:
-        missing = [var for var in variables if var not in ds]
-        if missing:
-            raise ValueError(f"Feature matrix needs {missing}, the dataset lacks them")
-        return flat_columns(ds, variables)
-
-    def _physics_matrix() -> np.ndarray:
-        if physics_matrix_fn is not None:
-            return physics_matrix_fn(ds)
-        raw = jnp.asarray(_feature_matrix_for(NORM_INPUT_VARS))
-        return np.asarray(jax.vmap(physics_feature_vec)(raw))
-
-    def _write_features(matrix: np.ndarray, names: tuple[str, ...], suffix: str) -> None:
-        for j, name in enumerate(names):
-            ds[f"{name}{suffix}"] = (reference.dims, np.asarray(matrix[:, j], dtype=float).reshape(reference.shape))
-
-    if method == "raw":
-        return ds
-    if method == "physics":
-        physics_matrix = _physics_matrix()
-        # Physics slots that are identity mappings of a raw input var already exist as raw vars
-        identity_slots = set(physics_source_vars)
-        for j, name in enumerate(physics_names):
-            if name not in identity_slots:
-                ds[name] = (reference.dims, np.asarray(physics_matrix[:, j], dtype=float).reshape(reference.shape))
-        if feature_space == "power_balance":
-            # beta needs the stored energy, the predicted state rather than a model input, so it is a visualization-only extra.
-            # The same fraction the modules call beta, through the store's betan formula with volume_approx.
-            volume_m3 = plasma_parameters.volume_approx(ds["geometric_axis_r"], ds["minor_radius"], ds["elongation"])
-            beta_tor_norm = plasma_parameters.beta_tor_norm_from_energy_mhd_MJ(
-                ds["energy_mhd_MJ"], volume_m3, ds["minor_radius"], ds["b0"], ds["ip_MA"]
-            )
-            ds["beta"] = plasma_parameters.beta_tor_from_beta_tor_norm(beta_tor_norm, ds["ip_MA"], ds["minor_radius"], ds["b0"])
-        return ds
-
-    # Stat-bearing methods key per-device statistics on an integer index built locally from the ds_source coordinate.
-    # The modules use the global config.ds_source_to_idx, any consistent indexing gives the same stats.
+    # Per-device statistics and wall flags key on an integer index built locally from the ds_source coordinate.
+    # The modules use the global config.ds_source_to_idx, any consistent indexing gives the same statistics.
     registry = {str(device): idx for idx, device in enumerate(dict.fromkeys(np.atleast_1d(ds.coords["ds_source"].values)))}
     source_idx_da = xr.apply_ufunc(np.vectorize(lambda d: registry[str(d)]), ds.coords["ds_source"])
     source_idx = np.asarray(source_idx_da.broadcast_like(reference).values).ravel().astype(int)
 
-    if method == "zscore":
-        zscore_vars = (*NORM_INPUT_VARS, "energy_mhd_MJ")
-        zscore_inputs = _feature_matrix_for(zscore_vars)
-        means, stds = fit_z_score_stats(zscore_inputs, source_idx, len(registry))
-        zscore_matrix = apply_z_score(jnp.asarray(zscore_inputs), source_idx, means, stds)
-        _write_features(np.asarray(zscore_matrix), zscore_vars, "_z")
-        return ds
-    if method == "physics-zscore":
-        physics_matrix = _physics_matrix()
-        means, stds = fit_z_score_stats(physics_matrix, source_idx, len(registry))
-        zscore_matrix = apply_z_score(jnp.asarray(physics_matrix), source_idx, means, stds)
-        _write_features(np.asarray(zscore_matrix), physics_names, "_pz")
-        return ds
-    if method not in ("coral", "physics-coral"):
-        raise ValueError(f"Unknown normalization method: {method}")
+    feature_names: tuple[str, ...]
+    if feature_space == "power_balance":
+        if feature_set not in FEATURE_SET_SLOTS:
+            raise ValueError(f"Unknown feature set: {feature_set}")
+        feature_names = tuple(f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[feature_set])
+        wall_flags = np.asarray(device_wall_flags(registry))
+        wall_flag = wall_flags[source_idx]
+        feature_matrix = measured_feature_matrix(feature_set, ds, wall_flag)
+    elif feature_set != "physics":
+        raise ValueError(f"The {feature_space} feature space holds the physics features alone, got {feature_set}")
+    elif feature_space == "profile":
+        feature_names = NN_INPUT_NAMES
+        feature_matrix = nn_input_matrix(ds)
+    elif feature_space == "transport":
+        # Function-level import: the transport predictor module pulls in TORAX,
+        # and organize_data is imported by everything
+        from transport_study.modules.transport_predictor.module import (
+            TRANSPORT_NN_INPUT_NAMES,
+            transport_nn_input_matrix,
+        )
 
-    # Every device aligns to the target device's covariance, all keep the identity transform without the target.
-    # Source devices below MIN_CORAL_SHOTS keep the identity transform, so their features pass through raw.
-    # Rows with any NaN feature come out all-NaN (the joint transform needs complete rows).
-    coral_names: tuple[str, ...]
-    if method == "coral":
-        coral_names, coral_suffix, coral_inputs = NORM_INPUT_VARS, "_coral", _feature_matrix_for(NORM_INPUT_VARS)
+        feature_names = TRANSPORT_NN_INPUT_NAMES
+        feature_matrix = transport_nn_input_matrix(ds)
     else:
-        coral_names, coral_suffix, coral_inputs = physics_names, "_pcoral", _physics_matrix()
+        raise ValueError(f"Unknown feature space: {feature_space}")
+
+    def _write_features(matrix: np.ndarray, suffix: str) -> None:
+        for column_idx, name in enumerate(feature_names):
+            column = np.asarray(matrix[:, column_idx], dtype=float)
+            ds[f"{name}{suffix}"] = (reference.dims, column.reshape(reference.shape))
+
+    if stat_stage == "none":
+        # A slot that is a measured input already is a variable of the dataset
+        for column_idx, name in enumerate(feature_names):
+            if name not in ds:
+                column = np.asarray(feature_matrix[:, column_idx], dtype=float)
+                ds[name] = (reference.dims, column.reshape(reference.shape))
+        return ds
+    if stat_stage == "zscore-local":
+        means, stds = fit_z_score_stats(feature_matrix, source_idx, len(registry))
+        feature_array = jnp.asarray(feature_matrix)
+        zscore_matrix = apply_z_score(feature_array, source_idx, means, stds)
+        _write_features(np.asarray(zscore_matrix), "_z")
+        return ds
+    if stat_stage != "coral":
+        raise ValueError(f"Unknown stat stage: {stat_stage}")
+
+    # Every device aligns to the covariance of the target device, all keep the identity transform without the target.
+    # Source devices below MIN_CORAL_SHOTS keep the identity transform, so their features pass through unchanged.
+    # Rows with any NaN feature come out all-NaN (the joint transform needs complete rows).
     stats = None
     if config.target_device in registry:
         shot_idx = np.asarray(ds.coords["shot"].broadcast_like(reference).values).ravel()
-        stats = fit_coral_stats(coral_inputs, source_idx, len(registry), shot_idx, registry[config.target_device])
-    means, transforms = identity_coral_stats(len(registry), len(coral_names)) if stats is None else stats
+        stats = fit_coral_stats(feature_matrix, source_idx, len(registry), shot_idx, registry[config.target_device])
+    means, transforms = identity_coral_stats(len(registry), len(feature_names)) if stats is None else stats
     batched_apply = jax.vmap(apply_coral, in_axes=(0, 0, None, None))
-    coral_matrix = batched_apply(jnp.asarray(coral_inputs), jnp.asarray(source_idx), means, transforms)
-    _write_features(np.asarray(coral_matrix), coral_names, coral_suffix)
+    feature_array = jnp.asarray(feature_matrix)
+    source_idx_array = jnp.asarray(source_idx)
+    coral_matrix = batched_apply(feature_array, source_idx_array, means, transforms)
+    _write_features(np.asarray(coral_matrix), "_coral")
     return ds
 
 

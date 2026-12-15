@@ -6,46 +6,58 @@ from transport_study.orchestration.data_visualization import DataVisualizationBa
 class DataVisualization(DataVisualizationBase):
     STUDY_TYPE: ClassVar[str] = "power_balance_transfer"
 
-    # Input-variable pairs to plot per normalization method.
+    # Variable pairs to plot per feature set and stat stage (organize_data.normalize_domain).
     # Power-balance datasets always carry power_additional_MW (signals.convert_to_working_units sums the heating powers),
-    # so the aux-power derived variables are safe to plot.
-    # Coral and physics-coral pairs use the 7-input joint feature set of the tau_e models and submodules.
-    # The mlp and transformer fit theirs with energy_mhd_MJ as an 8th feature, which changes every var's transform.
-    VAR_GROUPS: ClassVar[dict[str, list[list[str]]]] = {
-        "raw": [
+    # so the power slots are safe to plot.
+    # The dimensionless set is the normalized sets without their last slot, so it has no figure.
+    # The pairs of a fitted stage are slots of one feature set, whose joint vector the stage is fitted on
+    VAR_GROUPS: ClassVar[dict[tuple[str, str], list[list[str]]]] = {
+        ("raw", "none"): [
             ["ip_MA", "energy_mhd_MJ"],
             ["geometric_axis_r", "minor_radius"],
             ["n_e_line_average_1e20", "b_geo"],
-            ["power_additional_MW", "elongation"],
+            ["power_additional_MW", "elongation_volumetric"],
         ],
-        "physics": [
-            ["ip_MA", "beta"],
-            ["q_star", "epsilon"],
-            ["f_G", "aB0"],
-            ["surface_power_density", "elongation"],
-        ],
-        "zscore": [
-            ["ip_MA_z", "energy_mhd_MJ_z"],
+        ("engineering", "zscore-local"): [
+            ["ip_MA_z", "log_energy_mhd_MJ_z"],
             ["geometric_axis_r_z", "minor_radius_z"],
             ["n_e_line_average_1e20_z", "b_geo_z"],
-            ["power_additional_MW_z", "elongation_z"],
+            ["power_MW_z", "elongation_volumetric_z"],
         ],
-        "coral": [
-            ["ip_MA_coral", "elongation_coral"],
+        ("engineering", "coral"): [
+            ["ip_MA_coral", "log_energy_mhd_MJ_coral"],
             ["geometric_axis_r_coral", "minor_radius_coral"],
             ["n_e_line_average_1e20_coral", "b_geo_coral"],
-            ["power_additional_MW_coral", "ip_MA_coral"],
+            ["power_MW_coral", "elongation_volumetric_coral"],
         ],
-        "physics-coral": [
-            ["ip_MA_pcoral", "elongation_pcoral"],
-            ["q_star_pcoral", "epsilon_pcoral"],
-            ["f_G_pcoral", "aB0_pcoral"],
-            ["surface_power_density_pcoral", "elongation_pcoral"],
+        ("normalized-fgw", "none"): [
+            ["q_star", "epsilon"],
+            ["rho_star_percent", "log_nu_star"],
+            ["beta_t_percent", "bohm_heating_rate"],
+            ["greenwald_fraction", "elongation_volumetric"],
         ],
-        "physics-zscore": [
-            ["ip_MA_pz", "elongation_pz"],
-            ["q_star_pz", "epsilon_pz"],
-            ["f_G_pz", "aB0_pz"],
-            ["surface_power_density_pz", "elongation_pz"],
+        ("normalized-fgw", "zscore-local"): [
+            ["q_star_z", "epsilon_z"],
+            ["rho_star_percent_z", "log_nu_star_z"],
+            ["beta_t_percent_z", "bohm_heating_rate_z"],
+            ["greenwald_fraction_z", "elongation_volumetric_z"],
+        ],
+        ("normalized-fgw", "coral"): [
+            ["q_star_coral", "epsilon_coral"],
+            ["rho_star_percent_coral", "log_nu_star_coral"],
+            ["beta_t_percent_coral", "bohm_heating_rate_coral"],
+            ["greenwald_fraction_coral", "elongation_volumetric_coral"],
+        ],
+        ("normalized-debye", "none"): [
+            ["q_star", "epsilon"],
+            ["rho_star_percent", "log_nu_star"],
+            ["beta_t_percent", "bohm_heating_rate"],
+            ["log_debye_length_over_minor_radius", "elongation_volumetric"],
+        ],
+        ("normalized-atomic", "none"): [
+            ["q_star", "epsilon"],
+            ["rho_star_percent", "log_nu_star"],
+            ["beta_t_percent", "bohm_heating_rate"],
+            ["log_temperature_over_rydberg", "elongation_volumetric"],
         ],
     }
