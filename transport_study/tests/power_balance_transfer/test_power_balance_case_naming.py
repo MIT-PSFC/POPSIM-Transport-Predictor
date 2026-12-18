@@ -139,3 +139,61 @@ def test_metal_feature_set_case_name(loaded_config):
     # A wall-flag set is one data_normalization value, and no stat stage leaves no token
     case = _case(model_type="dd-mlp", data_normalization="normalized-debye-metal", stat_normalization="none", freeze_submodules=False)
     assert str(case) == "case.dd-mlp.td_cmod-low1.norm_normalized-debye-metal"
+
+
+def test_horizon_method_case_names_and_shared_sweep(loaded_config):
+    """A horizon method other than data carries hz_<method>, a gtf method its final share, and only the sample mix a mix token.
+    A noise case carries its width unless it is the base width.
+    Every method tunes on the sweep of the data method.
+    """
+    data_case = _case(
+        model_type="dd-transformer", training_data="exnihilo", stat_normalization="none", freeze_submodules=False, num_target_shots=5
+    )
+    assert str(data_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.targ_5"
+    long_case = data_case.replace(horizon_method="long")
+    assert str(long_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_long.targ_5"
+    noise_case = data_case.replace(horizon_method="noise")
+    assert str(noise_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_noise.targ_5"
+    wide_noise_case = noise_case.replace(start_noise_width=0.3)
+    assert str(wide_noise_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_noise.nw_0.3.targ_5"
+    blend_case = data_case.replace(horizon_method="gtf-present", gtf_alpha_final=0.125)
+    assert str(blend_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_gtf-present.alpha_0.125.targ_5"
+    sample_case = data_case.replace(horizon_method="gtf-previous", gtf_alpha_final=0.0, gtf_start_mix="sample")
+    assert str(sample_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_gtf-previous.alpha_0.0.mix_sample.targ_5"
+    for horizon_case in (long_case, noise_case, wide_noise_case, blend_case, sample_case):
+        assert horizon_case.get_hyperparam_prereq() == data_case.get_hyperparam_prereq()
+    assert str(data_case.get_hyperparam_prereq()) == "case.dd-transformer.td_cmod-low1.norm_normalized-fgw"
+
+
+def test_gtf_axes_pinned_outside_gtf_methods(loaded_config):
+    # A final share or a mix means nothing without a predicted start, and a gtf method at a final share of 1 is the data method
+    with pytest.raises(ValueError, match=r"dd-mlp ignores .*gtf_alpha_final"):
+        _case(model_type="dd-mlp", stat_normalization="none", freeze_submodules=False, horizon_method="noise", gtf_alpha_final=0.5)
+    with pytest.raises(ValueError, match="gtf_alpha_final must be at least 0 and below 1"):
+        _case(model_type="dd-mlp", stat_normalization="none", freeze_submodules=False, horizon_method="gtf-present")
+    pinned = PowerBalanceStudy.Case.pin_inapplicable_axes(
+        {
+            "model_type": "dd-mlp",
+            "num_target_shots": 0,
+            "target_shot_order": "ascending",
+            "horizon_method": "long",
+            "start_noise_width": 0.3,
+            "gtf_alpha_final": 0.125,
+            "gtf_start_mix": "sample",
+        }
+    )
+    assert (pinned["horizon_method"], pinned["gtf_alpha_final"], pinned["gtf_start_mix"]) == ("long", 1.0, "blend")
+    # A width means nothing without a noise factor
+    assert pinned["start_noise_width"] == 0.1
+
+
+def test_submodule_prereqs_keep_measured_start(loaded_config):
+    # p_oh and p_rad train on single timeslices, so a gtf case restores the submodule cases of the data method
+    gtf_case = _case(freeze_submodules=False, horizon_method="gtf-present", gtf_alpha_final=0.0, gtf_start_mix="sample")
+    assert str(gtf_case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.hz_gtf-present.alpha_0.0.mix_sample"
+    data_case = gtf_case.replace(horizon_method="data", gtf_alpha_final=1.0, gtf_start_mix="blend")
+    assert gtf_case.submodule_prereqs() == data_case.submodule_prereqs()
+    assert [str(prereq) for prereq in gtf_case.submodule_prereqs()] == [
+        "case.p_oh.td_cmod-low1.norm_normalized-fgw.stat_coral",
+        "case.p_rad.td_cmod-low1.norm_normalized-fgw.stat_coral",
+    ]

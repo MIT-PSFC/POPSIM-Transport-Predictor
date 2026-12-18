@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 from loguru import logger
+from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.plot_style import (
     BACKGROUND_COLOR,
@@ -173,6 +174,25 @@ MULTIOBJECTIVE_COLORS = {False: "#c0c0c0", True: "#c77dff"}
 MULTIOBJECTIVE_LABELS = {False: "Single objective", True: "Multiobjective"}
 DEDICATED_P_RAD_COLORS = {True: "#0095ff", False: "#ff8c1a"}
 DEDICATED_P_RAD_LABELS = {True: "Dedicated P_rad", False: "P_rad in tau_E"}
+# The horizon_method axis of the power balance study (segment_starts.HORIZON_METHODS): the measured starts cool, the gtf methods warm
+HORIZON_COLORS = {
+    "data": "#8f8f8f",
+    "long": "#52b0ff",
+    "noise": "#30d2ac",
+    "gtf-present": "#ffc21a",
+    "gtf-previous": "#ff5a1f",
+    "gtf-previous-step": "#ff4fa3",
+}
+HORIZON_LABELS = {
+    "data": "Measured start",
+    "long": "Measured start, long segments",
+    "noise": "Noised start",
+    "gtf-present": "GTF, rollout of the epoch",
+    "gtf-previous": "GTF, rollouts of the epoch before",
+    "gtf-previous-step": "GTF, training steps of the epoch before",
+}
+GTF_START_MIX_COLORS = {"blend": "#0095ff", "sample": "#ff8c1a"}
+GTF_START_MIX_LABELS = {"blend": "Blended start", "sample": "Sampled start"}
 # The model_size axis in order of size: the smaller sizes on a blue to green ramp, the default gray, the larger ones warm
 MODEL_SIZE_COLORS = {
     "smallest": "#3a66e0",
@@ -257,14 +277,29 @@ class ComparisonLayout:
 
 
 @dataclass(frozen=True)
+class JoiningCases:
+    """Cases drawn in the figures of a family beside the cases of each figure.
+
+    A case whose field holds one of values joins every figure whose fixed fields it matches, the free_fields aside.
+    """
+
+    field: str
+    values: tuple
+    free_fields: tuple[str, ...]
+
+
+# exnihilo only exists without adaptation, so it joins the adapted ladders of the historic sets
+EXNIHILO_JOINING_CASES = JoiningCases("training_data", ("exnihilo",), ("domain_adaptation",))
+
+
+@dataclass(frozen=True)
 class ComparisonFamily:
     """A line per series_field value, a figure per combination of the remaining grid fields.
 
     series_colors None colors the values present with tab10.
     model_types restricts the cases to those model types, None keeps every main model.
     Figures with fewer than min_series lines are skipped.
-    include_exnihilo also draws the exnihilo cases matching a figure's other fixed fields whatever its domain_adaptation:
-    exnihilo only exists without adaptation, so this puts it beside the historic sets' adapted ladders.
+    joining_cases also draws cases that sit in other figures of the family (JoiningCases).
     """
 
     name: str
@@ -273,7 +308,7 @@ class ComparisonFamily:
     series_colors: dict | None = None
     model_types: tuple[str, ...] | None = None
     min_series: int = 1
-    include_exnihilo: bool = False
+    joining_cases: tuple[JoiningCases, ...] = ()
 
 
 def coord_values(ds: xr.Dataset, name: str) -> list:
@@ -404,6 +439,13 @@ def _main_model_cases(ds: xr.Dataset, layout: ComparisonLayout, model_types: tup
     return mask_select(ds, np.broadcast_to(mask_models, (ds.sizes["case_idx"],)))
 
 
+def _joining_mask(ds: xr.Dataset, joining: JoiningCases) -> np.ndarray:
+    """Boolean case_idx mask of the cases joining names, whatever their other fields"""
+    field_values = np.atleast_1d(ds[joining.field].values)
+    mask_values = np.isin(field_values, joining.values)
+    return np.broadcast_to(mask_values, (ds.sizes["case_idx"],))
+
+
 def _fixed_fields_description(layout: ComparisonLayout, fixed_fields: list[str], fixed_values: list[list], combo: tuple) -> str:
     """Title part naming the value of each fixed field that varies across the study"""
     return " / ".join(
@@ -429,20 +471,21 @@ def comparison_figures(ds: xr.Dataset, layout: ComparisonLayout, family: Compari
     fixed_fields = [f for f in layout.grid_fields if f != family.series_field]
     fixed_values = [coord_values(ds_models, f) for f in fixed_fields]
 
-    mask_exnihilo = field_mask(ds_models, "training_data", "exnihilo")
+    masks_joining = [_joining_mask(ds_models, joining) for joining in family.joining_cases]
     for combo in product(*fixed_values):
         mask = np.ones(ds_models.sizes["case_idx"], dtype=bool)
-        mask_exnihilo_combo = mask_exnihilo.copy()
+        masks_joining_combo = list(masks_joining)
         for fixed_field, value in zip(fixed_fields, combo, strict=True):
             mask_field = field_mask(ds_models, fixed_field, value)
             mask = mask & mask_field
-            if fixed_field != "domain_adaptation":
-                mask_exnihilo_combo = mask_exnihilo_combo & mask_field
-        # A figure exists for the combination's own cases, exnihilo only joins one
+            for joining_idx, joining in enumerate(family.joining_cases):
+                if fixed_field not in joining.free_fields:
+                    masks_joining_combo[joining_idx] = masks_joining_combo[joining_idx] & mask_field
+        # A figure exists for the cases of the combination, the joining cases only join one
         if not mask.any():
             continue
-        if family.include_exnihilo:
-            mask = mask | mask_exnihilo_combo
+        for mask_joining_combo in masks_joining_combo:
+            mask = mask | mask_joining_combo
         sub = mask_select(ds_models, mask)
         present = [value for value in series_values if value in coord_values(sub, family.series_field)]
         if len(present) < family.min_series:
@@ -470,13 +513,16 @@ def comparison_figures(ds: xr.Dataset, layout: ComparisonLayout, family: Compari
     logger.info(f"Saved {family.name} figures to {out_dir}")
 
 
-def lead_time_figures(ds: xr.Dataset, layout: ComparisonLayout, score_label: str, training_segment_ms: float, figure_dir: Path):
+def lead_time_figures(
+    ds: xr.Dataset, layout: ComparisonLayout, score_label: str, training_segment_steps: Callable[[dict], int], figure_dir: Path
+):
     """Figures of a collected lead-time item (dims case_idx, stage, lead_bin): the score of a restarted rollout against its lead time.
 
     A panel per stage of the window starts, on log axes of the score.
     A line per model type, the seed mean at the mean lead time of the pairs of each bin with the seed std as the error bar,
     and one dashed line for persistence, scored on the same windows for every model of a figure.
-    The dotted vertical line marks training_segment_ms, the rollout length the models trained on.
+    The dotted vertical line marks the rollout length the models of a figure trained on:
+    training_segment_steps returns it in steps of the timebase for the fixed field values of the figure.
     A figure per number of target shots and combination of the other case-grid fields, under figure_dir.
     """
     if not ds.data_vars or "case_idx" not in ds.dims:
@@ -499,6 +545,9 @@ def lead_time_figures(ds: xr.Dataset, layout: ComparisonLayout, score_label: str
         if not mask.any():
             continue
         sub = mask_select(ds_models, mask)
+        figure_fields = dict(zip(fixed_fields, combo, strict=True))
+        segment_steps = training_segment_steps(figure_fields)
+        training_segment_ms = 1e3 * UNIFORM_TIMEBASE_DT * segment_steps
 
         fig, axes = plt.subplots(1, len(stages), figsize=(cell_width * len(stages), cell_height), sharex=True, sharey=True, squeeze=False)
         fig.patch.set_facecolor(BACKGROUND_COLOR)

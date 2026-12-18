@@ -30,26 +30,17 @@ from popsim.ml.utils import pad_time_with_epsilon_xr
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.config import config
-from transport_study.modules.trb_utils import SEGMENT_LENGTH_TRAIN
 from transport_study.orchestration.seed_results import SEED_DIM, seed_statistics
 from transport_study.orchestration.study import real_timeslice_mask
-
-# Steps of one window, twice the training segment, so the longest lead time is twice the horizon a model trained on
-WINDOW_STEPS = 2 * SEGMENT_LENGTH_TRAIN
-
-# Length of a training segment [ms], the rollout the models trained on
-TRAINING_SEGMENT_MS = 1e3 * UNIFORM_TIMEBASE_DT * SEGMENT_LENGTH_TRAIN
 
 # Per-window coordinate, the position of the start along the time axis of the whole-shot sample of its shot
 WINDOW_START_COORD = "window_start_position"
 
 _WINDOW_DIM = "window"
 
-# Edges of the lead-time bins [ms].
+# Dim of the lead-time bins, its coordinate the low edge of each bin [ms], beside the high edges in LEAD_BIN_HIGH_COORD.
 # A bin holds the pairs whose lead time is at or above its low edge and below its high edge,
-# so a pair under the first edge is in no bin, and the last edge is the window
-LEAD_BIN_EDGES_MS = (20, 40, 80, 120, 160, 200, 240, 280, 320, 360, 400)
-# Dim of the lead-time bins, its coordinate the low edge of each bin [ms], beside the high edges in LEAD_BIN_HIGH_COORD
+# so a pair under the first edge is in no bin
 LEAD_BIN_DIM = "lead_bin"
 LEAD_BIN_HIGH_COORD = "lead_bin_high_ms"
 

@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 import fire
 import netCDF4  # noqa: F401
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
@@ -27,6 +27,19 @@ from transport_study.modules.power_balance.models import (
     MODEL_TYPES,
     MODEL_TYPES_WITH_SUBMODULES,
     MULTIOBJECTIVE_MODEL_TYPES,
+)
+from transport_study.modules.segment_starts import (
+    BASE_GTF_START_MIX,
+    BASE_HORIZON_METHOD,
+    BASE_START_NOISE_WIDTH,
+    GTF_HORIZON_METHODS,
+    GTF_PREVIOUS_HORIZON_METHODS,
+    GTF_START_MIXES,
+    HORIZON_METHODS,
+    LONG_HORIZON_METHOD,
+    MEASURED_START_ALPHA,
+    NOISE_HORIZON_METHOD,
+    START_HORIZON_METHODS,
 )
 from transport_study.modules.trb_utils import (
     MAX_PADDING_FRACTION_TRAIN,
@@ -111,6 +124,10 @@ POWER_BALANCE_TARGET_VALUES = POWER_BALANCE_TARGET_VALUES_PER_SAMPLE * POWER_BAL
 SCALAR_SUBMODULE_TARGET_VALUES = POWER_BALANCE_TARGET_VALUES // 4
 
 POWER_BALANCE_TRB = "transport_study.modules.power_balance.trb.PowerBalanceTRB"
+
+# State variable a horizon method rewrites at the start of a training segment, and the output variable predicting it
+HORIZON_STATE_VAR = "energy_mhd_MJ"
+HORIZON_PREDICTION_VAR = "output.energy_mhd_MJ_pred"
 
 # Fallback loss hyperparameters of every power balance case run without a tuned config,
 # also those of the transport study's power balance pseudo-types (p_oh, p_rad, power_balance)
@@ -247,6 +264,20 @@ class PowerBalanceStudy(Study):
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(
             default_factory=lambda: (0, 1, 3, 10, 32)
         )
+        # How a training segment starts (segment_starts.HORIZON_METHODS)
+        horizon_methods: Annotated[tuple[str, ...], CaseAxis("horizon_method")] = Field(default_factory=lambda: (BASE_HORIZON_METHOD,))
+        # Width of the lognormal factor of the noise horizon method, the standard deviation of its log
+        start_noise_widths: Annotated[tuple[float, ...], CaseAxis("start_noise_width")] = Field(
+            default_factory=lambda: (BASE_START_NOISE_WIDTH,)
+        )
+        # Share of the measurement in the start of a segment once the ramp of a gtf method ends, at least 0 and below 1
+        gtf_alpha_finals: Annotated[tuple[float, ...], CaseAxis("gtf_alpha_final")] = Field(default_factory=lambda: (0.0,))
+        # How a gtf method mixes the measured and the predicted start (segment_starts.GTF_START_MIXES)
+        gtf_start_mixes: Annotated[tuple[str, ...], CaseAxis("gtf_start_mix")] = Field(default_factory=lambda: (BASE_GTF_START_MIX,))
+        # Segment length of the long horizon method, in steps of the 1 ms timebase
+        long_segment_length_train: int = Field(default=1000, gt=SEGMENT_LENGTH_TRAIN)
+        # Epochs over which the measured share of a gtf start falls from 1 to gtf_alpha_final
+        gtf_ramp_epochs: int = Field(default=20, ge=1)
         # Hyperparameter tuning case configuration
         # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
         hyperparam_data_normalization: str = "normalized-fgw"
@@ -261,7 +292,25 @@ class PowerBalanceStudy(Study):
             "hyperparam_data_normalization": FEATURE_SETS,
             "stat_normalization_methods": STAT_STAGES,
             "hyperparam_stat_normalization": STAT_STAGES,
+            "horizon_methods": HORIZON_METHODS,
+            "gtf_start_mixes": GTF_START_MIXES,
         }
+
+        @field_validator("gtf_alpha_finals")
+        @classmethod
+        def _validate_gtf_alpha_finals(cls, v: tuple[float, ...]) -> tuple[float, ...]:
+            invalid = [alpha for alpha in v if not 0 <= alpha < MEASURED_START_ALPHA]
+            if invalid:
+                raise ValueError(f"Invalid gtf_alpha_finals: {invalid}. Each must be at least 0 and below {MEASURED_START_ALPHA}.")
+            return v
+
+        @field_validator("start_noise_widths")
+        @classmethod
+        def _validate_start_noise_widths(cls, v: tuple[float, ...]) -> tuple[float, ...]:
+            invalid = [width for width in v if not width > 0]
+            if invalid:
+                raise ValueError(f"Invalid start_noise_widths: {invalid}. Each must be above 0.")
+            return v
 
     @dataclass
     class Case(Study.Case):
@@ -302,6 +351,30 @@ class PowerBalanceStudy(Study):
         Without it the step is dW/dt = P_aux + P_oh - Wtot / tau_e, where tau_e counts radiation as a loss,
         and the case has no p_rad prereq and no P_rad anchor.
         Shares the sweep of the case with a dedicated P_rad, named prad_False
+
+        horizon_method: how a training segment starts (segment_starts.HORIZON_METHODS),
+        pinned to data for p_oh / p_rad, which carry no state.
+        Every method shares the sweep of the data case, named hz_<method> unless data
+        - data: the measured state at the first step of the segment
+        - long: the measured state, on segments of long_segment_length_train steps
+        - noise: the measured stored energy times a lognormal factor of width start_noise_width
+        - gtf-present: sparse generalized teacher forcing, the stored energy the live model predicts for the first step
+          in a rollout of the whole shot at the start of the epoch
+        - gtf-previous: the stored energy predicted for the first step by the training rollouts of the epoch before,
+          each batch rolled out a second time by the model of the epoch start
+        - gtf-previous-step: the same from the rollouts of the training steps themselves, without a second rollout
+
+        start_noise_width: width of the lognormal factor of the noise method, the standard deviation of its log.
+        Pinned to BASE_START_NOISE_WIDTH outside the noise method, named nw_<width> at any other width
+
+        gtf_alpha_final: share of the measurement in a gtf start once its ramp ends.
+        The share is 1 in the first epoch and falls linearly over gtf_ramp_epochs.
+        Pinned to 1 outside the gtf methods, named alpha_<share> unless 1
+
+        gtf_start_mix: how a gtf method mixes the measured and the predicted start (segment_starts.GTF_START_MIXES),
+        pinned to blend outside the gtf methods, named mix_<mix> unless blend
+        - blend: share x measured + (1 - share) x predicted
+        - sample: the measured start with probability share, else the predicted start, drawn per segment and epoch
         """
 
         data_normalization: str
@@ -309,9 +382,14 @@ class PowerBalanceStudy(Study):
         freeze_submodules: bool
         multiobjective: bool
         dedicated_p_rad: bool
+        horizon_method: str
+        start_noise_width: float
+        gtf_alpha_final: float
+        gtf_start_mix: str
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
-        # No stat stage, unfrozen submodules, single-objective training, and a dedicated P_rad are the defaults,
+        # No stat stage, unfrozen submodules, single-objective training, a dedicated P_rad, a measured start,
+        # and the base noise width are the defaults,
         # so only the others show in the name
         STR_TOKEN_FIELDS = (
             ("norm_", "data_normalization"),
@@ -319,6 +397,10 @@ class PowerBalanceStudy(Study):
             ("freeze_", "freeze_submodules", False),
             ("mo_", "multiobjective", False),
             ("prad_", "dedicated_p_rad", True),
+            ("hz_", "horizon_method", BASE_HORIZON_METHOD),
+            ("nw_", "start_noise_width", BASE_START_NOISE_WIDTH),
+            ("alpha_", "gtf_alpha_final", MEASURED_START_ALPHA),
+            ("mix_", "gtf_start_mix", BASE_GTF_START_MIX),
         )
         HYPERPARAM_FIELDS = (
             "data_normalization",
@@ -346,7 +428,15 @@ class PowerBalanceStudy(Study):
             model_size: str = BASE_MODEL_SIZE,
             dedicated_p_rad: bool = True,
             stat_normalization: str = "none",
+            horizon_method: str = BASE_HORIZON_METHOD,
+            gtf_alpha_final: float = MEASURED_START_ALPHA,
+            gtf_start_mix: str = BASE_GTF_START_MIX,
+            start_noise_width: float = BASE_START_NOISE_WIDTH,
         ):
+            self.horizon_method = horizon_method
+            self.start_noise_width = float(start_noise_width)
+            self.gtf_alpha_final = float(gtf_alpha_final)
+            self.gtf_start_mix = gtf_start_mix
             self.data_normalization = data_normalization
             self.stat_normalization = stat_normalization
             self.freeze_submodules = freeze_submodules
@@ -363,6 +453,26 @@ class PowerBalanceStudy(Study):
                 raise ValueError(f"Unknown feature set: {self.data_normalization}")
             if self.stat_normalization not in STAT_STAGES:
                 raise ValueError(f"Unknown stat stage: {self.stat_normalization}")
+            if self.horizon_method not in HORIZON_METHODS:
+                raise ValueError(f"Unknown horizon method: {self.horizon_method}")
+            if self.gtf_start_mix not in GTF_START_MIXES:
+                raise ValueError(f"Unknown gtf start mix: {self.gtf_start_mix}")
+            if not self.start_noise_width > 0:
+                raise ValueError(f"start_noise_width must be above 0, got {self.start_noise_width}")
+            # A gtf start at a final share of 1 never leaves the measurement, the data method
+            if self.horizon_method in GTF_HORIZON_METHODS and not 0 <= self.gtf_alpha_final < MEASURED_START_ALPHA:
+                raise ValueError(f"gtf_alpha_final must be at least 0 and below {MEASURED_START_ALPHA}, got {self.gtf_alpha_final}")
+
+        @classmethod
+        def _hyperparam_field_values(cls) -> dict:
+            # Every horizon method shares the hyperparam case and sweep of the data method
+            return {
+                **super()._hyperparam_field_values(),
+                "horizon_method": BASE_HORIZON_METHOD,
+                "start_noise_width": BASE_START_NOISE_WIDTH,
+                "gtf_alpha_final": MEASURED_START_ALPHA,
+                "gtf_start_mix": BASE_GTF_START_MIX,
+            }
 
         def is_impossible(self) -> bool:
             # The wall flag is constant inside a device, so a per-device z-score sets it to 0 on every device,
@@ -389,6 +499,15 @@ class PowerBalanceStudy(Study):
                 }
             if fields["model_type"] not in MULTIOBJECTIVE_MODEL_TYPES:
                 pinned |= {"multiobjective": config.hyperparam_multiobjective}
+            # p_oh and p_rad carry no state, their samples are single timeslices
+            if fields["model_type"] in COMPONENT_MODEL_TYPES:
+                pinned["horizon_method"] = BASE_HORIZON_METHOD
+            # Only the noise method draws a factor
+            if pinned["horizon_method"] != NOISE_HORIZON_METHOD:
+                pinned["start_noise_width"] = BASE_START_NOISE_WIDTH
+            # Only a gtf method mixes a predicted start in
+            if pinned["horizon_method"] not in GTF_HORIZON_METHODS:
+                pinned |= {"gtf_alpha_final": MEASURED_START_ALPHA, "gtf_start_mix": BASE_GTF_START_MIX}
             return pinned
 
         def model_type_prereqs(self) -> list[Study.Case]:
@@ -416,19 +535,56 @@ class PowerBalanceStudy(Study):
     # EXECUTION #
     #############
 
+    def training_segment_steps(self, case_fields: dict) -> int:
+        if case_fields["horizon_method"] == LONG_HORIZON_METHOD:
+            return config.long_segment_length_train
+        return SEGMENT_LENGTH_TRAIN
+
     def base_dataloader_config(self, case: Case) -> dict:
-        return {
+        segment_length_train = self.training_segment_steps({"horizon_method": case.horizon_method})
+        # A long segment shares the same fraction of its steps with the next,
+        # and a batch holds the time steps of a base batch, so its memory and the batches per epoch stay
+        segment_overlap_train = segment_length_train * SEGMENT_OVERLAP_TRAIN // SEGMENT_LENGTH_TRAIN
+        batch_size = POWER_BALANCE_BATCH_SIZE * SEGMENT_LENGTH_TRAIN // segment_length_train
+        dataloader_config = {
             **self.target_split_config(case),
             # Fixed loader settings, no sweep changes them (test_sweep_configs)
-            "segment_length_train": SEGMENT_LENGTH_TRAIN,
-            "segment_overlap_train": SEGMENT_OVERLAP_TRAIN,
+            "segment_length_train": segment_length_train,
+            "segment_overlap_train": segment_overlap_train,
             "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
             # Memory scales linearly with batch and segment_length_train, see POWER_BALANCE_BATCH_SIZE
-            "batch_size": POWER_BALANCE_BATCH_SIZE,
+            "batch_size": batch_size,
             # Validation scores whole episodes
             "segment_length_val": None,
             "segment_overlap_val": 0,
         }
+        if case.horizon_method in START_HORIZON_METHODS:
+            # Read by trb_utils.get_time_dep_dataloaders, see segment_starts.SegmentStarts
+            dataloader_config["segment_starts"] = {
+                "method": case.horizon_method,
+                "state_var": HORIZON_STATE_VAR,
+                "prediction_var": HORIZON_PREDICTION_VAR,
+                "noise_width": case.start_noise_width,
+                "alpha_final": case.gtf_alpha_final,
+                "start_mix": case.gtf_start_mix,
+                "ramp_epochs": config.gtf_ramp_epochs,
+                # A resumed run of GTF_PREVIOUS_HORIZON_METHODS reads the predictions of the epoch of its checkpoint,
+                # at most epochs_per_val epochs before the newest
+                "carry_keep_epochs": config.epochs_per_val + 1,
+            }
+        return dataloader_config
+
+    def _seeded_train_config(self, train_config: TrainConfig, case: Case, seed: int) -> TrainConfig:
+        seeded_train_config = super()._seeded_train_config(train_config, case, seed)
+        if case.horizon_method not in GTF_PREVIOUS_HORIZON_METHODS:
+            return seeded_train_config
+        # The predictions a resumed run starts from are kept beside the checkpoints of the seed
+        segment_start_settings = {
+            **seeded_train_config.dataloader_config["segment_starts"],
+            "carry_dir": seeded_train_config.checkpoint_dir,
+        }
+        dataloader_config = {**seeded_train_config.dataloader_config, "segment_starts": segment_start_settings}
+        return seeded_train_config.model_copy(update={"dataloader_config": dataloader_config})
 
     def base_optimizer_config(self) -> dict:
         return {

@@ -29,9 +29,12 @@ import transport_study.orchestration.study as study_module
 from transport_study.modules.trb_utils import CHECKPOINT_FORMAT, restore_from_checkpoint
 from transport_study.orchestration.seed_results import (
     BEST_SEED_ATTR,
+    EPOCH_DIM,
     SEED_BEST_EPOCH_VAR,
     SEED_DIM,
     SEED_VAL_LOSS_VAR,
+    SeedHistoryLogger,
+    _seed_history,
     aggregate_seed_results,
     seed_result,
     seed_statistics,
@@ -99,11 +102,62 @@ def test_seed_statistics_are_best_mean_and_std_of_the_case_scores():
     assert np.isclose(out["score_seed_std"], np.std([1.0, 2.0, 4.0], ddof=1))
 
 
-def test_seed_result_reads_the_best_checkpoint():
-    """The trainer's own best-checkpoint test result comes back with that checkpoint's epoch and validation loss."""
+def _log_validated_epoch(history_logger: SeedHistoryLogger, epoch: int, val_loss: float) -> None:
+    """Log one epoch as popsim Trainer.train does: its training metrics, then its validation"""
+    history_logger.log({"train/epoch": epoch, "train/epoch_time": 2.0, "train/loss": 10.0 * val_loss})
+    history_logger.log({"val/epoch": epoch, "val/loss": {"mean": val_loss}})
+
+
+def test_resumed_run_replaces_history_rows_from_its_first_epoch(tmp_path):
+    """A run validates epochs 1 to 4, then a run resumed from the checkpoint of epoch 2 validates epochs 3 to 5
+
+    The history of the seed then holds epochs 1 and 2 of the first run and epochs 3 to 5 of the second.
+    """
+    first_logger = SeedHistoryLogger(tmp_path)
+    for epoch, val_loss in {1: 0.9, 2: 0.8, 3: 0.7, 4: 0.6}.items():
+        _log_validated_epoch(first_logger, epoch, val_loss)
+    resumed_logger = SeedHistoryLogger(tmp_path)
+    for epoch, val_loss in {3: 0.5, 4: 0.4, 5: 0.3}.items():
+        _log_validated_epoch(resumed_logger, epoch, val_loss)
+
+    ds_history = _seed_history(tmp_path)
+
+    assert ds_history[EPOCH_DIM].values.tolist() == [1, 2, 3, 4, 5]
+    np.testing.assert_allclose(ds_history["val_loss_history"].values, [0.9, 0.8, 0.5, 0.4, 0.3])
+    np.testing.assert_allclose(ds_history["train_loss_history"].values, [9.0, 8.0, 5.0, 4.0, 3.0])
+
+
+def test_aggregate_pads_history_of_seed_stopped_early(tmp_path):
+    """Seed 0 validates 3 epochs and seed 1 stops after 2: the case result holds 3 epochs, the third NaN for seed 1"""
+    seed_val_losses = {0: [0.9, 0.5, 0.7], 1: [0.8, 0.6]}
+    per_seed = {}
+    for seed, val_losses in seed_val_losses.items():
+        seed_dir = tmp_path / f"seed_{seed}"
+        history_logger = SeedHistoryLogger(seed_dir)
+        for epoch, val_loss in enumerate(val_losses, start=1):
+            _log_validated_epoch(history_logger, epoch, val_loss)
+        result_ds = _result_ds(float(seed), float(seed))
+        best_val_loss = min(val_losses)
+        seed_ds = with_seed_attrs(result_ds, val_loss=best_val_loss)
+        ds_history = _seed_history(seed_dir)
+        per_seed[seed] = seed_ds.merge(ds_history)
+
+    out = aggregate_seed_results(per_seed)
+
+    val_loss_history = out["val_loss_history"].transpose(SEED_DIM, EPOCH_DIM)
+    np.testing.assert_allclose(val_loss_history.values, [[0.9, 0.5, 0.7], [0.8, 0.6, np.nan]])
+    assert out[EPOCH_DIM].values.tolist() == [1, 2, 3]
+    assert out["error_abs_ts"].sizes[SEED_DIM] == 2
+
+
+def test_seed_result_reads_the_best_checkpoint(tmp_path):
+    """Seed result holds the test result of the best checkpoint, its epoch and validation loss, and the history of the seed"""
     best_ds = _result_ds(0.0, 7.0)
     step_losses = {7: 0.1, 9: 0.5}
-    manager = SimpleNamespace(metrics=lambda step: {"loss": step_losses[step]}, best_step=lambda: 7)
+    history_logger = SeedHistoryLogger(tmp_path)
+    for epoch, val_loss in step_losses.items():
+        _log_validated_epoch(history_logger, epoch, val_loss)
+    manager = SimpleNamespace(metrics=lambda step: {"loss": step_losses[step]}, best_step=lambda: 7, directory=tmp_path)
     trainer = SimpleNamespace(checkpoint_manager=manager)
 
     out = seed_result(trainer, {"test/study_results": best_ds})
@@ -112,6 +166,7 @@ def test_seed_result_reads_the_best_checkpoint():
     assert aggregated.attrs[BEST_SEED_ATTR] == 4
     assert aggregated[SEED_BEST_EPOCH_VAR].values.tolist() == [7]
     np.testing.assert_allclose(aggregated[SEED_VAL_LOSS_VAR].values, [0.1])
+    np.testing.assert_allclose(aggregated["val_loss_history"].sel({SEED_DIM: 4}).values, [0.1, 0.5])
     np.testing.assert_allclose(aggregated["error_abs_ts"].sel({SEED_DIM: 4}).values, best_ds["error_abs_ts"].values)
 
 
@@ -134,7 +189,7 @@ def _capture_launch_train(monkeypatch) -> dict[str, TrainConfig]:
     """Swap the serial launch_train for one recording its train config under "train"."""
     captured: dict[str, TrainConfig] = {}
 
-    def fake_launch_train(train_config):
+    def fake_launch_train(train_config, logger):
         captured["train"] = train_config
         return None, None, None, None, None
 

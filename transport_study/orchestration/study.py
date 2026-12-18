@@ -60,6 +60,7 @@ from transport_study.modules.normalization import FITTED_STAT_STAGES
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
     CHECKPOINT_FORMAT,
+    SEGMENT_LENGTH_TRAIN,
     chi_sigma_floors,
     residual_scales,
     resolve_case_datasets,
@@ -85,6 +86,8 @@ from transport_study.orchestration.seed_results import (
     BEST_SEED_ATTR,
     SEED_BEST_EPOCH_ATTR,
     SEED_DIM,
+    SEED_HISTORY_FILE,
+    SeedHistoryLogger,
     aggregate_seed_results,
     seed_result,
     seed_statistics,
@@ -1311,6 +1314,10 @@ class Study:
             }
         )
 
+    def training_segment_steps(self, case_fields: dict) -> int:
+        """Steps of the training segments of the time-dependent cases holding these case-grid field values"""
+        return SEGMENT_LENGTH_TRAIN
+
     def batches_per_epoch(self, train_config: TrainConfig) -> int:
         """The batches in one pass over the training set of this loader config, the case's optimizer steps per epoch.
 
@@ -2199,7 +2206,8 @@ class Study:
             write_netcdf_atomic(seed_ds, seed_result_path)
         else:
             logger.info("Launching training serially")
-            trainer, _, _, _, result_dict = launch_train(train_config)
+            history_logger = SeedHistoryLogger(train_config.checkpoint_dir)
+            trainer, _, _, _, result_dict = launch_train(train_config, logger=history_logger)
             if result_dict is None:
                 logger.info("Training stopped at the wall-clock budget before finishing, relaunch to resume from the latest checkpoint.")
                 return
@@ -2245,8 +2253,9 @@ class Study:
 
         The best checkpoint of the best seed is copied up into trained_model_dir(case),
         the dir every unseeded restore of the case reads (the sweep trials of a case restoring this one).
-        Each seed dir keeps its best checkpoint, the one seed s of a case restoring this one reads (_seeded_train_config).
-        Only the resume checkpoints are deleted.
+        Each seed dir keeps its best checkpoint, the one seed s of a case restoring this one reads (_seeded_train_config),
+        and its history file, which a seed tested again reads (seed_results.seed_result).
+        Everything else in a seed dir is deleted, the resume checkpoints among it.
         Every step is skipped once done, so a merge cut short reruns cleanly at the next pass.
         The result file is written last, it marks the case finished.
 
@@ -2288,9 +2297,10 @@ class Study:
             _copy_path_atomic(seed_best_checkpoint_paths[best_seed], best_checkpoint_path)
         for seed in per_seed:
             seed_model_dir = self.seed_model_dir(case, seed)
-            for checkpoint_path in seed_model_dir.iterdir():
-                if checkpoint_path != seed_best_checkpoint_paths[seed]:
-                    _remove_path(checkpoint_path)
+            seed_kept_paths = (seed_best_checkpoint_paths[seed], seed_model_dir / SEED_HISTORY_FILE)
+            for seed_path in seed_model_dir.iterdir():
+                if seed_path not in seed_kept_paths:
+                    _remove_path(seed_path)
         write_netcdf_atomic(case_ds, self.result_path(case))
         for seed in per_seed:
             self.seed_result_path(case, seed).unlink(missing_ok=True)

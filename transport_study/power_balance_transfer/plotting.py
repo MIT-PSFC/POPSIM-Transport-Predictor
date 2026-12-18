@@ -19,13 +19,23 @@ from transport_study.modules.power_balance.models import (
     COMPONENT_MODEL_TYPES,
     MODEL_CLASSES,
 )
+from transport_study.modules.segment_starts import (
+    BASE_HORIZON_METHOD,
+    LONG_HORIZON_METHOD,
+    NOISE_HORIZON_METHOD,
+)
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,
     DEDICATED_P_RAD_COLORS,
     DEDICATED_P_RAD_LABELS,
+    EXNIHILO_JOINING_CASES,
     FREEZE_COLORS,
     FREEZE_LABELS,
+    GTF_START_MIX_COLORS,
+    GTF_START_MIX_LABELS,
+    HORIZON_COLORS,
+    HORIZON_LABELS,
     MODEL_COLORS,
     MODEL_SIZE_COLORS,
     MODEL_SIZE_LABELS,
@@ -42,6 +52,7 @@ from transport_study.orchestration.comparison_figures import (
     TD_LABELS,
     ComparisonFamily,
     ComparisonLayout,
+    JoiningCases,
     item_series_stats,
 )
 
@@ -80,6 +91,10 @@ LAYOUT = ComparisonLayout(
         "freeze_submodules",
         "multiobjective",
         "dedicated_p_rad",
+        "horizon_method",
+        "start_noise_width",
+        "gtf_alpha_final",
+        "gtf_start_mix",
         "target_shot_order",
         "model_size",
     ),
@@ -92,6 +107,10 @@ LAYOUT = ComparisonLayout(
         "freeze_submodules": "freeze_{}",
         "multiobjective": "mo_{}",
         "dedicated_p_rad": "prad_{}",
+        "horizon_method": "hz_{}",
+        "start_noise_width": "nw_{}",
+        "gtf_alpha_final": "alpha_{}",
+        "gtf_start_mix": "mix_{}",
         "target_shot_order": "order_{}",
         "model_size": "size_{}",
     },
@@ -104,6 +123,8 @@ LAYOUT = ComparisonLayout(
         "freeze_submodules": FREEZE_LABELS,
         "multiobjective": MULTIOBJECTIVE_LABELS,
         "dedicated_p_rad": DEDICATED_P_RAD_LABELS,
+        "horizon_method": HORIZON_LABELS,
+        "gtf_start_mix": GTF_START_MIX_LABELS,
         "target_shot_order": ORDER_LABELS,
         "model_size": MODEL_SIZE_LABELS,
     },
@@ -125,8 +146,17 @@ SUBSET_LAYOUT = replace(
     series_stats=item_series_stats,
 )
 
+# The methods without a gtf start hold the pinned gtf axes, so they join the figures of every gtf mix
+MEASURED_START_JOINING_CASES = JoiningCases(
+    "horizon_method", (BASE_HORIZON_METHOD, LONG_HORIZON_METHOD, NOISE_HORIZON_METHOD), ("gtf_alpha_final", "gtf_start_mix")
+)
+# The data method is a gtf start at a final measured share of 1, whatever the gtf method and mix
+DATA_METHOD_JOINING_CASES = JoiningCases("horizon_method", (BASE_HORIZON_METHOD,), ("horizon_method", "gtf_start_mix"))
+
 COMPARISON_FAMILIES = (
-    ComparisonFamily("training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, include_exnihilo=True),
+    ComparisonFamily(
+        "training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, joining_cases=(EXNIHILO_JOINING_CASES,)
+    ),
     ComparisonFamily("model_comparison", "model_type", "Model comparison", MODEL_COLORS),
     ComparisonFamily("data_normalization_comparison", "data_normalization", "Feature set comparison", NORM_COLORS),
     # Only renders in a study that varies the stat stage
@@ -142,6 +172,24 @@ COMPARISON_FAMILIES = (
     ComparisonFamily(
         "dedicated_p_rad_comparison", "dedicated_p_rad", "With vs without a dedicated P_rad", DEDICATED_P_RAD_COLORS, min_series=2
     ),
+    ComparisonFamily(
+        "horizon_method_comparison",
+        "horizon_method",
+        "Training segment start comparison",
+        HORIZON_COLORS,
+        min_series=2,
+        joining_cases=(MEASURED_START_JOINING_CASES,),
+    ),
+    # Only the noise method varies its width
+    ComparisonFamily("start_noise_width_comparison", "start_noise_width", "Width of the start noise", min_series=2),
+    ComparisonFamily(
+        "gtf_alpha_final_comparison",
+        "gtf_alpha_final",
+        "Final measured share of a GTF start",
+        min_series=2,
+        joining_cases=(DATA_METHOD_JOINING_CASES,),
+    ),
+    ComparisonFamily("gtf_start_mix_comparison", "gtf_start_mix", "Blended vs sampled GTF start", GTF_START_MIX_COLORS, min_series=2),
     # Only renders in a study that varies the model size, borrowing the tuned-size cases from its primary
     ComparisonFamily("model_size_comparison", "model_size", "Model size comparison", MODEL_SIZE_COLORS, min_series=2),
 )

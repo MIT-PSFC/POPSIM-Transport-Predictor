@@ -260,7 +260,15 @@ def collected_datasets() -> tuple[xr.Dataset, xr.Dataset]:
         results = results.assign_coords({coord_name: ("case_idx", [row[idx] for row in rows])})
     # A single configured value is a scalar coord in real collected files
     results = results.assign_coords(
-        stat_normalization="none", target_shot_order="ascending", multiobjective=False, dedicated_p_rad=True, model_size="default"
+        stat_normalization="none",
+        target_shot_order="ascending",
+        multiobjective=False,
+        dedicated_p_rad=True,
+        model_size="default",
+        horizon_method="data",
+        start_noise_width=0.1,
+        gtf_alpha_final=1.0,
+        gtf_start_mix="blend",
     )
     for err in ("err_abs", "err_rel"):
         for domain in ("shot", "ts"):

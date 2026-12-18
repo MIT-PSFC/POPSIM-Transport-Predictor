@@ -14,7 +14,7 @@ shot_time_averaged removes that duration confound and is what the case reports r
 
 The lead-time item (orchestration.case_metrics) restarts a case at fresh equilibrium timeslices of its test shots,
 at most one per LEAD_TIME_START_SPACING_STEPS,
-and scores the absolute stored energy error [MJ] of the rollout at every later one inside the window (orchestration.lead_time).
+and scores the absolute stored energy error [MJ] of the rollout at every later one inside the window of LEAD_TIME_WINDOW_STEPS (orchestration.lead_time).
 """
 
 from dataclasses import dataclass
@@ -28,7 +28,10 @@ import xarray as xr
 from transport_study import TIME_COORD
 from transport_study.config import config
 from transport_study.modules.power_balance.models import MODEL_TYPES
-from transport_study.modules.trb_utils import scalar_timeslice_errors
+from transport_study.modules.trb_utils import (
+    SEGMENT_LENGTH_TRAIN,
+    scalar_timeslice_errors,
+)
 from transport_study.orchestration.case_metrics import (
     DIVERGED_VAR,
     StagedTimesliceMetrics,
@@ -52,6 +55,12 @@ LEAD_TIME_MODEL_TYPES = MODEL_TYPES
 LEAD_TIME_FRESH_VAR = "fresh_equilibrium"
 # The reconstructions come every step on some devices, one start per 20 [ms] keeps the windows of a test set in the tens of thousands
 LEAD_TIME_START_SPACING_STEPS = 20
+# Steps of one window, five training segments.
+# The default segment of the long horizon method is as long, so its cases are scored up to the horizon they trained on
+LEAD_TIME_WINDOW_STEPS = 5 * SEGMENT_LENGTH_TRAIN
+# Edges of the lead-time bins [ms], the last one the window.
+# A bin is at most 40 [ms] wide up to twice the training segment, and 100 [ms] wide past it
+LEAD_TIME_BIN_EDGES_MS = (20, 40, 80, 120, 160, 200, 240, 280, 320, 360, 400, 500, 600, 700, 800, 900, 1000)
 LEAD_TIME_PREDICTION_VARS = {"energy_mhd_MJ": "output.energy_mhd_MJ_pred"}
 LEAD_TIME_SCORE_LABEL = "Stored energy error [MJ]"
 

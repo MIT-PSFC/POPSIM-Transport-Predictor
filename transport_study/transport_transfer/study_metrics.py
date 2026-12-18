@@ -8,7 +8,7 @@ Stale (forward-filled) timeslices are NaN in every error and still count in dive
 The power_balance / p_oh / p_rad prereq cases write scalar result files without chi, which reads as NaN.
 
 The lead-time item (orchestration.case_metrics) restarts a case at the fresh profile timeslices of its test shots
-and scores the same chi of the rollout at every later one.
+and scores the same chi of the rollout at every later one inside the window of LEAD_TIME_WINDOW_STEPS.
 """
 
 from dataclasses import dataclass
@@ -21,6 +21,7 @@ from transport_study.modules.profile_predictor.trb import (
     profile_timeslice_errors,
 )
 from transport_study.modules.transport_predictor.models import MODEL_TYPES
+from transport_study.modules.trb_utils import SEGMENT_LENGTH_TRAIN
 from transport_study.orchestration.case_metrics import staged_result_records
 from transport_study.orchestration.lead_time import sample_devices
 from transport_study.power_balance_transfer import (
@@ -41,6 +42,11 @@ LEAD_TIME_MODEL_TYPES = MODEL_TYPES
 # A window restarts at a timeslice with a new profile measurement, and every one with a later measurement inside its window is a start
 LEAD_TIME_FRESH_VAR = "fresh_profile"
 LEAD_TIME_START_SPACING_STEPS = 1
+# Steps of one window, twice the training segment.
+# The longest lead time is then twice the horizon a model trained on
+LEAD_TIME_WINDOW_STEPS = 2 * SEGMENT_LENGTH_TRAIN
+# Edges of the lead-time bins [ms], the last one the window
+LEAD_TIME_BIN_EDGES_MS = (20, 40, 80, 120, 160, 200, 240, 280, 320, 360, 400)
 LEAD_TIME_PREDICTION_VARS = {"n_e_1e20": "output.ne", "t_e_keV": "output.te"}
 LEAD_TIME_SCORE_LABEL = "Chi (value + gradient)"
 

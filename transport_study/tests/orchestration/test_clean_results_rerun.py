@@ -4,11 +4,17 @@ A small power balance study trains on the synthetic stores: a sciml-taue-nn case
 Its results are then cleaned as run_study does with clean_results, and the same serial pass runs again.
 """
 
+import numpy as np
 import popsim.ml.launch
 import pytest
 import xarray as xr
 
 import transport_study.orchestration.study as study_module
+from transport_study.orchestration.seed_results import (
+    EPOCH_DIM,
+    SEED_BEST_EPOCH_VAR,
+    SEED_VAL_LOSS_VAR,
+)
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.tests.serial_runs import run_case_seeds
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
@@ -25,7 +31,8 @@ def test_rerun_after_clean_results_reproduces_results_without_training(synthetic
 
     Before the clean:
     - p_oh, p_rad, and sciml-taue-nn are trained with 2 seeds each and merged
-    - each model dir holds the best checkpoint of each seed and the copy of the best
+    - each model dir holds the best checkpoint and the history file of each seed, and the copy of the best
+    - the validation history of every seed is in the case result, its lowest loss that of the best checkpoint of the seed, at its epoch
 
     After the clean, the same pass:
     1. calls the training launcher for no seed
@@ -63,12 +70,18 @@ def test_rerun_after_clean_results_reproduces_results_without_training(synthetic
     for trained_case in trained_cases:
         result_path = study.result_path(trained_case)
         results_trained[str(trained_case)] = xr.load_dataset(result_path)
+    for result_trained in results_trained.values():
+        val_loss_history = result_trained["val_loss_history"]
+        lowest_val_losses = val_loss_history.min(EPOCH_DIM)
+        lowest_val_loss_epochs = val_loss_history.idxmin(EPOCH_DIM)
+        np.testing.assert_allclose(lowest_val_losses.values, result_trained[SEED_VAL_LOSS_VAR].values)
+        np.testing.assert_array_equal(lowest_val_loss_epochs.values, result_trained[SEED_BEST_EPOCH_VAR].values)
     model_mtimes_trained = _model_file_mtimes(study)
 
     PowerBalanceStudy.clean_working_dir(study_config, clean_results=True)
     study.result_dir.mkdir(parents=True, exist_ok=True)
 
-    def refuse_training(train_config):
+    def refuse_training(train_config, logger=None):
         raise AssertionError("a seed of a merged case was trained")
 
     # 1. The serial launcher and the one a job script calls both refuse

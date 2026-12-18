@@ -32,7 +32,6 @@ from transport_study.orchestration.comparison_figures import (
     comparison_figures,
     lead_time_figures,
 )
-from transport_study.orchestration.lead_time import TRAINING_SEGMENT_MS
 from transport_study.orchestration.slurm_utils import (
     SubmittedJob,
     get_running_job_names,
@@ -278,4 +277,4 @@ def run_summary_analysis(
         log_section("Lead-time figures")
         score_label = import_module(study.ANALYSIS_METRICS_MODULE).LEAD_TIME_SCORE_LABEL
         lead_time_figure_dir = study.figure_dir / LEAD_TIME_ITEM
-        lead_time_figures(collected_metrics[LEAD_TIME_ITEM], layout, score_label, TRAINING_SEGMENT_MS, lead_time_figure_dir)
+        lead_time_figures(collected_metrics[LEAD_TIME_ITEM], layout, score_label, study.training_segment_steps, lead_time_figure_dir)

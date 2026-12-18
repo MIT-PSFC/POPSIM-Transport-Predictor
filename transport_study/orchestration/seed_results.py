@@ -4,14 +4,16 @@ Every production case trains config.num_seeds times.
 Seed s sets the model initialization and the training shuffle (Study.launch_train),
 restores seed s of every case it restores from (its transfer_pretrain twin, its submodule prereqs),
 keeps its best-by-val-loss checkpoint beside the one it resumes from, and writes the test results of the best (seed_result).
+It also writes its validation history to one file beside its checkpoints (SeedHistoryLogger), which its seed result carries on an epoch dim.
 Once every seed has finished, Study.merge_seed_results combines them into the case result (aggregate_seed_results),
-which keeps every test error variable of each seed on a seed dim.
-The merge keeps the best checkpoint of every seed, which seed s of every case restoring the case reads.
+which keeps every test error variable and the validation history of each seed on a seed dim.
+The merge keeps the best checkpoint of every seed, which seed s of every case restoring the case reads, and its history file.
 Every case score then comes in three values (seed_statistics):
 the best seed's (lowest validation loss), the mean over the seeds and the std over them,
 the run-to-run spread a difference between cases has to beat.
 """
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +21,7 @@ import xarray as xr
 from popsim.ml import TrainConfig, Trainer
 from popsim.ml.checkpointing import CheckpointFormat, saved_checkpoint_steps
 from popsim.ml.launch import build_train_run, get_train_run_builder_class
+from popsim.ml.loggers import LoggerBase
 
 # The seeds of a case result, its coordinate holds the seed numbers
 SEED_DIM = "seed"
@@ -30,12 +33,84 @@ BEST_SEED_ATTR = "result_best_seed"
 # Variables of a case result on SEED_DIM, each seed's best epoch and validation loss
 SEED_BEST_EPOCH_VAR = "seed_best_epoch"
 SEED_VAL_LOSS_VAR = "seed_val_loss"
+# File of the validation history of a seed, beside its checkpoints, one JSON row per validation
+SEED_HISTORY_FILE = "history.jsonl"
+# Dim of the validation history, its coordinate the completed epochs of each validation
+EPOCH_DIM = "epoch"
+# Variables of the validation history by the key of a history row:
+# the validation loss of the averaged model,
+# and the training loss of the last step and the wall time [s] of the epoch that ended with the validation
+SEED_HISTORY_VARS = {"val_loss": "val_loss_history", "train_loss": "train_loss_history", "epoch_time_s": "epoch_time_history"}
+
+
+def _history_rows(history_path: Path) -> list[dict]:
+    """Rows of a history file, in the order of their epochs"""
+    history_text = history_path.read_text()
+    return [json.loads(line) for line in history_text.splitlines()]
+
+
+class SeedHistoryLogger(LoggerBase):
+    """Write the validation history of a training run to the history file of its seed.
+
+    A row holds the completed epochs of a validation, its loss,
+    and the training loss of the last step and the wall time of the epoch that ended with it.
+    The file is written whole at every validation, through a temporary file, so it never holds a partial row.
+    A run that resumes or starts again continues the rows of the file,
+    and a row it logs replaces every row at the same or a later epoch.
+    """
+
+    # The training metrics of an epoch are logged only when it validates, so every row holds both
+    log_at_val_cadence = True
+
+    def __init__(self, seed_model_dir: Path | str):
+        self._history_path = Path(seed_model_dir) / SEED_HISTORY_FILE
+        self._rows: list[dict] = []
+        if self._history_path.exists():
+            self._rows = _history_rows(self._history_path)
+        self._epoch_train_values: dict[str, float] = {}
+
+    def log(self, dictionary):
+        if "train/epoch" in dictionary:
+            train_loss = dictionary.get("train/loss", np.nan)
+            epoch_time = dictionary["train/epoch_time"]
+            self._epoch_train_values = {"train_loss": float(train_loss), "epoch_time_s": float(epoch_time)}
+        if "val/epoch" not in dictionary:
+            return
+        epoch = int(dictionary["val/epoch"])
+        val_loss = dictionary["val/loss"]["mean"]
+        row = {"epoch": epoch, "val_loss": float(val_loss), **self._epoch_train_values}
+        rows_before = [row_before for row_before in self._rows if row_before["epoch"] < epoch]
+        self._rows = [*rows_before, row]
+        row_lines = [json.dumps(history_row) for history_row in self._rows]
+        history_text = "\n".join(row_lines) + "\n"
+        tmp_name = self._history_path.name + ".tmp"
+        tmp_path = self._history_path.with_name(tmp_name)
+        self._history_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(history_text)
+        tmp_path.replace(self._history_path)
+
+
+def _seed_history(seed_model_dir: Path | str) -> xr.Dataset:
+    """Validation history of a seed on EPOCH_DIM (SEED_HISTORY_VARS), read from the history file beside its checkpoints
+
+    Raises FileNotFoundError when the seed dir holds no history file.
+    """
+    history_path = Path(seed_model_dir) / SEED_HISTORY_FILE
+    rows = _history_rows(history_path)
+    row_epochs = [row["epoch"] for row in rows]
+    epochs = np.array(row_epochs, dtype=int)
+    history_vars = {}
+    for row_key, var_name in SEED_HISTORY_VARS.items():
+        row_values = [row[row_key] for row in rows]
+        history_vars[var_name] = (EPOCH_DIM, np.array(row_values, dtype=float))
+    return xr.Dataset(history_vars, coords={EPOCH_DIM: epochs})
 
 
 def seed_result(trainer: Trainer, result_dict: dict) -> xr.Dataset:
-    """The test results of one seed's best checkpoint, with its epoch and validation loss as attrs.
+    """Test results of the best checkpoint of one seed, with its epoch and validation loss as attrs.
 
     result_dict holds the test results of that checkpoint under "test/study_results", as Trainer.train returns them.
+    The validation history of the seed is read from the history file beside its checkpoints.
     """
     manager = trainer.checkpoint_manager
     best_epoch = manager.best_step()
@@ -43,7 +118,8 @@ def seed_result(trainer: Trainer, result_dict: dict) -> xr.Dataset:
     seed_ds = result_dict["test/study_results"].copy()
     seed_ds.attrs[SEED_BEST_EPOCH_ATTR] = int(best_epoch)
     seed_ds.attrs[SEED_VAL_LOSS_ATTR] = float(best_metrics["loss"])
-    return seed_ds
+    ds_history = _seed_history(manager.directory)
+    return seed_ds.merge(ds_history)
 
 
 def seeds_merged(case_model_dir: Path | str, checkpoint_format: CheckpointFormat) -> bool:
@@ -63,7 +139,7 @@ def tested_seed_result(train_config: TrainConfig) -> xr.Dataset:
     Builds the run of the seed, restores the best checkpoint of its checkpoint dir, and runs the test suite on the test set,
     the steps Trainer.train takes after its last epoch.
     The job may run on another device than the one the seed trained on, so the result matches the first within float tolerance.
-    Raises FileNotFoundError when the checkpoint dir holds no validated checkpoint.
+    Raises FileNotFoundError when the checkpoint dir holds no validated checkpoint or no history file.
     """
     trainer, _, _, test_dl = build_train_run(train_config)
     trainer.restore_best_checkpoint()
@@ -93,6 +169,7 @@ def aggregate_seed_results(per_seed: dict[int, xr.Dataset]) -> xr.Dataset:
     a mean over seeds of predicted trajectories would be smoother than any actual model
     and mislead the case report plots, which rank by the best seed's errors to match.
     Each seed's best epoch and validation loss land on SEED_DIM too, the best seed in the BEST_SEED_ATTR attr.
+    The validation history of every seed is stacked on SEED_DIM as well, NaN at the epochs a seed did not validate.
     """
     best_seed = lowest_val_loss_seed(per_seed)
     seeds = sorted(per_seed)
@@ -102,6 +179,13 @@ def aggregate_seed_results(per_seed: dict[int, xr.Dataset]) -> xr.Dataset:
             continue
         stacked = xr.concat([per_seed[seed][name] for seed in seeds], dim=SEED_DIM)
         out[name] = stacked.astype(np.float32)
+    history_names = [str(name) for name, da in out.data_vars.items() if EPOCH_DIM in da.dims]
+    if len(history_names) > 0:
+        # The seeds stop at different epochs, so the epochs of the case are those of every seed
+        seed_histories = [per_seed[seed][history_names] for seed in seeds]
+        ds_history = xr.concat(seed_histories, dim=SEED_DIM, join="outer")
+        out_without_history = out.drop_dims(EPOCH_DIM)
+        out = out_without_history.merge(ds_history)
     best_epochs = [per_seed[seed].attrs[SEED_BEST_EPOCH_ATTR] for seed in seeds]
     val_losses = [per_seed[seed].attrs[SEED_VAL_LOSS_ATTR] for seed in seeds]
     out[SEED_BEST_EPOCH_VAR] = (SEED_DIM, np.array(best_epochs, dtype=int))

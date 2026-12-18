@@ -29,6 +29,10 @@ def _results_ds() -> xr.Dataset:
         "freeze_submodules": "none",
         "multiobjective": False,
         "dedicated_p_rad": True,
+        "horizon_method": "data",
+        "start_noise_width": 0.1,
+        "gtf_alpha_final": 1.0,
+        "gtf_start_mix": "blend",
         "target_shot_order": "ascending",
         "model_size": "default",
     }
@@ -78,7 +82,7 @@ def test_write_comparison_tables(tmp_path):
         tmp_path
         / "tables"
         / "model_type"
-        / "td_cmod.norm_normalized-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
+        / "td_cmod.norm_normalized-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.hz_data.nw_0.1.alpha_1.0.mix_blend.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     assert "| sciml-taue-nn |" in content
@@ -91,7 +95,7 @@ def test_missing_metrics_render_as_dash(tmp_path):
         tmp_path
         / "tables"
         / "model_type"
-        / "td_cmod.norm_normalized-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.targ_0.order_ascending.size_default.md"
+        / "td_cmod.norm_normalized-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.hz_data.nw_0.1.alpha_1.0.mix_blend.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
     assert "| sciml-taue-nn | - |" in content

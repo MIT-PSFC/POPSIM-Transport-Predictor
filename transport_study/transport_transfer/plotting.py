@@ -18,6 +18,7 @@ from transport_study.modules.transport_predictor.models import (
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DA_LABELS,
+    EXNIHILO_JOINING_CASES,
     MODEL_COLORS,
     MODEL_SIZE_COLORS,
     MODEL_SIZE_LABELS,
@@ -84,7 +85,9 @@ LAYOUT = ComparisonLayout(
 SUBSET_LAYOUT = replace(LAYOUT, col_labels=SUBSET_LABELS)
 
 COMPARISON_FAMILIES = (
-    ComparisonFamily("training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, include_exnihilo=True),
+    ComparisonFamily(
+        "training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, joining_cases=(EXNIHILO_JOINING_CASES,)
+    ),
     ComparisonFamily("model_comparison", "model_type", "Model comparison", MODEL_COLORS),
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
     # Without target shots every case takes the base order, so the other orders start at 1 target shot

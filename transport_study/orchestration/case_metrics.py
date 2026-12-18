@@ -28,8 +28,6 @@ from loguru import logger
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.orchestration.lead_time import (
-    LEAD_BIN_EDGES_MS,
-    WINDOW_STEPS,
     WINDOWS_PER_BATCH,
     binned_lead_time_metrics,
     lead_time_window_sums,
@@ -378,6 +376,7 @@ def _lead_time_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -
     The ANALYSIS_METRICS_MODULE of the study exports what differs between the studies:
         LEAD_TIME_MODEL_TYPES: the model types the item scores
         LEAD_TIME_FRESH_VAR and LEAD_TIME_START_SPACING_STEPS: the fresh variable and the start spacing
+        LEAD_TIME_WINDOW_STEPS and LEAD_TIME_BIN_EDGES_MS: the steps of a window and the edges of the lead-time bins
         LEAD_TIME_PREDICTION_VARS: each scored signal mapped to the output variable predicting it
         lead_time_scores(predictions, ds_windows, metadata, loss_config): the score and the diverged flag of predicted windows
     """
@@ -396,8 +395,9 @@ def _lead_time_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -
 
     ds_shots = whole_shot_samples(test_dl)
     fresh_var = metrics_module.LEAD_TIME_FRESH_VAR
+    window_steps = metrics_module.LEAD_TIME_WINDOW_STEPS
     sample_positions, start_positions = window_starts(
-        ds_shots, metadata, fresh_var, WINDOW_STEPS, metrics_module.LEAD_TIME_START_SPACING_STEPS
+        ds_shots, metadata, fresh_var, window_steps, metrics_module.LEAD_TIME_START_SPACING_STEPS
     )
 
     # The stages of a window are those of the record of its start
@@ -425,8 +425,8 @@ def _lead_time_metrics(study: Study, case, ts_metrics: StagedTimesliceMetrics) -
         metrics_module.LEAD_TIME_PREDICTION_VARS,
         score_predictions,
         fresh_var,
-        WINDOW_STEPS,
-        LEAD_BIN_EDGES_MS,
+        window_steps,
+        metrics_module.LEAD_TIME_BIN_EDGES_MS,
         WINDOWS_PER_BATCH,
     )
     return binned_lead_time_metrics(ds_window_sums, window_stage_masks, ts_metrics.best_seed)

@@ -11,6 +11,7 @@ import optax
 import xarray as xr
 from loguru import logger
 from popsim.ml import DataLoader, IntegralLoss, TrainConfig
+from popsim.ml._types import TrainableModel
 from popsim.ml.checkpointing import (
     CheckpointFormat,
     create_default_checkpoint_manager,
@@ -23,6 +24,11 @@ from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import config
+from transport_study.modules.segment_starts import (
+    GTF_PRESENT_HORIZON_METHOD,
+    GTF_PREVIOUS_STEP_HORIZON_METHOD,
+    SegmentStarts,
+)
 from transport_study.orchestration.organize_data import (
     TrainingData,
     get_ds,
@@ -739,6 +745,8 @@ class CaseTrainDataLoader(DataLoader):
     its own samples unless resolve_case_datasets returned a separate fit set.
     eval_dl is the loader the case validates and tests on, which model_init can attach per-sample caches to,
     since model_init only receives the train dataloader (the profile reservoir states).
+    segment_starts rewrites the start of every segment of a pass (segment_starts.SegmentStarts), None for the measured starts.
+    Under gtf-previous-step it also takes the outputs of every training step, through popsim's step_output_recorder.
     """
 
     def __init__(
@@ -747,6 +755,7 @@ class CaseTrainDataLoader(DataLoader):
         shuffle_seed: int,
         normalizer_fit_ds: xr.Dataset | None = None,
         eval_dl: DataLoader | None = None,
+        segment_starts: SegmentStarts | None = None,
     ):
         # Without a batch an epoch trains nothing
         if len(train_dl) == 0:
@@ -763,6 +772,22 @@ class CaseTrainDataLoader(DataLoader):
         )
         self.normalizer_fit_ds = self.ds if normalizer_fit_ds is None else normalizer_fit_ds
         self.eval_dl = eval_dl
+        self.segment_starts = segment_starts
+        if segment_starts is not None and segment_starts.method == GTF_PREVIOUS_STEP_HORIZON_METHOD:
+            self.step_output_recorder = segment_starts.record_segment_outputs
+
+    def set_epoch(self, epoch: int, model: TrainableModel | None = None):
+        super().set_epoch(epoch, model)
+        if self.segment_starts is not None:
+            self.segment_starts.start_epoch(epoch, model)
+
+    def __iter__(self):
+        # Read before the pass is drawn, which advances it
+        epoch = self.epoch
+        batches = super().__iter__()
+        if self.segment_starts is None:
+            return batches
+        return self.segment_starts.restarted_batches(batches, epoch)
 
 
 def module_build_config(model_init_config: dict) -> dict:
@@ -839,39 +864,22 @@ def get_time_dep_dataloaders(
     }
     common = {"time_coord": TIME_COORD, "episode_coord": EPISODE_DIM, "convert_xr_to_jnp": False, **loader_vars}
 
+    segment_start_settings = dataloader_config.get("segment_starts")
+    segment_starts = None
     if "state_vars" in dataloader_config.keys():
+        whole_shot_train_dls = None
+        if segment_start_settings is not None and segment_start_settings["method"] == GTF_PRESENT_HORIZON_METHOD:
+            # Built before the training parts are consumed, a loader per part so no shot is padded to the length of another device.
+            # They hold the whole shots of every part beside the segments for the whole run
+            whole_shot_train_dls = []
+            for part in train_parts:
+                _, whole_shot_dl = _whole_episode_dataloader(part, dataloader_config, input_vars)
+                whole_shot_train_dls.append(whole_shot_dl)
         train_dl = segmented_train_dataloader(train_parts, time_dep_train_loader_kwargs(dataloader_config, input_vars))
-        # Validation samples are whole episodes.
-        # The stores are contiguous in time, but a profile NaN beyond the store's
-        # forward-fill hold would either be stitched over or drop the whole episode under drop_segment.
-        # Keep only each episode's longest contiguous non-NaN run so val simulates a single window
-        val_vars = sorted(
-            v
-            for v in {
-                *input_vars,
-                *dataloader_config["target_vars"],
-                *dataloader_config["state_vars"],
-                *(dataloader_config.get("extra_vars") or []),
-            }
-            if v in ds_val
-        )
-        ds_val = mask_to_largest_contiguous_segment(ds_val, val_vars)
-        (val_dl,) = make_dataloaders(
-            datasets=(ds_val,),
-            **common,
-            batch_size=dataloader_config["batch_size"],
-            segment_length=dataloader_config["segment_length_val"],
-            segment_overlap=dataloader_config["segment_overlap_val"],
-            shuffle=False,
-            # drop_slice_any only clears the leading and trailing padding of the masked episodes
-            nan_handling="drop_slice_any",
-            # Pad the ragged final batch so the jitted eval step keeps one shape, consumers trim the duplicates
-            drop_last=False,
-            pad_last=True,
-            # A whole episode has no past, its history is its first step repeated
-            history_vars=dataloader_config.get("history_vars"),
-            history_length=HISTORY_LENGTH,
-        )
+        if segment_start_settings is not None:
+            segment_starts = SegmentStarts(segment_start_settings, dataloader_config["shuffle_seed"], train_dl, whole_shot_train_dls)
+        # Validation samples are whole episodes
+        ds_val, val_dl = _whole_episode_dataloader(ds_val, dataloader_config, input_vars)
         # The validation set doubles as the test set (see resolve_case_datasets)
         test_dl = val_dl
     else:
@@ -894,8 +902,51 @@ def get_time_dep_dataloaders(
             pad_last=[False, True, True],
             fill_last=[True, False, False],
         )
-    train_dl = CaseTrainDataLoader(train_dl, dataloader_config["shuffle_seed"], normalizer_fit_ds)
+    train_dl = CaseTrainDataLoader(train_dl, dataloader_config["shuffle_seed"], normalizer_fit_ds, segment_starts=segment_starts)
     return ds_val, train_dl, val_dl, test_dl
+
+
+def _whole_episode_dataloader(ds: xr.Dataset, dataloader_config: dict, input_vars: list[str]) -> tuple[xr.Dataset, DataLoader]:
+    """Build the loader of a time-dependent case whose samples are the whole episodes of ds, and return it with the masked ds it samples.
+
+    The stores are contiguous in time, but a profile NaN beyond the forward-fill hold of the store
+    would either be stitched over or drop the whole episode under drop_segment.
+    So only the longest contiguous non-NaN run of each episode is kept, and a rollout simulates a single window.
+    """
+    episode_vars = sorted(
+        v
+        for v in {
+            *input_vars,
+            *dataloader_config["target_vars"],
+            *dataloader_config["state_vars"],
+            *(dataloader_config.get("extra_vars") or []),
+        }
+        if v in ds
+    )
+    ds_masked = mask_to_largest_contiguous_segment(ds, episode_vars)
+    (episode_dl,) = make_dataloaders(
+        datasets=(ds_masked,),
+        time_coord=TIME_COORD,
+        episode_coord=EPISODE_DIM,
+        convert_xr_to_jnp=False,
+        input_vars=input_vars,
+        target_vars=dataloader_config["target_vars"],
+        extra_vars=dataloader_config.get("extra_vars"),
+        state_init_vars=dataloader_config["state_vars"],
+        batch_size=dataloader_config["batch_size"],
+        segment_length=dataloader_config["segment_length_val"],
+        segment_overlap=dataloader_config["segment_overlap_val"],
+        shuffle=False,
+        # drop_slice_any only clears the leading and trailing padding of the masked episodes
+        nan_handling="drop_slice_any",
+        # Pad the ragged final batch so the jitted eval step keeps one shape, consumers trim the duplicates
+        drop_last=False,
+        pad_last=True,
+        # A whole episode has no past, its history is its first step repeated
+        history_vars=dataloader_config.get("history_vars"),
+        history_length=HISTORY_LENGTH,
+    )
+    return ds_masked, episode_dl
 
 
 def _targets_on_fresh_timeslices(ds: xr.Dataset, fresh_var: str, target_vars: list[str]) -> xr.Dataset:

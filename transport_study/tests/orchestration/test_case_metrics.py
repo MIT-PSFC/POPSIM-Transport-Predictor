@@ -23,16 +23,16 @@ from transport_study.orchestration.case_metrics import (
 )
 from transport_study.orchestration.lead_time import (
     LEAD_BIN_DIM,
-    LEAD_BIN_EDGES_MS,
     LEAD_BIN_HIGH_COORD,
-    WINDOW_STEPS,
 )
 from transport_study.orchestration.seed_results import BEST_SEED_ATTR, SEED_DIM
 from transport_study.orchestration.shot_subsets import SUBSET_NAMES
 from transport_study.orchestration.study import LEAD_TIME_ITEM, real_timeslice_mask
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.power_balance_transfer.study_metrics import (
+    LEAD_TIME_BIN_EDGES_MS,
     LEAD_TIME_START_SPACING_STEPS,
+    LEAD_TIME_WINDOW_STEPS,
     load_stage_dataset,
 )
 from transport_study.tests.datasets.synthetic_store import write_synthetic_store
@@ -211,9 +211,9 @@ def test_lead_time_item_matches_result_file_of_trained_case(tmp_path, make_synth
     seeds = result_ds[SEED_DIM].values.tolist()
     best_seed = int(result_ds.attrs[BEST_SEED_ATTR])
     assert len(seeds) == 2
-    n_bins = len(LEAD_BIN_EDGES_MS) - 1
-    assert lead_ds[LEAD_BIN_DIM].values.tolist() == list(LEAD_BIN_EDGES_MS[:-1])
-    assert lead_ds[LEAD_BIN_HIGH_COORD].values.tolist() == list(LEAD_BIN_EDGES_MS[1:])
+    n_bins = len(LEAD_TIME_BIN_EDGES_MS) - 1
+    assert lead_ds[LEAD_BIN_DIM].values.tolist() == list(LEAD_TIME_BIN_EDGES_MS[:-1])
+    assert lead_ds[LEAD_BIN_HIGH_COORD].values.tolist() == list(LEAD_TIME_BIN_EDGES_MS[1:])
 
     # Pairs by brute force from the result file, a step of the stores is 1 [ms]
     pair_counts = np.zeros(n_bins)
@@ -227,9 +227,9 @@ def test_lead_time_item_matches_result_file_of_trained_case(tmp_path, make_synth
     for shot_position in range(result_ds.sizes[EPISODE_DIM]):
         n_steps = int(mask_real[shot_position].sum())
         for start_step in range(0, n_steps - 1, LEAD_TIME_START_SPACING_STEPS):
-            for target_step in range(start_step + 1, min(start_step + WINDOW_STEPS, n_steps)):
+            for target_step in range(start_step + 1, min(start_step + LEAD_TIME_WINDOW_STEPS, n_steps)):
                 lead_ms = target_step - start_step
-                bin_position = int(np.searchsorted(LEAD_BIN_EDGES_MS, lead_ms, side="right")) - 1
+                bin_position = int(np.searchsorted(LEAD_TIME_BIN_EDGES_MS, lead_ms, side="right")) - 1
                 if bin_position < 0 or bin_position >= n_bins:
                     continue
                 pair_counts[bin_position] += 1

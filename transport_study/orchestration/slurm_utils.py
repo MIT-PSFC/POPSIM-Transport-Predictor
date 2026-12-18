@@ -1271,7 +1271,7 @@ from loguru import logger
 from popsim.ml import TrainConfig
 from popsim.ml.launch import launch_train
 from transport_study.orchestration.study import write_netcdf_atomic
-from transport_study.orchestration.seed_results import seed_result, seeds_merged, tested_seed_result
+from transport_study.orchestration.seed_results import SeedHistoryLogger, seed_result, seeds_merged, tested_seed_result
 {_config_reload_script(study_config_path)}
 with open({config_path!r}) as f:
     train_config = TrainConfig(**yaml.safe_load(f))
@@ -1286,7 +1286,8 @@ elif seeds_merged({str(case_model_dir)!r}, train_config.checkpoint_format):
     logger.info("The seeds of the case are trained and merged, testing the best checkpoint of this seed again without training.")
     seed_ds = tested_seed_result(train_config)
 else:
-    trainer, _, _, _, result_dict = launch_train(train_config)
+    history_logger = SeedHistoryLogger(train_config.checkpoint_dir)
+    trainer, _, _, _, result_dict = launch_train(train_config, logger=history_logger)
     if result_dict is None:
         # Trainer hit its wall-clock budget and saved the latest checkpoint. Exit
         # cleanly with no result file, the orchestrator resubmits and the next job
