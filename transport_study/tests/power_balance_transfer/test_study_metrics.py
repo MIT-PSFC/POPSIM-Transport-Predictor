@@ -269,6 +269,7 @@ def collected_datasets() -> tuple[xr.Dataset, xr.Dataset]:
         start_noise_width=0.1,
         gtf_alpha_final=1.0,
         gtf_start_mix="blend",
+        gtf_alpha_coin=0.0,
     )
     for err in ("err_abs", "err_rel"):
         for domain in ("shot", "ts"):

@@ -52,15 +52,18 @@ def results_ds() -> xr.Dataset:
 
     # The horizon axes: every case above starts its training segments from the measurement,
     # and the plain transformer also trains under every other horizon method
-    measured_start = ("data", 1.0, "blend", 0.1)
+    measured_start = ("data", 1.0, "blend", 0.1, 0.0)
     horizon_starts = [
-        ("long", 1.0, "blend", 0.1),
-        ("noise", 1.0, "blend", 0.03),
-        ("noise", 1.0, "blend", 0.1),
-        ("noise", 1.0, "blend", 0.3),
+        ("long", 1.0, "blend", 0.1, 0.0),
+        ("noise", 1.0, "blend", 0.03, 0.0),
+        ("noise", 1.0, "blend", 0.1, 0.0),
+        ("noise", 1.0, "blend", 0.3, 0.0),
+        # The coin of the blend mix, beside the blend case without one
+        ("gtf-present", 0.125, "blend", 0.1, 0.25),
+        ("gtf-present", 0.125, "blend", 0.1, 0.5),
     ]
     for method, alpha, mix in product(("gtf-present", "gtf-previous"), (0.125, 0.0), ("blend", "sample")):
-        horizon_starts.append((method, alpha, mix, 0.1))
+        horizon_starts.append((method, alpha, mix, 0.1, 0.0))
     base_rows = rows
     rows = [(*row, *measured_start) for row in base_rows]
     for row in base_rows:
@@ -88,8 +91,9 @@ def results_ds() -> xr.Dataset:
             "gtf_alpha_final",
             "gtf_start_mix",
             "start_noise_width",
+            "gtf_alpha_coin",
         ),
-        range(15),
+        range(16),
         strict=True,
     ):
         ds = ds.assign_coords({coord_name: ("case_idx", [row[idx] for row in rows])})

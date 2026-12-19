@@ -86,6 +86,7 @@ def _settings(method: str, **overrides) -> dict:
         "noise_width": 0.1,
         "alpha_final": 0.5,
         "start_mix": "blend",
+        "alpha_coin": 0.0,
         "ramp_epochs": 4,
         "carry_keep_epochs": 2,
     }
@@ -225,6 +226,35 @@ class TestGtfMix:
                 assert n_measured == 0 and n_predicted > 0
             else:
                 assert n_measured > 0 and n_predicted > 0
+
+    def test_coin_leaves_segments_on_measurement_and_blends_others(self):
+        """A coin of probability 0.5 picks the segments of the first shot that keep the measurement,
+        their valid history rows with it.
+        The others hold (1 - alpha) of the prediction offset.
+        The draw is keyed on the seed, the epoch, and the batch,
+        and its probability does not follow the ramp: both kinds are there in epoch 2 at alpha 0.75 and in epoch 6 at alpha 0.5.
+        """
+        train_dl = _train_dataloader()
+        starts = _starts_with_offset_predictions(train_dl, alpha_coin=0.5)
+        for epoch, alpha in ((2, 0.75), (6, 0.5)):
+            batches_measured = _epoch_batches(train_dl, None, epoch)
+            batches_mixed = _epoch_batches(train_dl, starts, epoch)
+            n_measured, n_blended = 0, 0
+            for batch_idx, (batch_measured, batch_mixed) in enumerate(zip(batches_measured, batches_mixed, strict=True)):
+                start_measured, history_measured, history_valid, _ = _initial_state_arrays(batch_measured)
+                start_mixed, history_mixed, _, _ = _initial_state_arrays(batch_mixed)
+                mask_first_shot = batch_measured.ds[EPISODE_DIM].values == 100
+                rng = np.random.default_rng((SHUFFLE_SEED, epoch, batch_idx))
+                coin_draws = rng.random(start_measured.size)
+                mask_blended = (coin_draws >= 0.5) & mask_first_shot
+                mask_measured = ~mask_blended & mask_first_shot
+                offset_expected = np.where(mask_blended, (1.0 - alpha) * PREDICTION_OFFSET, 0.0)
+                np.testing.assert_allclose(start_mixed, start_measured + offset_expected)
+                history_offset_expected = np.where(history_valid, offset_expected[:, None], 0.0)
+                np.testing.assert_allclose(history_mixed, history_measured + history_offset_expected)
+                n_blended += mask_blended.sum()
+                n_measured += mask_measured.sum()
+            assert n_measured > 0 and n_blended > 0
 
     def test_selected_rows_keep_their_rewritten_start(self):
         # popsim retries a step with non-finite samples on batch[row_idx], which must hold the starts of those rows

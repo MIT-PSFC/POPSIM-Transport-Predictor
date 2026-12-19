@@ -20,6 +20,9 @@ The mix of a gtf method holds a share alpha of the measurement.
 alpha is 1 in the first epoch and falls linearly to alpha_final over ramp_epochs epochs.
 The blend mix starts every segment from alpha x measured + (1 - alpha) x predicted,
 the sample mix from the measurement with probability alpha and from the prediction otherwise.
+Under the blend mix a coin can also leave segments on the measurement:
+with probability alpha_coin, the same in every epoch, a segment starts from the measurement alone, and the others are blended.
+So every epoch past the ramp still trains on exact starts, the state a model is restarted from.
 The history of the state variable a sample carries (popsim HISTORY_VAR_SUFFIX) takes the factor or the mix of its segment, row by row.
 A start or a history row without a predicted state keeps its measurement.
 The targets stay the measurements, and no validation or test loader is touched.
@@ -73,6 +76,9 @@ GTF_START_MIXES = (BASE_GTF_START_MIX, SAMPLE_GTF_START_MIX)
 
 # Share of the measurement in a start no gtf method mixes
 MEASURED_START_ALPHA = 1.0
+
+# Probability that a blend start stays on the measurement alone, in a study that does not vary it
+BASE_GTF_ALPHA_COIN = 0.0
 
 # Device index of a sample, with its shot number the key of a shot
 SOURCE_VAR = "ds_source_idx"
@@ -232,6 +238,7 @@ class SegmentStarts:
     - prediction_var: the output variable of a rollout predicting it (gtf methods)
     - noise_width: standard deviation of the log of the noise factor (noise)
     - alpha_final, start_mix, ramp_epochs: the mix of a gtf method
+    - alpha_coin: probability that a segment of the blend mix starts from the measurement alone
     - carry_dir: where a method of GTF_PREVIOUS_HORIZON_METHODS keeps the predictions a resumed run starts from, optional.
       Without it nothing is kept and a resumed run raises
     - carry_keep_epochs: the newest epochs whose predictions stay in carry_dir
@@ -252,6 +259,7 @@ class SegmentStarts:
         self._noise_width = settings["noise_width"]
         self._alpha_final = settings["alpha_final"]
         self._start_mix = settings["start_mix"]
+        self._alpha_coin = settings["alpha_coin"]
         self._ramp_epochs = settings["ramp_epochs"]
         self._shuffle_seed = shuffle_seed
         self._sample_dim = metadata.sample_dim
@@ -359,6 +367,11 @@ class SegmentStarts:
             measured_shares = mask_measured.astype(np.float64)
         else:
             measured_shares = np.full(measured_start.size, alpha)
+            if self._alpha_coin > BASE_GTF_ALPHA_COIN:
+                # A coin leaves some segments on the measurement at every epoch, the others are blended
+                coin_draws = rng.random(measured_start.size)
+                mask_coin_measured = coin_draws < self._alpha_coin
+                measured_shares = np.where(mask_coin_measured, MEASURED_START_ALPHA, measured_shares)
         sources, shots, steps = sample_shot_steps(batch.ds, self._sample_dim, self._time_dim, self._time_coord)
         start_steps = steps[:, 0]
         carried_start_2d = self._carried_values(sources, shots, start_steps[:, None])

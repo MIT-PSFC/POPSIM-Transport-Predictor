@@ -95,6 +95,7 @@ LAYOUT = ComparisonLayout(
         "start_noise_width",
         "gtf_alpha_final",
         "gtf_start_mix",
+        "gtf_alpha_coin",
         "target_shot_order",
         "model_size",
     ),
@@ -111,6 +112,7 @@ LAYOUT = ComparisonLayout(
         "start_noise_width": "nw_{}",
         "gtf_alpha_final": "alpha_{}",
         "gtf_start_mix": "mix_{}",
+        "gtf_alpha_coin": "coin_{}",
         "target_shot_order": "order_{}",
         "model_size": "size_{}",
     },
@@ -148,10 +150,12 @@ SUBSET_LAYOUT = replace(
 
 # The methods without a gtf start hold the pinned gtf axes, so they join the figures of every gtf mix
 MEASURED_START_JOINING_CASES = JoiningCases(
-    "horizon_method", (BASE_HORIZON_METHOD, LONG_HORIZON_METHOD, NOISE_HORIZON_METHOD), ("gtf_alpha_final", "gtf_start_mix")
+    "horizon_method",
+    (BASE_HORIZON_METHOD, LONG_HORIZON_METHOD, NOISE_HORIZON_METHOD),
+    ("gtf_alpha_final", "gtf_start_mix", "gtf_alpha_coin"),
 )
-# The data method is a gtf start at a final measured share of 1, whatever the gtf method and mix
-DATA_METHOD_JOINING_CASES = JoiningCases("horizon_method", (BASE_HORIZON_METHOD,), ("horizon_method", "gtf_start_mix"))
+# The data method is a gtf start at a final measured share of 1, whatever the gtf method, mix, and coin
+DATA_METHOD_JOINING_CASES = JoiningCases("horizon_method", (BASE_HORIZON_METHOD,), ("horizon_method", "gtf_start_mix", "gtf_alpha_coin"))
 
 COMPARISON_FAMILIES = (
     ComparisonFamily(
@@ -190,6 +194,10 @@ COMPARISON_FAMILIES = (
         joining_cases=(DATA_METHOD_JOINING_CASES,),
     ),
     ComparisonFamily("gtf_start_mix_comparison", "gtf_start_mix", "Blended vs sampled GTF start", GTF_START_MIX_COLORS, min_series=2),
+    # Only the blend mix of a gtf method flips the coin
+    ComparisonFamily(
+        "gtf_alpha_coin_comparison", "gtf_alpha_coin", "Probability of a measured start under the blended GTF mix", min_series=2
+    ),
     # Only renders in a study that varies the model size, borrowing the tuned-size cases from its primary
     ComparisonFamily("model_size_comparison", "model_size", "Model size comparison", MODEL_SIZE_COLORS, min_series=2),
 )
