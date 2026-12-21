@@ -11,7 +11,6 @@ import optax
 import xarray as xr
 from loguru import logger
 from popsim.ml import DataLoader, IntegralLoss, TrainConfig
-from popsim.ml._types import TrainableModel
 from popsim.ml.checkpointing import (
     CheckpointFormat,
     create_default_checkpoint_manager,
@@ -20,15 +19,12 @@ from popsim.ml.checkpointing import (
 from popsim.ml.dataloading import XarrayPreppedDataset, make_dataloaders
 from popsim.ml.eval import EvalData, EvaluationSuite, batched_model_eval_and_loss
 from popsim.ml.preprocess_utils import mask_to_largest_group_mask
+from popsim.ml.sample_starts import SampleStarts
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import config
-from transport_study.modules.segment_starts import (
-    GTF_PRESENT_HORIZON_METHOD,
-    GTF_PREVIOUS_STEP_HORIZON_METHOD,
-    SegmentStarts,
-)
+from transport_study.modules.segment_starts import GTF_HORIZON_METHOD, case_sample_starts
 from transport_study.orchestration.organize_data import (
     TrainingData,
     get_ds,
@@ -745,8 +741,7 @@ class CaseTrainDataLoader(DataLoader):
     its own samples unless resolve_case_datasets returned a separate fit set.
     eval_dl is the loader the case validates and tests on, which model_init can attach per-sample caches to,
     since model_init only receives the train dataloader (the profile reservoir states).
-    segment_starts rewrites the start of every segment of a pass (segment_starts.SegmentStarts), None for the measured starts.
-    Under gtf-previous-step it also takes the outputs of every training step, through popsim's step_output_recorder.
+    sample_starts rewrites the start of every segment of a pass (segment_starts.case_sample_starts), None for the measured starts.
     """
 
     def __init__(
@@ -755,7 +750,7 @@ class CaseTrainDataLoader(DataLoader):
         shuffle_seed: int,
         normalizer_fit_ds: xr.Dataset | None = None,
         eval_dl: DataLoader | None = None,
-        segment_starts: SegmentStarts | None = None,
+        sample_starts: SampleStarts | None = None,
     ):
         # Without a batch an epoch trains nothing
         if len(train_dl) == 0:
@@ -769,25 +764,10 @@ class CaseTrainDataLoader(DataLoader):
             fill_last=train_dl.fill_last,
             key=jax.random.key(shuffle_seed),
             generate_prng=train_dl.generate_prng,
+            sample_starts=sample_starts,
         )
         self.normalizer_fit_ds = self.ds if normalizer_fit_ds is None else normalizer_fit_ds
         self.eval_dl = eval_dl
-        self.segment_starts = segment_starts
-        if segment_starts is not None and segment_starts.method == GTF_PREVIOUS_STEP_HORIZON_METHOD:
-            self.step_output_recorder = segment_starts.record_segment_outputs
-
-    def set_epoch(self, epoch: int, model: TrainableModel | None = None):
-        super().set_epoch(epoch, model)
-        if self.segment_starts is not None:
-            self.segment_starts.start_epoch(epoch, model)
-
-    def __iter__(self):
-        # Read before the pass is drawn, which advances it
-        epoch = self.epoch
-        batches = super().__iter__()
-        if self.segment_starts is None:
-            return batches
-        return self.segment_starts.restarted_batches(batches, epoch)
 
 
 def module_build_config(model_init_config: dict) -> dict:
@@ -865,10 +845,10 @@ def get_time_dep_dataloaders(
     common = {"time_coord": TIME_COORD, "episode_coord": EPISODE_DIM, "convert_xr_to_jnp": False, **loader_vars}
 
     segment_start_settings = dataloader_config.get("segment_starts")
-    segment_starts = None
+    sample_starts = None
     if "state_vars" in dataloader_config.keys():
         whole_shot_train_dls = None
-        if segment_start_settings is not None and segment_start_settings["method"] == GTF_PRESENT_HORIZON_METHOD:
+        if segment_start_settings is not None and segment_start_settings["method"] == GTF_HORIZON_METHOD:
             # Built before the training parts are consumed, a loader per part so no shot is padded to the length of another device.
             # They hold the whole shots of every part beside the segments for the whole run
             whole_shot_train_dls = []
@@ -877,7 +857,9 @@ def get_time_dep_dataloaders(
                 whole_shot_train_dls.append(whole_shot_dl)
         train_dl = segmented_train_dataloader(train_parts, time_dep_train_loader_kwargs(dataloader_config, input_vars))
         if segment_start_settings is not None:
-            segment_starts = SegmentStarts(segment_start_settings, dataloader_config["shuffle_seed"], train_dl, whole_shot_train_dls)
+            sample_starts = case_sample_starts(
+                segment_start_settings, dataloader_config["shuffle_seed"], train_dl.dataset, whole_shot_train_dls
+            )
         # Validation samples are whole episodes
         ds_val, val_dl = _whole_episode_dataloader(ds_val, dataloader_config, input_vars)
         # The validation set doubles as the test set (see resolve_case_datasets)
@@ -902,7 +884,7 @@ def get_time_dep_dataloaders(
             pad_last=[False, True, True],
             fill_last=[True, False, False],
         )
-    train_dl = CaseTrainDataLoader(train_dl, dataloader_config["shuffle_seed"], normalizer_fit_ds, segment_starts=segment_starts)
+    train_dl = CaseTrainDataLoader(train_dl, dataloader_config["shuffle_seed"], normalizer_fit_ds, sample_starts=sample_starts)
     return ds_val, train_dl, val_dl, test_dl
 
 

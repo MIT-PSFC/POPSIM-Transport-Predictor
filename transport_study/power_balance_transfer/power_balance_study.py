@@ -29,16 +29,13 @@ from transport_study.modules.power_balance.models import (
     MULTIOBJECTIVE_MODEL_TYPES,
 )
 from transport_study.modules.segment_starts import (
+    BASE_GTF_ALPHA_BLEND,
     BASE_GTF_ALPHA_COIN,
-    BASE_GTF_START_MIX,
     BASE_HORIZON_METHOD,
     BASE_START_NOISE_WIDTH,
-    GTF_HORIZON_METHODS,
-    GTF_PREVIOUS_HORIZON_METHODS,
-    GTF_START_MIXES,
+    GTF_HORIZON_METHOD,
     HORIZON_METHODS,
     LONG_HORIZON_METHOD,
-    MEASURED_START_ALPHA,
     NOISE_HORIZON_METHOD,
     START_HORIZON_METHODS,
 )
@@ -271,15 +268,13 @@ class PowerBalanceStudy(Study):
         start_noise_widths: Annotated[tuple[float, ...], CaseAxis("start_noise_width")] = Field(
             default_factory=lambda: (BASE_START_NOISE_WIDTH,)
         )
-        # Share of the measurement in the start of a segment once the ramp of a gtf method ends, at least 0 and below 1
-        gtf_alpha_finals: Annotated[tuple[float, ...], CaseAxis("gtf_alpha_final")] = Field(default_factory=lambda: (0.0,))
-        # How a gtf method mixes the measured and the predicted start (segment_starts.GTF_START_MIXES)
-        gtf_start_mixes: Annotated[tuple[str, ...], CaseAxis("gtf_start_mix")] = Field(default_factory=lambda: (BASE_GTF_START_MIX,))
-        # Probability that a segment of the blend mix of a gtf method starts from the measurement alone, at least 0 and below 1
+        # Share of the measurement in a blended start of the gtf method once its ramp ends, at least 0 and below 1
+        gtf_alpha_blends: Annotated[tuple[float, ...], CaseAxis("gtf_alpha_blend")] = Field(default_factory=lambda: (0.0,))
+        # Probability that a segment of the gtf method starts from the measurement alone, at least 0 and below 1
         gtf_alpha_coins: Annotated[tuple[float, ...], CaseAxis("gtf_alpha_coin")] = Field(default_factory=lambda: (BASE_GTF_ALPHA_COIN,))
         # Segment length of the long horizon method, in steps of the 1 ms timebase
         long_segment_length_train: int = Field(default=1000, gt=SEGMENT_LENGTH_TRAIN)
-        # Epochs over which the measured share of a gtf start falls from 1 to gtf_alpha_final
+        # Epochs over which the predicted part of a gtf start rises from 0 to its share
         gtf_ramp_epochs: int = Field(default=20, ge=1)
         # Hyperparameter tuning case configuration
         # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
@@ -296,15 +291,14 @@ class PowerBalanceStudy(Study):
             "stat_normalization_methods": STAT_STAGES,
             "hyperparam_stat_normalization": STAT_STAGES,
             "horizon_methods": HORIZON_METHODS,
-            "gtf_start_mixes": GTF_START_MIXES,
         }
 
-        @field_validator("gtf_alpha_finals")
+        @field_validator("gtf_alpha_blends")
         @classmethod
-        def _validate_gtf_alpha_finals(cls, v: tuple[float, ...]) -> tuple[float, ...]:
-            invalid = [alpha for alpha in v if not 0 <= alpha < MEASURED_START_ALPHA]
+        def _validate_gtf_alpha_blends(cls, v: tuple[float, ...]) -> tuple[float, ...]:
+            invalid = [alpha_blend for alpha_blend in v if not 0 <= alpha_blend < BASE_GTF_ALPHA_BLEND]
             if invalid:
-                raise ValueError(f"Invalid gtf_alpha_finals: {invalid}. Each must be at least 0 and below {MEASURED_START_ALPHA}.")
+                raise ValueError(f"Invalid gtf_alpha_blends: {invalid}. Each must be at least 0 and below {BASE_GTF_ALPHA_BLEND}.")
             return v
 
         @field_validator("gtf_alpha_coins")
@@ -369,27 +363,21 @@ class PowerBalanceStudy(Study):
         - data: the measured state at the first step of the segment
         - long: the measured state, on segments of long_segment_length_train steps
         - noise: the measured stored energy times a lognormal factor of width start_noise_width
-        - gtf-present: sparse generalized teacher forcing, the stored energy the live model predicts for the first step
-          in a rollout of the whole shot at the start of the epoch
-        - gtf-previous: the stored energy predicted for the first step by the training rollouts of the epoch before,
-          each batch rolled out a second time by the model of the epoch start
-        - gtf-previous-step: the same from the rollouts of the training steps themselves, without a second rollout
+        - gtf: sparse generalized teacher forcing, a mix of the measured stored energy and the one the live model predicts for the first step,
+          from a rollout of the whole shot at the start of the epoch
 
         start_noise_width: width of the lognormal factor of the noise method, the standard deviation of its log.
         Pinned to BASE_START_NOISE_WIDTH outside the noise method, named nw_<width> at any other width
 
-        gtf_alpha_final: share of the measurement in a gtf start once its ramp ends.
-        The share is 1 in the first epoch and falls linearly over gtf_ramp_epochs.
-        Pinned to 1 outside the gtf methods, named alpha_<share> unless 1
+        gtf_alpha_blend: share of the measurement in a blended gtf start once its ramp ends,
+        share x measured + (1 - share) x predicted.
+        At 0 a start that is not left on the measurement is then the prediction alone.
+        The predicted part is 0 in the first epoch and rises linearly over gtf_ramp_epochs.
+        Pinned to 1 outside the gtf method, named blend_<share> unless 1
 
-        gtf_start_mix: how a gtf method mixes the measured and the predicted start (segment_starts.GTF_START_MIXES),
-        pinned to blend outside the gtf methods, named mix_<mix> unless blend
-        - blend: share x measured + (1 - share) x predicted
-        - sample: the measured start with probability share, else the predicted start, drawn per segment and epoch
-
-        gtf_alpha_coin: probability that a segment of the blend mix starts from the measurement alone, drawn per segment and epoch.
-        The other segments are blended at the share of their epoch, and the probability is the same in every epoch.
-        Pinned to 0 outside the blend mix of the gtf methods, named coin_<probability> unless 0
+        gtf_alpha_coin: probability that a segment of the gtf method starts from the measurement alone, drawn per segment and epoch.
+        The other segments are blended, and the probability is the same in every epoch.
+        Pinned to 0 outside the gtf method, named coin_<probability> unless 0
         """
 
         data_normalization: str
@@ -399,8 +387,7 @@ class PowerBalanceStudy(Study):
         dedicated_p_rad: bool
         horizon_method: str
         start_noise_width: float
-        gtf_alpha_final: float
-        gtf_start_mix: str
+        gtf_alpha_blend: float
         gtf_alpha_coin: float
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
@@ -415,8 +402,7 @@ class PowerBalanceStudy(Study):
             ("prad_", "dedicated_p_rad", True),
             ("hz_", "horizon_method", BASE_HORIZON_METHOD),
             ("nw_", "start_noise_width", BASE_START_NOISE_WIDTH),
-            ("alpha_", "gtf_alpha_final", MEASURED_START_ALPHA),
-            ("mix_", "gtf_start_mix", BASE_GTF_START_MIX),
+            ("blend_", "gtf_alpha_blend", BASE_GTF_ALPHA_BLEND),
             ("coin_", "gtf_alpha_coin", BASE_GTF_ALPHA_COIN),
         )
         HYPERPARAM_FIELDS = (
@@ -446,15 +432,13 @@ class PowerBalanceStudy(Study):
             dedicated_p_rad: bool = True,
             stat_normalization: str = "none",
             horizon_method: str = BASE_HORIZON_METHOD,
-            gtf_alpha_final: float = MEASURED_START_ALPHA,
-            gtf_start_mix: str = BASE_GTF_START_MIX,
+            gtf_alpha_blend: float = BASE_GTF_ALPHA_BLEND,
             start_noise_width: float = BASE_START_NOISE_WIDTH,
             gtf_alpha_coin: float = BASE_GTF_ALPHA_COIN,
         ):
             self.horizon_method = horizon_method
             self.start_noise_width = float(start_noise_width)
-            self.gtf_alpha_final = float(gtf_alpha_final)
-            self.gtf_start_mix = gtf_start_mix
+            self.gtf_alpha_blend = float(gtf_alpha_blend)
             self.gtf_alpha_coin = float(gtf_alpha_coin)
             self.data_normalization = data_normalization
             self.stat_normalization = stat_normalization
@@ -474,13 +458,11 @@ class PowerBalanceStudy(Study):
                 raise ValueError(f"Unknown stat stage: {self.stat_normalization}")
             if self.horizon_method not in HORIZON_METHODS:
                 raise ValueError(f"Unknown horizon method: {self.horizon_method}")
-            if self.gtf_start_mix not in GTF_START_MIXES:
-                raise ValueError(f"Unknown gtf start mix: {self.gtf_start_mix}")
             if not self.start_noise_width > 0:
                 raise ValueError(f"start_noise_width must be above 0, got {self.start_noise_width}")
-            # A gtf start at a final share of 1 never leaves the measurement, the data method
-            if self.horizon_method in GTF_HORIZON_METHODS and not 0 <= self.gtf_alpha_final < MEASURED_START_ALPHA:
-                raise ValueError(f"gtf_alpha_final must be at least 0 and below {MEASURED_START_ALPHA}, got {self.gtf_alpha_final}")
+            # A gtf start at a blended share of 1 never leaves the measurement, the data method
+            if self.horizon_method == GTF_HORIZON_METHOD and not 0 <= self.gtf_alpha_blend < BASE_GTF_ALPHA_BLEND:
+                raise ValueError(f"gtf_alpha_blend must be at least 0 and below {BASE_GTF_ALPHA_BLEND}, got {self.gtf_alpha_blend}")
             if not 0 <= self.gtf_alpha_coin < 1:
                 raise ValueError(f"gtf_alpha_coin must be at least 0 and below 1, got {self.gtf_alpha_coin}")
 
@@ -491,8 +473,7 @@ class PowerBalanceStudy(Study):
                 **super()._hyperparam_field_values(),
                 "horizon_method": BASE_HORIZON_METHOD,
                 "start_noise_width": BASE_START_NOISE_WIDTH,
-                "gtf_alpha_final": MEASURED_START_ALPHA,
-                "gtf_start_mix": BASE_GTF_START_MIX,
+                "gtf_alpha_blend": BASE_GTF_ALPHA_BLEND,
                 "gtf_alpha_coin": BASE_GTF_ALPHA_COIN,
             }
 
@@ -527,12 +508,9 @@ class PowerBalanceStudy(Study):
             # Only the noise method draws a factor
             if pinned["horizon_method"] != NOISE_HORIZON_METHOD:
                 pinned["start_noise_width"] = BASE_START_NOISE_WIDTH
-            # Only a gtf method mixes a predicted start in
-            if pinned["horizon_method"] not in GTF_HORIZON_METHODS:
-                pinned |= {"gtf_alpha_final": MEASURED_START_ALPHA, "gtf_start_mix": BASE_GTF_START_MIX}
-            # The coin leaves segments of the blend mix of a gtf method on the measurement, the sample mix draws its own
-            if pinned["horizon_method"] not in GTF_HORIZON_METHODS or pinned["gtf_start_mix"] != BASE_GTF_START_MIX:
-                pinned["gtf_alpha_coin"] = BASE_GTF_ALPHA_COIN
+            # Only the gtf method mixes a predicted start in
+            if pinned["horizon_method"] != GTF_HORIZON_METHOD:
+                pinned |= {"gtf_alpha_blend": BASE_GTF_ALPHA_BLEND, "gtf_alpha_coin": BASE_GTF_ALPHA_COIN}
             return pinned
 
         def model_type_prereqs(self) -> list[Study.Case]:
@@ -584,33 +562,16 @@ class PowerBalanceStudy(Study):
             "segment_overlap_val": 0,
         }
         if case.horizon_method in START_HORIZON_METHODS:
-            # Read by trb_utils.get_time_dep_dataloaders, see segment_starts.SegmentStarts
+            # Read by trb_utils.get_time_dep_dataloaders, see segment_starts.case_sample_starts
             dataloader_config["segment_starts"] = {
                 "method": case.horizon_method,
-                "state_var": HORIZON_STATE_VAR,
-                "prediction_var": HORIZON_PREDICTION_VAR,
+                "state_prediction_vars": {HORIZON_STATE_VAR: HORIZON_PREDICTION_VAR},
                 "noise_width": case.start_noise_width,
-                "alpha_final": case.gtf_alpha_final,
-                "start_mix": case.gtf_start_mix,
+                "alpha_blend": case.gtf_alpha_blend,
                 "alpha_coin": case.gtf_alpha_coin,
                 "ramp_epochs": config.gtf_ramp_epochs,
-                # A resumed run of GTF_PREVIOUS_HORIZON_METHODS reads the predictions of the epoch of its checkpoint,
-                # at most epochs_per_val epochs before the newest
-                "carry_keep_epochs": config.epochs_per_val + 1,
             }
         return dataloader_config
-
-    def _seeded_train_config(self, train_config: TrainConfig, case: Case, seed: int) -> TrainConfig:
-        seeded_train_config = super()._seeded_train_config(train_config, case, seed)
-        if case.horizon_method not in GTF_PREVIOUS_HORIZON_METHODS:
-            return seeded_train_config
-        # The predictions a resumed run starts from are kept beside the checkpoints of the seed
-        segment_start_settings = {
-            **seeded_train_config.dataloader_config["segment_starts"],
-            "carry_dir": seeded_train_config.checkpoint_dir,
-        }
-        dataloader_config = {**seeded_train_config.dataloader_config, "segment_starts": segment_start_settings}
-        return seeded_train_config.model_copy(update={"dataloader_config": dataloader_config})
 
     def base_optimizer_config(self) -> dict:
         return {

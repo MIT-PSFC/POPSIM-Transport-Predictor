@@ -62,8 +62,7 @@ def _collected_lead_time_metrics() -> xr.Dataset:
         "dedicated_p_rad": [True] * n_cases,
         "horizon_method": ["data"] * n_cases,
         "start_noise_width": [0.1] * n_cases,
-        "gtf_alpha_final": [1.0] * n_cases,
-        "gtf_start_mix": ["blend"] * n_cases,
+        "gtf_alpha_blend": [1.0] * n_cases,
         "gtf_alpha_coin": [0.0] * n_cases,
         "target_shot_order": ["ascending"] * n_cases,
         "model_size": ["default"] * n_cases,
@@ -85,7 +84,7 @@ def test_lead_time_figure_per_target_shots_and_combination_of_other_fields():
     lead_time_figures(ds_collected, LAYOUT, "Stored energy error [MJ]", _base_segment_steps, figure_dir)
 
     figure_names = sorted(path.name for path in figure_dir.glob("*.png"))
-    fixed_tokens = "freeze_False.mo_False.prad_True.hz_data.nw_0.1.alpha_1.0.mix_blend.coin_0.0.order_ascending.size_default"
+    fixed_tokens = "freeze_False.mo_False.prad_True.hz_data.nw_0.1.blend_1.0.coin_0.0.order_ascending.size_default"
     assert figure_names == [
         f"td_cmod.norm_normalized-fgw.stat_none.da_none.{fixed_tokens}.targ_0.png",
         f"td_cmod.norm_normalized-fgw.stat_none.da_weighted.{fixed_tokens}.targ_10.png",

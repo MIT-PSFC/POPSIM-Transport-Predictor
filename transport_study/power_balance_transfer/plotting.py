@@ -32,8 +32,6 @@ from transport_study.orchestration.comparison_figures import (
     EXNIHILO_JOINING_CASES,
     FREEZE_COLORS,
     FREEZE_LABELS,
-    GTF_START_MIX_COLORS,
-    GTF_START_MIX_LABELS,
     HORIZON_COLORS,
     HORIZON_LABELS,
     MODEL_COLORS,
@@ -93,8 +91,7 @@ LAYOUT = ComparisonLayout(
         "dedicated_p_rad",
         "horizon_method",
         "start_noise_width",
-        "gtf_alpha_final",
-        "gtf_start_mix",
+        "gtf_alpha_blend",
         "gtf_alpha_coin",
         "target_shot_order",
         "model_size",
@@ -110,8 +107,7 @@ LAYOUT = ComparisonLayout(
         "dedicated_p_rad": "prad_{}",
         "horizon_method": "hz_{}",
         "start_noise_width": "nw_{}",
-        "gtf_alpha_final": "alpha_{}",
-        "gtf_start_mix": "mix_{}",
+        "gtf_alpha_blend": "blend_{}",
         "gtf_alpha_coin": "coin_{}",
         "target_shot_order": "order_{}",
         "model_size": "size_{}",
@@ -126,7 +122,6 @@ LAYOUT = ComparisonLayout(
         "multiobjective": MULTIOBJECTIVE_LABELS,
         "dedicated_p_rad": DEDICATED_P_RAD_LABELS,
         "horizon_method": HORIZON_LABELS,
-        "gtf_start_mix": GTF_START_MIX_LABELS,
         "target_shot_order": ORDER_LABELS,
         "model_size": MODEL_SIZE_LABELS,
     },
@@ -148,14 +143,14 @@ SUBSET_LAYOUT = replace(
     series_stats=item_series_stats,
 )
 
-# The methods without a gtf start hold the pinned gtf axes, so they join the figures of every gtf mix
+# The methods without a gtf start hold the pinned gtf axes, so they join the figures of every pair of gtf shares
 MEASURED_START_JOINING_CASES = JoiningCases(
     "horizon_method",
     (BASE_HORIZON_METHOD, LONG_HORIZON_METHOD, NOISE_HORIZON_METHOD),
-    ("gtf_alpha_final", "gtf_start_mix", "gtf_alpha_coin"),
+    ("gtf_alpha_blend", "gtf_alpha_coin"),
 )
-# The data method is a gtf start at a final measured share of 1, whatever the gtf method, mix, and coin
-DATA_METHOD_JOINING_CASES = JoiningCases("horizon_method", (BASE_HORIZON_METHOD,), ("horizon_method", "gtf_start_mix", "gtf_alpha_coin"))
+# The data method is a gtf start at a blended share of 1, whatever the coin
+DATA_METHOD_JOINING_CASES = JoiningCases("horizon_method", (BASE_HORIZON_METHOD,), ("horizon_method", "gtf_alpha_coin"))
 
 COMPARISON_FAMILIES = (
     ComparisonFamily(
@@ -187,17 +182,13 @@ COMPARISON_FAMILIES = (
     # Only the noise method varies its width
     ComparisonFamily("start_noise_width_comparison", "start_noise_width", "Width of the start noise", min_series=2),
     ComparisonFamily(
-        "gtf_alpha_final_comparison",
-        "gtf_alpha_final",
-        "Final measured share of a GTF start",
+        "gtf_alpha_blend_comparison",
+        "gtf_alpha_blend",
+        "Measured share of a blended GTF start",
         min_series=2,
         joining_cases=(DATA_METHOD_JOINING_CASES,),
     ),
-    ComparisonFamily("gtf_start_mix_comparison", "gtf_start_mix", "Blended vs sampled GTF start", GTF_START_MIX_COLORS, min_series=2),
-    # Only the blend mix of a gtf method flips the coin
-    ComparisonFamily(
-        "gtf_alpha_coin_comparison", "gtf_alpha_coin", "Probability of a measured start under the blended GTF mix", min_series=2
-    ),
+    ComparisonFamily("gtf_alpha_coin_comparison", "gtf_alpha_coin", "Probability of a measured GTF start", min_series=2),
     # Only renders in a study that varies the model size, borrowing the tuned-size cases from its primary
     ComparisonFamily("model_size_comparison", "model_size", "Model size comparison", MODEL_SIZE_COLORS, min_series=2),
 )

@@ -174,25 +174,19 @@ MULTIOBJECTIVE_COLORS = {False: "#c0c0c0", True: "#c77dff"}
 MULTIOBJECTIVE_LABELS = {False: "Single objective", True: "Multiobjective"}
 DEDICATED_P_RAD_COLORS = {True: "#0095ff", False: "#ff8c1a"}
 DEDICATED_P_RAD_LABELS = {True: "Dedicated P_rad", False: "P_rad in tau_E"}
-# The horizon_method axis of the power balance study (segment_starts.HORIZON_METHODS): the measured starts cool, the gtf methods warm
+# The horizon_method axis of the power balance study (segment_starts.HORIZON_METHODS): the measured starts cool, the gtf method warm
 HORIZON_COLORS = {
     "data": "#8f8f8f",
     "long": "#52b0ff",
     "noise": "#30d2ac",
-    "gtf-present": "#ffc21a",
-    "gtf-previous": "#ff5a1f",
-    "gtf-previous-step": "#ff4fa3",
+    "gtf": "#ffc21a",
 }
 HORIZON_LABELS = {
     "data": "Measured start",
     "long": "Measured start, long segments",
     "noise": "Noised start",
-    "gtf-present": "GTF, rollout of the epoch",
-    "gtf-previous": "GTF, rollouts of the epoch before",
-    "gtf-previous-step": "GTF, training steps of the epoch before",
+    "gtf": "Generalized teacher forcing",
 }
-GTF_START_MIX_COLORS = {"blend": "#0095ff", "sample": "#ff8c1a"}
-GTF_START_MIX_LABELS = {"blend": "Blended start", "sample": "Sampled start"}
 # The model_size axis in order of size: the smaller sizes on a blue to green ramp, the default gray, the larger ones warm
 MODEL_SIZE_COLORS = {
     "smallest": "#3a66e0",
