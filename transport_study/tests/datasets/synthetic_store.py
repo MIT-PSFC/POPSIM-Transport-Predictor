@@ -57,7 +57,7 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
     ip = sign * IP_A * growth
     b0 = sign * B0_T
     energy_mhd = ENERGY_MHD_J * growth * growth_in_time
-    # The beta_tor_norm of a plasma of volumetric elongation ELONGATION, which the study reads the plasma volume back from
+    # Plasma volume of volumetric elongation ELONGATION, matching beta_tor_norm
     volume_m3 = 2.0 * np.pi**2 * GEOMETRIC_AXIS_R_M * MINOR_RADIUS_M**2 * ELONGATION
     beta_tor_norm = generic.normalized_beta(energy_mhd, volume_m3, MINOR_RADIUS_M, b0, ip)
     scalars = {
@@ -65,6 +65,7 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
         "b0": b0,
         "energy_mhd": energy_mhd,
         "beta_tor_norm": beta_tor_norm,
+        "volume": volume_m3,
         "n_e_line_average": 1e20,
         "minor_radius": MINOR_RADIUS_M,
         "geometric_axis_r": GEOMETRIC_AXIS_R_M,
@@ -84,10 +85,12 @@ def write_synthetic_store(path: Path, fit_mode: str = "sample", internal: bool =
     profiles = {
         "t_e": 3e3 * profile_shape * profile_growth,
         "t_e_error": 1e2 * profile_shape,
+        "t_e_latent_error": 8e1 * profile_shape,
         "t_e_gradient": -6e3 * RHO[None, None, :] * profile_growth,
         "t_e_gradient_error": 2e2 * profile_shape,
         "n_e": 1.5e20 * profile_shape * profile_growth,
         "n_e_error": 5e18 * profile_shape,
+        "n_e_latent_error": 4e18 * profile_shape,
         "n_e_gradient": -3e20 * RHO[None, None, :] * profile_growth,
         "n_e_gradient_error": 1e19 * profile_shape,
     }

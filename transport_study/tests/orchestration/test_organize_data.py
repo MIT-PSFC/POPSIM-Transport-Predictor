@@ -4,11 +4,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import xarray as xr
-from transport_validation_datasets.machine.generic import normalized_beta
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import RHO_GRID, StudyConfig, load_config
-from transport_study.modules import plasma_parameters
 from transport_study.orchestration.organize_data import (
     ELONGATION_VOLUMETRIC,
     HAZARD_VARS,
@@ -273,35 +271,19 @@ class TestAddHazardSynthetic:
         assert np.isfinite(ds["hazard"].values[0])
 
 
-def test_volumetric_elongation_held_from_fresh_equilibria():
-    """Two shots of 7 steps, stored on (time_idx, shot), with a known reconstruction volume at every fresh step
-
-    First shot: step 0 comes before any reconstruction, steps 2 and 3 hold the signals of step 1 while the measured current falls,
-    step 4 is a fresh step without stored energy, and step 6 is padding. Its volumes are 1.0 and 1.2 [m^3].
-    Second shot: fresh at steps 1 and 3 alone, with the volumes 2.0 and 1.5 [m^3], so its step 0 holds nothing of the first shot.
-    """
+def test_volumetric_elongation_from_stored_volume():
+    """Compute volumetric elongation from stored volume on (time_idx, shot), masking non-positive and padded entries"""
     nan = np.nan
-    minor_radius, geometric_axis_r, b0 = 0.5, 1.5, 2.0
-    fresh_equilibrium = np.array([[0.0, 1.0, 0.0, 0.0, 1.0, 1.0, nan], [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0]])
-    ip_MA = np.array([[0.9, 1.0, 0.8, 0.6, 1.0, 1.0, nan], [0.5, 1.0, 1.1, 1.0, 0.9, 0.7, 0.4]])
-    energy_mhd_MJ = np.array([[0.4, 0.4, 0.4, 0.4, 0.0, 0.5, nan], [0.3, 0.3, 0.3, 0.6, 0.6, 0.6, 0.6]])
-    volume_at_fresh_m3 = np.array([[1.0, 1.0, 1.0, 1.0, 1.2, 1.2, nan], [2.0, 2.0, 2.0, 1.5, 1.5, 1.5, 1.5]])
-    ip_at_fresh_MA = np.where(np.isfinite(ip_MA), 1.0, nan)
-    # The store writes beta_tor_norm at a reconstruction and holds it, so the held steps keep the current of the fresh one
-    beta_tor_norm = normalized_beta(energy_mhd_MJ * 1e6, volume_at_fresh_m3, minor_radius, b0, ip_at_fresh_MA * 1e6)
-    # A fresh step without stored energy holds no beta_tor_norm either
-    beta_tor_norm[0, 4] = 0.0
+    minor_radius_base, geometric_axis_r_base = 0.5, 1.5
+    volume_m3 = np.array([[1.0, 1.2, 0.0, -0.5, nan], [2.0, 1.5, 1.5, 1.8, 1.8]])
+    minor_radius = np.array([[0.5, 0.5, 0.5, 0.5, nan], [0.5, 0.0, 0.5, 0.5, 0.5]])
+    geometric_axis_r = np.array([[1.5, 1.5, 1.5, 1.5, nan], [1.5, 1.5, 0.0, 1.5, 1.5]])
     dims = (EPISODE_DIM, TIME_DIM)
-    constant = np.ones_like(ip_MA)
     ds_shot_first = xr.Dataset(
         data_vars={
-            "beta_tor_norm": (dims, beta_tor_norm),
-            "energy_mhd_MJ": (dims, energy_mhd_MJ),
-            "minor_radius": (dims, minor_radius * constant),
-            "geometric_axis_r": (dims, geometric_axis_r * constant),
-            "b0": (dims, b0 * constant),
-            "ip_MA": (dims, ip_MA),
-            "fresh_equilibrium": (dims, fresh_equilibrium),
+            "volume": (dims, volume_m3),
+            "minor_radius": (dims, minor_radius),
+            "geometric_axis_r": (dims, geometric_axis_r),
         },
         coords={EPISODE_DIM: [100, 101]},
     )
@@ -309,8 +291,8 @@ def test_volumetric_elongation_held_from_fresh_equilibria():
 
     ds_out = add_volumetric_elongation(ds)
 
-    torus_factor = 2.0 * np.pi**2 * geometric_axis_r * minor_radius**2
-    volume_expected_m3 = np.array([[nan, 1.0, 1.0, 1.0, 1.0, 1.2, nan], [nan, 2.0, 2.0, 1.5, 1.5, 1.5, 1.5]])
+    torus_factor = 2.0 * np.pi**2 * geometric_axis_r_base * minor_radius_base**2
+    volume_expected_m3 = np.array([[1.0, 1.2, nan, nan, nan], [2.0, nan, nan, 1.8, 1.8]])
     elongation_out = ds_out[ELONGATION_VOLUMETRIC].transpose(*dims)
     np.testing.assert_allclose(elongation_out.values, volume_expected_m3 / torus_factor, rtol=1e-10)
 
@@ -494,8 +476,8 @@ POWER_BALANCE_COMPLETE_SIGNALS = (
 @pytest.mark.slow
 @pytest.mark.parametrize("device", sorted(DEVICE_PATHS))
 class TestVolumetricElongationOnStores:
-    def test_held_elongation_against_lcfs_elongation(self, device, request):
-        """Compare add_volumetric_elongation on every complete step of a store with the LCFS elongation and with the value of each step alone"""
+    def test_volumetric_elongation_against_lcfs_elongation(self, device, request):
+        """Compare add_volumetric_elongation from stored volume against LCFS elongation on every complete step"""
         if not DEVICE_PATHS[device].exists():
             pytest.skip(f"No {device} store at {DEVICE_PATHS[device]}")
         # A dict keeps the first of each name in order
@@ -510,38 +492,27 @@ class TestVolumetricElongationOnStores:
             mask_finite = np.isfinite(values)
             mask_complete &= mask_finite & (values > 0)
         elongation_lcfs = ds["elongation"].values[mask_complete].astype(np.float64)
-        elongation_held = ds_out[ELONGATION_VOLUMETRIC].values[mask_complete]
-        rows = {name: ds[name].values[mask_complete].astype(np.float64) for name in VOLUMETRIC_ELONGATION_SOURCES}
+        elongation_volumetric = ds_out[ELONGATION_VOLUMETRIC].values[mask_complete]
         with np.errstate(divide="ignore", invalid="ignore"):
-            volume_step_m3 = plasma_parameters.volume_from_beta_tor_norm(
-                rows["beta_tor_norm"], rows["energy_mhd_MJ"], rows["minor_radius"], rows["b0"], rows["ip_MA"]
-            )
-            elongation_step = plasma_parameters.volumetric_elongation(volume_step_m3, rows["geometric_axis_r"], rows["minor_radius"])
-            ratio_step = elongation_lcfs / elongation_step
-            ratio_held = elongation_lcfs / elongation_held
-        mask_has_value = np.isfinite(elongation_held)
+            ratio_volumetric = elongation_lcfs / elongation_volumetric
+        mask_has_value = np.isfinite(elongation_volumetric)
         share_without_value = 1.0 - mask_has_value.mean()
-        step_over_held = ratio_step[mask_has_value] / ratio_held[mask_has_value]
-        mask_step_far = np.abs(step_over_held - 1.0) > 0.1
-        share_step_far = mask_step_far.mean()
-        mask_held_low = ratio_held[mask_has_value] < 0.9
-        share_held_low = mask_held_low.mean()
+        mask_ratio_low = ratio_volumetric[mask_has_value] < 0.9
+        share_ratio_low = mask_ratio_low.mean()
 
         fig, ax = plt.subplots(figsize=(8.5, 4.5))
-        ratios = {"held from fresh equilibria": ratio_held, "each step alone": ratio_step}
+        ratios = {"from stored volume": ratio_volumetric}
         ratio_histogram(ax, ratios, "LCFS elongation / volumetric elongation", log_ratio=False)
         ax.set_title(
             f"no value on {100 * share_without_value:.2f} percent of complete steps, "
-            f"each step alone off by more than 10 percent on {100 * share_step_far:.2f} percent, "
-            f"held ratio below 0.9 on {100 * share_held_low:.2f} percent",
+            f"ratio below 0.9 on {100 * share_ratio_low:.2f} percent",
             color=TEXT_COLOR,
             fontsize=8,
         )
-        save_device_figure(fig, OUTPUT_DIR, request, device, "volumetric elongation held from fresh equilibria")
+        save_device_figure(fig, OUTPUT_DIR, request, device, "volumetric elongation from stored volume")
 
         assert share_without_value < 0.01
         # A shaped LCFS holds less area than the ellipse of its height and width
-        ratio_median = np.median(ratio_held[mask_has_value])
+        ratio_median = np.median(ratio_volumetric[mask_has_value])
         assert 1.0 < ratio_median < 1.35
-        # TCV holds 2.8 percent here, whole shots whose volume reads back high at fresh steps
-        assert share_held_low < 0.05
+        assert share_ratio_low < 0.05

@@ -39,10 +39,12 @@ WORKING_UNIT_CONVERSIONS = {
     **{power: (f"{power}_MW", 1e-6, "MW") for power in POWER_SIGNALS},
     "t_e": (T_E_KEV, 1e-3, "keV"),
     "t_e_error": (f"{T_E_KEV}_error", 1e-3, "keV"),
+    "t_e_latent_error": (f"{T_E_KEV}_latent_error", 1e-3, "keV"),
     "t_e_gradient": (f"{T_E_KEV}_gradient", 1e-3, "keV per unit rho_tor_norm"),
     "t_e_gradient_error": (f"{T_E_KEV}_gradient_error", 1e-3, "keV per unit rho_tor_norm"),
     "n_e": (N_E_1E20, 1e-20, "1e20 m^-3"),
     "n_e_error": (f"{N_E_1E20}_error", 1e-20, "1e20 m^-3"),
+    "n_e_latent_error": (f"{N_E_1E20}_latent_error", 1e-20, "1e20 m^-3"),
     "n_e_gradient": (f"{N_E_1E20}_gradient", 1e-20, "1e20 m^-3 per unit rho_tor_norm"),
     "n_e_gradient_error": (f"{N_E_1E20}_gradient_error", 1e-20, "1e20 m^-3 per unit rho_tor_norm"),
 }

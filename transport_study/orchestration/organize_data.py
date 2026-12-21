@@ -177,13 +177,9 @@ REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
 ELONGATION_VOLUMETRIC = "elongation_volumetric"
 # What the derivation reads, loaded for it whether or not the study keeps them
 VOLUMETRIC_ELONGATION_SOURCES = (
-    "beta_tor_norm",
-    "energy_mhd_MJ",
-    "minor_radius",
+    "volume",
     "geometric_axis_r",
-    "b0",
-    "ip_MA",
-    "fresh_equilibrium",
+    "minor_radius",
 )
 
 REQUIRED_SIGNALS = {
@@ -401,48 +397,33 @@ def get_ds(
 
 
 def add_volumetric_elongation(ds: xr.Dataset) -> xr.Dataset:
-    """Add elongation_volumetric = V / (2 pi^2 R_geo a^2), with V the plasma volume read back from the stored beta_tor_norm
-    TODO(ZanderKeith): The stores should be updated to save VOL so this derivation is not needed
+    """Add elongation_volumetric = volume / (2 pi^2 R_geo a^2) from the stored reconstruction volume
 
-    The stores built beta_tor_norm from the volume, the plasma current, and the vacuum field of the reconstruction,
-    and V is read back with the stored ip and b0, which are measured on every device.
-    So V is the reconstruction volume times (Ip b0 of the reconstruction) / (ip b0 of the store), a ratio near 1.
-    The value is computed at the fresh equilibrium steps and held forward between them, as the store holds the reconstruction signals:
-    between two reconstructions the held beta_tor_norm sits beside a current measured at every step, and that ratio drifts.
-    A fresh step whose value is not finite and positive holds the value before it.
-    NaN before the first usable step of a shot and wherever the store holds no beta_tor_norm.
+    Every input is already held forward from usable reconstructions by the store,
+    so the ratio is computed directly at each step.
+    Steps with non-finite or non-positive volume, major radius, or minor radius become NaN.
     """
     dims = (EPISODE_DIM, TIME_DIM)
     sources = {}
     for name in VOLUMETRIC_ELONGATION_SOURCES:
         source_ordered = ds[name].transpose(*dims)
         sources[name] = source_ordered.values.astype(np.float64)
+    volume_m3 = sources["volume"]
+    geometric_axis_r = sources["geometric_axis_r"]
+    minor_radius = sources["minor_radius"]
+    mask_positive = (
+        np.isfinite(volume_m3)
+        & (volume_m3 > 0)
+        & np.isfinite(geometric_axis_r)
+        & (geometric_axis_r > 0)
+        & np.isfinite(minor_radius)
+        & (minor_radius > 0)
+    )
     with np.errstate(divide="ignore", invalid="ignore"):
-        volume_m3 = plasma_parameters.volume_from_beta_tor_norm(
-            sources["beta_tor_norm"], sources["energy_mhd_MJ"], sources["minor_radius"], sources["b0"], sources["ip_MA"]
-        )
-        elongation_step = plasma_parameters.volumetric_elongation(volume_m3, sources["geometric_axis_r"], sources["minor_radius"])
+        elongation_raw = plasma_parameters.volumetric_elongation(volume_m3, geometric_axis_r, minor_radius)
+    elongation_volumetric = np.where(mask_positive, elongation_raw, np.nan)
 
-    mask_fresh = sources["fresh_equilibrium"] == 1
-    mask_finite = np.isfinite(elongation_step)
-    mask_usable = mask_fresh & mask_finite & (elongation_step > 0)
-    n_unusable = int((mask_fresh & ~mask_usable).sum())
-    if n_unusable:
-        logger.warning(
-            f"{n_unusable} of {int(mask_fresh.sum())} fresh equilibrium steps give no volumetric elongation and hold the one before"
-        )
-
-    # Index of the last usable step at or before each step, -1 where a shot has had none yet
-    step_idx = np.arange(elongation_step.shape[1])
-    usable_idx = np.where(mask_usable, step_idx, -1)
-    last_usable_idx = np.maximum.accumulate(usable_idx, axis=1)
-    gather_idx = np.clip(last_usable_idx, 0, None)
-    elongation_held = np.take_along_axis(elongation_step, gather_idx, axis=1)
-    mask_stored = np.isfinite(sources["beta_tor_norm"])
-    mask_held = (last_usable_idx >= 0) & mask_stored
-    elongation_volumetric = np.where(mask_held, elongation_held, np.nan)
-
-    template = ds["beta_tor_norm"].transpose(*dims)
+    template = ds["volume"].transpose(*dims)
     ds_out = ds.copy()
     ds_out[ELONGATION_VOLUMETRIC] = xr.DataArray(elongation_volumetric, coords=template.coords, dims=dims)
     return ds_out
