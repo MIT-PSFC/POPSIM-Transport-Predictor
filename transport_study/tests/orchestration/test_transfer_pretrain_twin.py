@@ -178,10 +178,10 @@ def test_finetune_restores_twin_and_scales_lr0_by_historic_batches(synthetic_dev
     assert {**finetune_config.optimizer_config, "lr0": base_lr0} == base_optimizer_config
 
 
-def test_finetune_stage_trains_longer_on_production_decay(synthetic_device_stores, tmp_path):
-    """An exnihilo case trains finetune_max_epochs with finetune_patience, its learning rate decaying as a max_epochs run does.
+def test_target_only_stage_trains_longer_on_production_decay(synthetic_device_stores, tmp_path):
+    """An exnihilo case trains target_only_max_epochs with target_only_patience, its learning rate decaying as a max_epochs run does.
 
-    The transfer pretrain twin trains max_epochs with patience on the tuned transition_frac, like every case outside the finetune stage.
+    The transfer pretrain twin trains max_epochs with patience on the tuned transition_frac, like every case outside the target-only stage.
     """
     study = _study(
         synthetic_device_stores,
@@ -189,8 +189,8 @@ def test_finetune_stage_trains_longer_on_production_decay(synthetic_device_store
         num_target_shots_options=(1,),
         max_epochs=120,
         patience=10,
-        finetune_max_epochs=480,
-        finetune_patience=160,
+        target_only_max_epochs=480,
+        target_only_patience=160,
     )
     # A tuned schedule, its decay a fraction of the run, in place of the base config's absolute transition_steps,
     # as the mlp hyperparam case's tuned config, the one every mlp case merges

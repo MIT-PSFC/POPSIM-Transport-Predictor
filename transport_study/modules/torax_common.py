@@ -199,12 +199,26 @@ _MILLER_N_LABEL = 257
 
 # Miller shape-profile closures (miller_shape_coefficients).
 # The magnetic axis keeps AXIS_ELONGATION_FRACTION of the LCFS elongation excess,
-# reconstructed equilibria keep roughly 0.6 - 0.9 of it.
-# The axis Shafranov shift is the large-aspect-ratio (a^2 / 2 R)(beta_p + l_i / 2) at a fixed internal inductance,
-# capped at MAX_SHAFRANOV_SHIFT_NORM of the minor radius, where |dR0 / dr| = 0.6 keeps the surfaces nested
-AXIS_ELONGATION_FRACTION = 0.7
-SHAFRANOV_INTERNAL_INDUCTANCE = 0.8
+# the reconstructed equilibria of the stores keep a median of 0.40 on C-Mod, 0.48 on TCV, and 0.78 on MAST.
+# The axis Shafranov shift (_shafranov_shift_norm) is capped at MAX_SHAFRANOV_SHIFT_NORM of the minor radius,
+# where |dR0 / dr| = 0.6 keeps the surfaces nested
+AXIS_ELONGATION_FRACTION = 0.55
 MAX_SHAFRANOV_SHIFT_NORM = 0.3
+
+
+def _shafranov_shift_norm(epsilon: ArrayLike, elongation_lcfs: ArrayLike, triangularity: ArrayLike, beta_poloidal: ArrayLike) -> ArrayLike:
+    """Outward shift of the magnetic axis from the LCFS center over the minor radius, for a flat current and pressure gradient
+
+    Expanding the Grad-Shafranov equation to first order in epsilon and triangularity
+    about psi_0 = c (a^2 - x^2 - z^2 / kappa^2) gives
+        shift / a = (epsilon / 2 (2 (1 + kappa^2) beta_p + kappa^2) - delta) / (3 kappa^2 + 1).
+    At delta = 0 it is eq. 43 of Miller et al. 1998 (the elliptic shift of Lao et al.) at the l_i = 1 / 2 of a flat current,
+    integrated from the axis to the LCFS, and at kappa = 1 too it is the circular epsilon / 2 (beta_p + l_i / 2).
+    A positive triangularity moves the axis inward, so the shift is slightly negative at low beta_p and high triangularity.
+    """
+    elongation_squared = elongation_lcfs**2
+    toroidal_term = 0.5 * epsilon * (2.0 * (1.0 + elongation_squared) * beta_poloidal + elongation_squared)
+    return (toroidal_term - triangularity) / (3.0 * elongation_squared + 1.0)
 
 
 def miller_shape_coefficients(inputs, energy_mhd_MJ: ArrayLike) -> dict:
@@ -222,7 +236,8 @@ def miller_shape_coefficients(inputs, energy_mhd_MJ: ArrayLike) -> dict:
         inputs.triangularity_lower,
     )
     beta_poloidal = plasma_parameters.beta_poloidal(energy_mhd_MJ, inputs.volume_m3, inputs.ip_MA, inputs.minor_radius, elongation_lcfs)
-    shift_norm = 0.5 * inputs.epsilon * (beta_poloidal + 0.5 * SHAFRANOV_INTERNAL_INDUCTANCE)
+    triangularity_mean, _ = _miller_edge_triangularity(inputs.triangularity_upper, inputs.triangularity_lower)
+    shift_norm = _shafranov_shift_norm(inputs.epsilon, elongation_lcfs, triangularity_mean, beta_poloidal)
     return {
         "axis_elongation_fraction": jnp.full((1,), AXIS_ELONGATION_FRACTION),
         "shafranov_shift_norm": jnp.atleast_1d(jnp.minimum(shift_norm, MAX_SHAFRANOV_SHIFT_NORM)),
@@ -417,8 +432,8 @@ def build_miller_geometry_jax(
 ) -> torax_geometry.Geometry:
     """Miller shaped geometry builder using JAX ops for differentiability.
 
-    Up-down asymmetric Miller parameterization
-    (R.L. Miller et al., Phys. Plasmas 5, 973 (1998), with Turnbull-style asymmetric triangularity):
+    Miller parameterization (R.L. Miller et al., Phys. Plasmas 5, 973 (1998), eq. 35)
+    with a triangularity that varies over the poloidal angle, for an up-down asymmetric plasma:
 
         R = R0(rn) + r*cos(theta + arcsin(delta)*sin(theta)),   Z = kappa(rn)*r*sin(theta)
         R0(rn) = R_major + shift*(1 - rn**2)
@@ -430,6 +445,8 @@ def build_miller_geometry_jax(
     elongation_lcfs is the one at which the LCFS encloses 2 pi^2 R_major a_minor^2 elongation_volumetric (_miller_lcfs_elongation),
     so both geometry builders hold the plasma volume of the reconstruction.
     The sin(theta) blend gives exactly triangularity_upper at the top, triangularity_lower at the bottom, and their mean at the midplane.
+    Turnbull et al., Phys. Plasmas 6, 1113 (1999) get the asymmetry from a step of delta at the midplane, the blend keeps the contour smooth.
+    Their squareness is left out.
     Flux-surface metrics come from poloidal quadrature with closed-form contour derivatives.
     The toroidal field model is vacuum (B = B_0*R_major/R with F = R_major*B_0), so gm4 = <R^2>/F^2 and gm5 = F^2*<1/R^2>.
 

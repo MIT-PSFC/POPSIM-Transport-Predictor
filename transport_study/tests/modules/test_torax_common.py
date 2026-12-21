@@ -33,6 +33,7 @@ from transport_study.modules.profile_predictor.train_configs import (
 from transport_study.modules.torax_common import (
     TRANSPORT_COEFFICIENT_NAMES,
     _miller_lcfs_elongation,
+    _shafranov_shift_norm,
     bound_transport_coefficients,
     build_circular_geometry_jax,
     build_geometry,
@@ -463,6 +464,86 @@ def test_circular_builder_matches_torax_circular_geometry(geometry_name):
         np.testing.assert_allclose(value_built, np.asarray(value_torax), rtol=1e-12, err_msg=field.name)
         n_compared += 1
     assert n_compared > 40
+
+
+def _solovev_axis_shift(epsilon: float, kappa: float, delta: float, pressure_share: float) -> tuple[float, float]:
+    """Axis shift over a and beta_p of the Solov'ev equilibrium bounded by a Miller contour, in units of the major radius
+
+    The equation is R d/dR(1 / R dpsi/dR) + d^2 psi / dZ^2 = -(pressure_share R^2 + 1 - pressure_share),
+    solved by a particular solution plus the up-down symmetric polynomial solutions of Cerfon and Freidberg 2010,
+    their weights fitted to psi = 0 on the contour.
+    """
+
+    def contour(radius, theta):
+        sin_theta = np.sin(theta)
+        angle_shaped = theta + np.arcsin(delta) * sin_theta
+        return radius * np.cos(angle_shaped), radius * kappa * sin_theta
+
+    def homogeneous(x, z):
+        R, Z = 1.0 + epsilon * x, epsilon * z
+        ln_R = np.log(R)
+        solutions = [
+            np.ones_like(R),
+            R**2,
+            Z**2 - R**2 * ln_R,
+            R**4 - 4 * R**2 * Z**2,
+            2 * Z**4 - 9 * R**2 * Z**2 + 3 * R**4 * ln_R - 12 * R**2 * Z**2 * ln_R,
+            R**6 - 12 * R**4 * Z**2 + 8 * R**2 * Z**4,
+        ]
+        return np.stack(solutions, axis=-1)
+
+    def particular(x, z):
+        return -(pressure_share * (1.0 + epsilon * x) ** 4 / 8 + (1.0 - pressure_share) * (epsilon * z) ** 2 / 2)
+
+    theta = np.linspace(0.0, 2.0 * np.pi, 400, endpoint=False)
+    x_edge, z_edge = contour(1.0, theta)
+    matrix_edge = homogeneous(x_edge, z_edge)
+    psi_particular_edge = particular(x_edge, z_edge)
+    weights, *_ = np.linalg.lstsq(matrix_edge, -psi_particular_edge, rcond=1e-15)
+
+    x_midplane = np.linspace(-0.5, 0.5, 20001)
+    z_midplane = np.zeros_like(x_midplane)
+    matrix_midplane = homogeneous(x_midplane, z_midplane)
+    psi_midplane = particular(x_midplane, z_midplane) + matrix_midplane @ weights
+    idx_axis = np.argmax(psi_midplane)
+    shift_norm = x_midplane[idx_axis]
+
+    # Midpoint rule on a (radius, theta) mesh, the area of a cell from the Jacobian at its center
+    n_radius = 300
+    radius_center = (np.arange(n_radius) + 0.5) / n_radius
+    radius_mesh, theta_mesh = np.meshgrid(radius_center, theta, indexing="ij")
+    x_cell, z_cell = contour(radius_mesh, theta_mesh)
+    dx_dtheta = np.gradient(x_cell, theta, axis=1)
+    dz_dtheta = np.gradient(z_cell, theta, axis=1)
+    jacobian = (x_cell * dz_dtheta - z_cell * dx_dtheta) / radius_mesh
+    area_cell = epsilon**2 * jacobian * (theta[1] - theta[0]) / n_radius
+    R_cell = 1.0 + epsilon * x_cell
+    matrix_cell = homogeneous(x_cell, z_cell)
+    psi_cell = particular(x_cell, z_cell) + matrix_cell @ weights
+    current_density = (pressure_share * R_cell**2 + 1.0 - pressure_share) / R_cell
+    current = np.sum(current_density * area_cell)
+    pressure_mean = pressure_share * np.sum(psi_cell * R_cell * area_cell) / np.sum(R_cell * area_cell)
+    perimeter = 2.0 * np.pi * epsilon * np.sqrt(0.5 * (1.0 + kappa**2))
+    return shift_norm, 2.0 * pressure_mean * (perimeter / current) ** 2
+
+
+@pytest.mark.parametrize(
+    ("epsilon", "kappa", "delta", "pressure_share", "tolerance"),
+    [
+        (0.1, 1.0, 0.0, 1.0, 0.001),
+        (0.1, 1.6, 0.0, 0.0, 0.001),
+        (0.1, 1.6, 0.1, 1.0, 0.001),
+        (0.1, 1.6, -0.1, 1.0, 0.001),
+        # Shapes of C-Mod and DIII-D, beyond the first order the formula is exact to
+        (0.3, 1.5, 0.4, 0.3, 0.01),
+        (0.35, 1.8, 0.5, 1.0, 0.01),
+    ],
+)
+def test_shafranov_shift_against_solovev_equilibrium(epsilon, kappa, delta, pressure_share, tolerance):
+    """Closed form of the axis shift against an exact solution of the Grad-Shafranov equation on the same contour"""
+    shift_solovev, beta_poloidal = _solovev_axis_shift(epsilon, kappa, delta, pressure_share)
+    shift_norm = _shafranov_shift_norm(epsilon, kappa, delta, beta_poloidal)
+    np.testing.assert_allclose(shift_norm, shift_solovev, atol=tolerance)
 
 
 @pytest.mark.parametrize("geometry_builder", ["circular", "miller"])

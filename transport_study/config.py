@@ -146,7 +146,7 @@ class StudyConfig(BaseModel):
     patience: int = 10  # epochs_per_val * patience = max epochs without improvement before stopping
     # Horizon in epochs of the weight average every run validates, checkpoints and restores (popsim Trainer.eval_model).
     # The running mean of every iterate until the horizon, then an EMA over it.
-    # One target-only epoch is 1 to 3 steps, so the same horizon is far fewer steps in the finetune stage, by design
+    # One target-only epoch is 1 to 3 steps, so the same horizon is far fewer steps in that stage, by design
     ema_horizon_epochs: float = 5.0
     # Patience counts a validation as an improvement only when it beats the best by more than this fraction of it
     min_relative_improvement: float = 0.01
@@ -162,12 +162,12 @@ class StudyConfig(BaseModel):
     # The start is above 0, so the first step of every run changes the model
     lr_warmup_steps: int = Field(default=40, ge=0)
     lr_warmup_start_frac: float = Field(default=0.1, gt=0, le=1)
-    # Epochs and patience of the finetune stage, the transfer finetunes and exnihilo cases that train on the target shots alone.
+    # Epochs and patience of the target-only stage, the transfer finetunes and exnihilo cases that train on the target shots alone.
     # An epoch of a target-only set is one or a few optimizer steps, so these run longer than every other case.
-    # Their learning-rate decay stays that of a max_epochs run (Study._extend_finetune_budget),
+    # Their learning-rate decay stays that of a max_epochs run (Study._extend_target_only_budget),
     # so the epochs past max_epochs train on its decayed tail
-    finetune_max_epochs: int = 240
-    finetune_patience: int = 20
+    target_only_max_epochs: int = 240
+    target_only_patience: int = 20
     # Epoch cap for hyperparameter sweep trials and agent jobs
     # Trials are wall-clock limited to train_wall_budget_s and stop early via patience
     # Capped below max_epochs so sweep trials stay cheap.
@@ -276,10 +276,10 @@ class StudyConfig(BaseModel):
         return tuple(gpu_type.lower() for gpu_type in gpu_types)
 
     @model_validator(mode="after")
-    def _check_finetune_max_epochs(self):
-        """The finetune stage trains at least max_epochs, so a TOML raising max_epochs has to set finetune_max_epochs too."""
-        if self.finetune_max_epochs < self.max_epochs:
-            raise ValueError(f"finetune_max_epochs {self.finetune_max_epochs} is below max_epochs {self.max_epochs}")
+    def _check_target_only_max_epochs(self):
+        """Refuse a target-only stage shorter than max_epochs, so a TOML raising max_epochs has to set target_only_max_epochs too"""
+        if self.target_only_max_epochs < self.max_epochs:
+            raise ValueError(f"target_only_max_epochs {self.target_only_max_epochs} is below max_epochs {self.max_epochs}")
         return self
 
     @model_validator(mode="after")
@@ -329,7 +329,7 @@ class StudyConfig(BaseModel):
         """Cap the epochs, the validation interval, the sweep size and the sweep poll interval of a debug run (get_ds caps the source shots)."""
         if self.debug:
             object.__setattr__(self, "max_epochs", min(self.max_epochs, DEBUG_MAX_EPOCHS))
-            object.__setattr__(self, "finetune_max_epochs", min(self.finetune_max_epochs, DEBUG_MAX_EPOCHS))
+            object.__setattr__(self, "target_only_max_epochs", min(self.target_only_max_epochs, DEBUG_MAX_EPOCHS))
             object.__setattr__(self, "hyperparam_max_epochs", min(self.hyperparam_max_epochs, DEBUG_MAX_EPOCHS))
             object.__setattr__(self, "epochs_per_val", min(self.epochs_per_val, DEBUG_EPOCHS_PER_VAL))
             object.__setattr__(self, "hyperparam_sweeps", min(self.hyperparam_sweeps, DEBUG_HYPERPARAM_SWEEPS))

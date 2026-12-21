@@ -767,7 +767,7 @@ class Study:
 
         @property
         def trains_on_target_only(self) -> bool:
-            """A transfer finetune or an exnihilo case, the finetune stage, which trains on the target shots alone."""
+            """True in the target-only stage, a transfer finetune or an exnihilo case, which trains on the target shots alone"""
             return self.domain_adaptation == "transfer" or self.training_data.exnihilo
 
         def transfer_pretrain_case(self) -> Study.Case:
@@ -1363,20 +1363,24 @@ class Study:
         return train_config.model_copy(update={"optimizer_config": optimizer_config})
 
     @staticmethod
-    def _extend_finetune_budget(train_config: TrainConfig) -> TrainConfig:
-        """The finetune stage's epochs and patience, on the learning-rate decay of a max_epochs run.
+    def _extend_target_only_budget(train_config: TrainConfig) -> TrainConfig:
+        """Set the epochs and patience of the target-only stage, on the learning-rate decay of a max_epochs run
 
         popsim resolves transition_frac against the run's own epochs (resolve_transition_frac),
-        so scaling it by max_epochs / finetune_max_epochs keeps the decay of every other production run,
+        so scaling it by max_epochs / target_only_max_epochs keeps the decay of every other production run,
         and the epochs past max_epochs train on its decayed tail.
         An absolute transition_steps (the untuned base config) keeps it already.
         """
         optimizer_config = dict(train_config.optimizer_config)
         if "transition_frac" in optimizer_config:
-            horizon_ratio = config.max_epochs / config.finetune_max_epochs
+            horizon_ratio = config.max_epochs / config.target_only_max_epochs
             optimizer_config["transition_frac"] = optimizer_config["transition_frac"] * horizon_ratio
         return train_config.model_copy(
-            update={"max_epochs": config.finetune_max_epochs, "patience": config.finetune_patience, "optimizer_config": optimizer_config}
+            update={
+                "max_epochs": config.target_only_max_epochs,
+                "patience": config.target_only_patience,
+                "optimizer_config": optimizer_config,
+            }
         )
 
     def make_train_config(self, case: Case) -> TrainConfig:
@@ -1384,7 +1388,7 @@ class Study:
 
         Builds the shared scaffold
         (dataloader/loss/optimizer bases, weighted device weights,
-        transfer checkpoint wiring, tuned-config merge, transfer LR scaling, the finetune stage's epochs)
+        transfer checkpoint wiring, tuned-config merge, transfer LR scaling, the epochs of the target-only stage)
         around the per-model-type pieces supplied by the model_train_spec hook.
         """
         dataloader_config_case = self.base_dataloader_config(case)
@@ -1450,7 +1454,7 @@ class Study:
         if case.domain_adaptation == "transfer":
             train_config = self._scale_transfer_lr(case, train_config)
         if case.trains_on_target_only:
-            train_config = self._extend_finetune_budget(train_config)
+            train_config = self._extend_target_only_budget(train_config)
 
         return train_config
 

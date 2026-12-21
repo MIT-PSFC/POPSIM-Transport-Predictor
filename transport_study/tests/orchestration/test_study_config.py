@@ -51,9 +51,9 @@ def study(request):
 
 def test_locked_field_change_is_refused(study, tmp_path):
     """max_epochs changes what every case produces under an unchanged name, so a rerun with a new value must stop."""
-    build_study(study, make_config(study, tmp_path, max_epochs=500, finetune_max_epochs=500))
+    build_study(study, make_config(study, tmp_path, max_epochs=500, target_only_max_epochs=500))
     with pytest.raises(RuntimeError, match="max_epochs"):
-        build_study(study, make_config(study, tmp_path, max_epochs=400, finetune_max_epochs=500))
+        build_study(study, make_config(study, tmp_path, max_epochs=400, target_only_max_epochs=500))
 
 
 def test_locked_field_missing_from_lock_compared_at_default(study, tmp_path):
