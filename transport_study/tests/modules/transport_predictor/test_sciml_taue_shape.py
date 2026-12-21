@@ -24,7 +24,7 @@ def test_sciml_power_balance_subtree_runs_at_the_submodule_lr(sciml_module, tmp_
             working_dir_base=tmp_path,
             dataset_paths={"cmod": Path("path/to/cmod.zarr"), "mast": Path("path/to/mast.zarr")},
             target_device="mast",
-            target_test_set_size=1,
+            target_pivot_shot=1,
             training_datasets=("cmod",),
         )
     )

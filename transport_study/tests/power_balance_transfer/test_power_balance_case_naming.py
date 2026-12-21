@@ -19,7 +19,7 @@ def loaded_config():
             study_name="test-case-naming",
             dataset_paths={"cmod-low1": Path("path/to/cmod_low1.nc"), "cmod-high": Path("path/to/cmod_high.nc")},
             target_device="cmod-high",
-            target_test_set_size=5,
+            target_pivot_shot=1,
             training_datasets=("cmod-low1",),
         )
     )

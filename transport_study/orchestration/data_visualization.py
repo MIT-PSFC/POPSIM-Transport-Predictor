@@ -20,7 +20,8 @@ from transport_study.orchestration.organize_data import (
     normalize_domain,
 )
 from transport_study.orchestration.target_shots import (
-    configured_target_split,
+    TargetSplit,
+    target_shot_roles,
     target_shot_split,
 )
 from transport_study.plot_style import (
@@ -322,6 +323,94 @@ def domain_plot(
     plt.close()
 
 
+# Marker, size, and color of the target shots a target shot order figure does not pick
+UNPICKED_ROLE_STYLES = {
+    "dropped": ("x", 14, "#5a5a5a"),
+    "pool": ("o", 10, "#9a9a9a"),
+    "test": ("*", 40, "#ff4d4d"),
+}
+# Picked shots are colored by pick rank, the first pick darkest
+PICK_RANK_CMAP = "plasma"
+# A column numbers its picks up to this many
+MAX_NUMBERED_PICKS = 10
+
+
+def target_shot_order_figure(ds_power_balance: xr.Dataset, shot_counts: list[int], target_shot_order: str, fig_path: Path):
+    """Draw the target shots one order picks for training at each shot count, around the configured pivot shot.
+
+    One column per shot count, and two rows:
+    shot number against hazard with the pivot cuts (dashed),
+    and P_aux against stored energy, which splits ohmic from heated shots.
+    Test shots are red stars, unpicked pool shots grey dots, and dropped shots grey crosses.
+    The pivot is circled in white.
+    Picked shots are squares colored by pick rank, the first pick darkest,
+    and numbered in a column of at most MAX_NUMBERED_PICKS picks.
+    ds_power_balance holds hazard, energy_mhd_MJ_p95, power_additional_MW, and the SPAN_SIGNALS of the spanning order.
+    """
+    shots = ds_power_balance[EPISODE_DIM].values
+    hazard = ds_power_balance["hazard"].values
+    roles = target_shot_roles(shots, hazard)
+    mask_pivot = shots == config.target_pivot_shot
+    energy_mhd_MJ_p95 = ds_power_balance["energy_mhd_MJ_p95"].values
+    power_additional_MW_p95 = ds_power_balance["power_additional_MW"].quantile(0.95, dim=TIME_DIM, skipna=True).values
+    planes = (
+        (shots, hazard, "shot", "hazard"),
+        (power_additional_MW_p95, energy_mhd_MJ_p95, "power_additional_MW (p95)", "energy_mhd_MJ (hazard p95)"),
+    )
+    position_by_shot = {shot: position for position, shot in enumerate(shots.tolist())}
+
+    fig, axes = plt.subplots(len(planes), len(shot_counts), figsize=(3.8 * len(shot_counts), 3.4 * len(planes)), squeeze=False)
+    fig.patch.set_facecolor(BACKGROUND_COLOR)
+    for col, num_target_shots in enumerate(shot_counts):
+        target_split = TargetSplit(num_target_shots, target_shot_order)
+        train_shots, _ = target_shot_split(ds_power_balance, target_split)
+        picked_idx = np.array([position_by_shot[shot] for shot in train_shots.tolist()], dtype=int)
+        pick_rank = np.arange(1, picked_idx.size + 1)
+        mask_unpicked = np.ones(shots.size, dtype=bool)
+        mask_unpicked[picked_idx] = False
+        for row, (x_values, y_values, x_label, y_label) in enumerate(planes):
+            ax = axes[row, col]
+            style_axis(ax)
+            for role, (marker, size, color) in UNPICKED_ROLE_STYLES.items():
+                mask_role = mask_unpicked & (roles == role)
+                if mask_role.any():
+                    ax.scatter(x_values[mask_role], y_values[mask_role], c=color, marker=marker, s=size, linewidths=0.8, label=role)
+            ax.scatter(x_values[mask_pivot], y_values[mask_pivot], facecolors="none", edgecolors="white", s=120, label="pivot")
+            ax.scatter(
+                x_values[picked_idx],
+                y_values[picked_idx],
+                c=pick_rank,
+                cmap=PICK_RANK_CMAP,
+                vmin=1,
+                vmax=max(picked_idx.size, 2),
+                marker="s",
+                s=30,
+                edgecolors="white",
+                linewidths=0.4,
+                label="picked",
+            )
+            if picked_idx.size <= MAX_NUMBERED_PICKS:
+                for rank, idx in zip(pick_rank, picked_idx, strict=True):
+                    ax.annotate(
+                        str(rank), (x_values[idx], y_values[idx]), color=TEXT_COLOR, fontsize=8, xytext=(3, 3), textcoords="offset points"
+                    )
+            ax.set_xlabel(x_label, color=TEXT_COLOR)
+            if col == 0:
+                ax.set_ylabel(y_label, color=TEXT_COLOR)
+        axes[0, col].axhline(hazard[mask_pivot][0], color=TEXT_COLOR, linestyle="--", linewidth=0.8)
+        if config.target_test_side != "any":
+            axes[0, col].axvline(config.target_pivot_shot, color=TEXT_COLOR, linestyle="--", linewidth=0.8)
+        shot_noun = "shot" if num_target_shots == 1 else "shots"
+        axes[0, col].set_title(f"{num_target_shots} target {shot_noun}", color=TEXT_COLOR)
+    axes[0, 0].legend(loc="upper left", **LEGEND_STYLE)
+    pivot_title = f"pivot {config.target_pivot_shot}, test side {config.target_test_side}"
+    fig.suptitle(f"{config.target_device} training shots, {target_shot_order} order, {pivot_title}", color=TEXT_COLOR)
+    fig.tight_layout()
+    fig_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(fig_path, dpi=200, facecolor=fig.get_facecolor())
+    plt.close(fig)
+
+
 def _combined_raw_dataset(study_type: str) -> xr.Dataset:
     """Concatenate every device (sources + target) into one dataset with a per-shot
     ds_source coordinate, the hazard/p95 metrics come with get_ds.
@@ -411,7 +500,7 @@ class DataVisualizationBase:
                 train_parts, test_ds = get_train_test_datasets(
                     training_data=_td(sources),
                     domain_adaptation="addition",
-                    target_split=configured_target_split(0),
+                    target_split=TargetSplit(0),
                     study_type=cls.STUDY_TYPE,
                 )
                 hazard_extrapolation_plot(
@@ -423,13 +512,10 @@ class DataVisualizationBase:
 
     @classmethod
     def target_shot_orders(cls, figure_dir: Path | str):
-        """Plot which target shots each configured target shot order trains on.
+        """Plot which target shots each configured order trains on (target_shot_order_figure), one figure per order.
 
-        One figure per order, one column per positive num_target_shots option.
-        Each target shot is drawn in the hazard plane (top)
-        and in the heating plane (bottom), P_aux against stored energy, which splits ohmic from heated shots,
-        marked as test, pool or picked.
-        The named target_test_shots that set the test cutoff are gold triangles on top.
+        The columns are the positive num_target_shots options.
+        get_ds has already removed the dropped shots, so the figures hold none.
         """
         target = config.target_device
         shot_counts = sorted(n for n in config.num_target_shots_options if n > 0)
@@ -442,60 +528,9 @@ class DataVisualizationBase:
 
         # The split is decided on the power balance view in every study (see orchestration/target_shots.py)
         ds_power_balance = get_ds(target, "power_balance_transfer")
-        shots = ds_power_balance[EPISODE_DIM].values
-        power_additional_MW_p95 = ds_power_balance["power_additional_MW"].quantile(0.95, dim=TIME_DIM, skipna=True).values
-        energy_mhd_MJ_p95 = ds_power_balance["energy_mhd_MJ_p95"].values
-        planes = (
-            (ds_power_balance["ip_MA_p95"].values, energy_mhd_MJ_p95, "ip_MA (hazard p95)"),
-            (power_additional_MW_p95, energy_mhd_MJ_p95, "power_additional_MW (p95)"),
-        )
-        color_by_role = {"pool": "#808080", "test": "#ff4d4d", "picked": "#1ad1ff", "named test": "#ffd700"}
-        marker_by_role = {"pool": ("o", 8), "test": ("*", 30), "picked": ("s", 30), "named test": ("^", 70)}
-        mask_named_test = np.isin(shots, config.target_test_shots)
-
         for order, fig_path in fig_paths.items():
-            if fig_path.exists():
-                continue
-            fig, axes = plt.subplots(2, len(shot_counts), figsize=(3.6 * len(shot_counts), 7), squeeze=False)
-            fig.patch.set_facecolor(BACKGROUND_COLOR)
-            for col, num_target_shots in enumerate(shot_counts):
-                target_split = configured_target_split(num_target_shots, order)
-                train_shots, test_shots = target_shot_split(ds_power_balance, target_split)
-                mask_by_role = {
-                    "test": np.isin(shots, test_shots),
-                    "picked": np.isin(shots, train_shots),
-                    "named test": mask_named_test,
-                }
-                mask_by_role["pool"] = ~mask_by_role["test"] & ~mask_by_role["picked"]
-                for row, (x_values, y_values, x_label) in enumerate(planes):
-                    ax = axes[row, col]
-                    style_axis(ax)
-                    # Drawn in this order, so the named test shots sit on top of the other test shots
-                    for role in ("pool", "test", "picked", "named test"):
-                        mask = mask_by_role[role]
-                        if not mask.any():
-                            continue
-                        marker, size = marker_by_role[role]
-                        ax.scatter(
-                            x_values[mask],
-                            y_values[mask],
-                            c=color_by_role[role],
-                            marker=marker,
-                            s=size,
-                            edgecolors="black" if role == "named test" else "none",
-                            label=role,
-                        )
-                    ax.set_xlabel(x_label, color=TEXT_COLOR)
-                    if col == 0:
-                        ax.set_ylabel("energy_mhd_MJ (hazard p95)", color=TEXT_COLOR)
-                shot_noun = "shot" if num_target_shots == 1 else "shots"
-                axes[0, col].set_title(f"{num_target_shots} target {shot_noun}", color=TEXT_COLOR)
-            axes[0, 0].legend(loc="upper left", **LEGEND_STYLE)
-            fig.suptitle(f"{target} training shots, {order} order", color=TEXT_COLOR)
-            fig.tight_layout()
-            fig_path.parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(fig_path, dpi=200, facecolor=fig.get_facecolor())
-            plt.close(fig)
+            if not fig_path.exists():
+                target_shot_order_figure(ds_power_balance, shot_counts, order, fig_path)
 
     @classmethod
     def domain_overlap(cls, figure_dir: Path | str):

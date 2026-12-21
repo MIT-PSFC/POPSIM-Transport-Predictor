@@ -9,6 +9,7 @@ from transport_study.power_balance_transfer.power_balance_study import (
     POWER_BALANCE_BATCH_SIZE,
     PowerBalanceStudy,
 )
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 # The synthetic shots are shorter than the study's training segments
@@ -24,7 +25,7 @@ def study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=1,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=("dd-mlp",),
             data_normalization_methods=("normalized-fgw",),

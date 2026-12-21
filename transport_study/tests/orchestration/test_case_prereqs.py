@@ -18,7 +18,7 @@ def _study(study_cls, tmp_path, **overrides):
         training_datasets=("cmod-low",),
         domain_adaptation_methods=("weighted",),
         num_target_shots_options=(1,),
-        target_test_set_size=1,
+        target_pivot_shot=1,
         multiobjective_options=(True,),
     )
     reset_config()

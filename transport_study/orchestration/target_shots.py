@@ -1,14 +1,23 @@
 """Which target-device shots a case is tested on and which it trains on.
 
-The test set is never trained on.
-It is either the target_test_set_size highest-hazard target shots,
-or every shot at or above the hazard rank of the lowest-ranked named target_test_shots shot.
-Every other target shot is the training pool, and a case adds num_target_shots of it in one of three orders:
+The configured pivot shot splits the target shots by hazard, and by shot number unless the test side is "any".
+The test set holds the pivot and every shot with a hazard at or above that of the pivot,
+the training pool every shot with a lower hazard.
+With an "older" or "newer" target_test_side the shot number cuts too, into four quadrants:
+the test set is the high-hazard quadrant on that side of the pivot,
+the training pool the low-hazard quadrant on the other side,
+and the other two quadrants are dropped, get_ds removes them from the target device at load.
+With the "any" test side the split extrapolates in hazard alone and no shot is dropped.
+The test set is NEVER trained on.
+
+A case adds num_target_shots of the pool in one of five orders:
 - ascending, the base extrapolation: the lowest-hazard shots first
 - descending: the highest-hazard pool shots first, the ones closest to the test regime
+- chronological: the oldest pool shots first
+- inverse-chronological: the newest pool shots first
 - spanning: the shots whose footprints span the power balance input and output space
 
-A shot's footprint is the distribution of its timeslices over the power balance inputs and the stored energy,
+The footprint of a shot is the distribution of its timeslices over the power balance inputs and the stored energy,
 so a shot is described by everything it passes through (ramps, flattop, heated phases), not by one summary point.
 Two footprints differ by their maximum mean discrepancy (MMD) under a Gaussian kernel.
 One shot is the medoid, the most typical footprint.
@@ -28,7 +37,13 @@ from transport_study import EPISODE_DIM, TIME_DIM
 from transport_study.config import config
 from transport_study.modules.normalization import NORM_INPUT_VARS
 
-TARGET_SHOT_ORDERS = ("ascending", "descending", "spanning")
+# The orders in which to add target shots from the available pool to the training set
+# ascending:    low hazard to high hazard
+# descending:   high hazard to low hazard
+# chronological:    oldest to newest
+# inverse-chronological:    newest to oldest
+# spanning: maximize the domain covered (1 gets something in the middle, 2 gets the two furthest apart, 3 makes a big triangle, etc.)
+TARGET_SHOT_ORDERS = ("ascending", "descending", "chronological", "inverse-chronological", "spanning")
 # The base extrapolation, suppressed from case names
 BASE_TARGET_SHOT_ORDER = "ascending"
 
@@ -42,66 +57,46 @@ KERNEL_WIDTH_SAMPLE_SIZE = 2000
 
 @dataclass(frozen=True)
 class TargetSplit:
-    """Everything that decides which target shots a case is tested and trained on."""
+    """How many pool shots a case trains on and the order they are added in"""
 
     num_target_shots: int
-    target_shot_order: str
-    # Exactly one of the two defines the test set
-    target_test_set_size: int | None
-    target_test_shots: tuple[int, ...]
+    target_shot_order: str = BASE_TARGET_SHOT_ORDER
 
     @classmethod
     def from_dataloader_config(cls, dataloader_config: dict) -> "TargetSplit":
         return cls(
             num_target_shots=dataloader_config["num_target_shots"],
             target_shot_order=dataloader_config["target_shot_order"],
-            target_test_set_size=dataloader_config["target_test_set_size"],
-            target_test_shots=tuple(dataloader_config["target_test_shots"]),
         )
 
     def dataloader_config(self) -> dict:
-        """The dataloader-config entries from_dataloader_config reads back, as plain values YAML can load."""
-        return {
-            "num_target_shots": self.num_target_shots,
-            "target_shot_order": self.target_shot_order,
-            "target_test_set_size": self.target_test_set_size,
-            "target_test_shots": list(self.target_test_shots),
-        }
+        """Return the dataloader-config entries from_dataloader_config reads back, as plain values YAML can load"""
+        return {"num_target_shots": self.num_target_shots, "target_shot_order": self.target_shot_order}
 
 
-def configured_target_split(num_target_shots: int, target_shot_order: str = BASE_TARGET_SHOT_ORDER) -> TargetSplit:
-    """A TargetSplit under the loaded config's test set."""
-    return TargetSplit(
-        num_target_shots=num_target_shots,
-        target_shot_order=target_shot_order,
-        target_test_set_size=config.target_test_set_size,
-        target_test_shots=tuple(config.target_test_shots),
-    )
+def target_shot_roles(shots: np.ndarray, hazard: np.ndarray) -> np.ndarray:
+    """Return the role of each target shot around the configured pivot shot: "test", "pool", or "dropped"
 
-
-def held_out_shot_mask(shots: np.ndarray, hazard: np.ndarray, target_split: TargetSplit) -> np.ndarray:
-    """Which of the target shots are the test set.
-
-    Ties in hazard keep the dataset order (most recent shot first), through a stable sort.
+    A shot with the hazard of the pivot is on the test side of the hazard cut.
     """
-    hazard_order = np.argsort(hazard, kind="stable")
-    hazard_rank = np.empty(hazard.size, dtype=int)
-    hazard_rank[hazard_order] = np.arange(hazard.size)
-    if target_split.target_test_shots:
-        missing = sorted(set(target_split.target_test_shots) - set(shots.tolist()))
-        if missing:
-            raise ValueError(
-                f"Named test shots {missing} are not in the loaded target data "
-                "(not in the store, dropped for lack of a hazard, or cut by max_ds_size)"
-            )
-        mask_named = np.isin(shots, target_split.target_test_shots)
-        cutoff_rank = hazard_rank[mask_named].min()
-        return hazard_rank >= cutoff_rank
-    if target_split.target_test_set_size is None:
-        raise ValueError("The target split names no test set, set target_test_set_size or target_test_shots")
-    if target_split.target_test_set_size > shots.size:
-        raise ValueError(f"target_test_set_size={target_split.target_test_set_size} exceeds the {shots.size} loaded target shots")
-    return hazard_rank >= shots.size - target_split.target_test_set_size
+    pivot_shot = config.target_pivot_shot
+    if pivot_shot is None:
+        raise ValueError("The loaded config sets no target_pivot_shot, so the target device has no split")
+    mask_pivot = shots == pivot_shot
+    if not mask_pivot.any():
+        raise ValueError(
+            f"Pivot shot {pivot_shot} is not in the loaded target data (not in the store, dropped for lack of a hazard, or cut by max_ds_size)"
+        )
+    pivot_hazard = hazard[mask_pivot][0]
+    mask_high_hazard = hazard >= pivot_hazard
+    mask_every_shot = np.ones(shots.size, dtype=bool)
+    test_side_masks = {"older": shots <= pivot_shot, "newer": shots >= pivot_shot, "any": mask_every_shot}
+    mask_test_side = test_side_masks[config.target_test_side]
+    mask_pool_side = mask_every_shot if config.target_test_side == "any" else ~mask_test_side
+    roles = np.full(shots.size, "dropped")
+    roles[mask_test_side & mask_high_hazard] = "test"
+    roles[mask_pool_side & ~mask_high_hazard] = "pool"
+    return roles
 
 
 def shot_footprints(ds: xr.Dataset) -> list[np.ndarray]:
@@ -196,51 +191,48 @@ def spanning_picks(mmd: np.ndarray, num_target_shots: int) -> np.ndarray:
     return np.array(picks)
 
 
-def training_shot_picks(
-    pool_hazard: np.ndarray,
-    pool_footprints: list[np.ndarray] | None,
-    num_target_shots: int,
-    target_shot_order: str,
-) -> np.ndarray:
-    """Pool indices of the num_target_shots training shots, in pick order.
+def training_shot_picks(ds_pool: xr.Dataset, num_target_shots: int, target_shot_order: str) -> np.ndarray:
+    """Return the pool indices of the num_target_shots training shots, in pick order.
 
-    Only the spanning order reads pool_footprints, the hazard orders take None.
+    Every order but spanning is a stable sort on one key of the pool shots.
     """
-    if num_target_shots > pool_hazard.size:
+    pool_shots = ds_pool[EPISODE_DIM].values
+    pool_hazard = ds_pool["hazard"].values
+    if num_target_shots > pool_shots.size:
         raise ValueError(
-            f"num_target_shots={num_target_shots} requested but only {pool_hazard.size} target shots remain outside the test set. "
+            f"num_target_shots={num_target_shots} requested but the training pool holds only {pool_shots.size} target shots. "
             "Is the dataset smaller than expected (max_ds_size truncation)?"
         )
     ascending_idx = np.argsort(pool_hazard, kind="stable")
-    if target_shot_order == "ascending":
-        return ascending_idx[:num_target_shots]
-    if target_shot_order == "descending":
-        descending_idx = ascending_idx[::-1]
-        return descending_idx[:num_target_shots]
     if target_shot_order == "spanning":
         # In ascending hazard order, so ties go to the lower hazard
-        ascending_footprints = [pool_footprints[idx] for idx in ascending_idx]
-        mmd = footprint_mmd(ascending_footprints)
+        ds_ascending = ds_pool.isel({EPISODE_DIM: ascending_idx})
+        footprints = shot_footprints(ds_ascending)
+        mmd = footprint_mmd(footprints)
         ascending_picks = spanning_picks(mmd, num_target_shots)
         return ascending_idx[ascending_picks]
-    raise ValueError(f"Unknown target shot order: {target_shot_order}. Must be one of {TARGET_SHOT_ORDERS}")
+    sort_key_by_order = {
+        "ascending": pool_hazard,
+        "descending": -pool_hazard,
+        "chronological": pool_shots,
+        "inverse-chronological": -pool_shots,
+    }
+    if target_shot_order not in sort_key_by_order:
+        raise ValueError(f"Unknown target shot order: {target_shot_order}. Must be one of {TARGET_SHOT_ORDERS}")
+    order_idx = np.argsort(sort_key_by_order[target_shot_order], kind="stable")
+    return order_idx[:num_target_shots]
 
 
 def target_shot_split(ds_power_balance: xr.Dataset, target_split: TargetSplit) -> tuple[np.ndarray, np.ndarray]:
-    """(training shots in pick order, test shots) as shot numbers, from the power balance view of the target device."""
+    """Return (training shots in pick order, test shots lowest hazard first) from the power balance view of the target device"""
     shots = ds_power_balance[EPISODE_DIM].values
     hazard = ds_power_balance["hazard"].values
-    mask_test = held_out_shot_mask(shots, hazard, target_split)
-    pool_idx = np.flatnonzero(~mask_test)
-    pool_footprints = None
-    if target_split.target_shot_order == "spanning":
-        ds_pool = ds_power_balance.isel({EPISODE_DIM: pool_idx})
-        pool_footprints = shot_footprints(ds_pool)
-    pool_hazard = hazard[pool_idx]
-    picks = training_shot_picks(pool_hazard, pool_footprints, target_split.num_target_shots, target_split.target_shot_order)
-    train_shots = shots[pool_idx[picks]]
-    # Test shots lowest hazard first
+    roles = target_shot_roles(shots, hazard)
+    mask_pool = roles == "pool"
+    ds_pool = ds_power_balance.isel({EPISODE_DIM: mask_pool})
+    picks = training_shot_picks(ds_pool, target_split.num_target_shots, target_split.target_shot_order)
+    train_shots = ds_pool[EPISODE_DIM].values[picks]
     hazard_order = np.argsort(hazard, kind="stable")
-    test_order = hazard_order[mask_test[hazard_order]]
+    test_order = hazard_order[roles[hazard_order] == "test"]
     test_shots = shots[test_order]
     return train_shots, test_shots

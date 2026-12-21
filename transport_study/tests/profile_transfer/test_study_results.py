@@ -8,7 +8,7 @@ from transport_study import PACKAGE_ROOT
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.orchestration.study import STAGE_ITEM
 from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
 
 
 @pytest.mark.slow()
@@ -31,8 +31,6 @@ class TestCmodToCmod:
             },
             target_device="cmod-high",
             debug=True,
-            # Must comfortably exceed target_test_set_size so a train candidate
-            # pool remains after the test split (sample datasets have 100 shots)
             max_ds_size=100,
             hyperparam_sweeps=4,
             max_epochs=10,
@@ -54,7 +52,7 @@ class TestCmodToCmod:
             ],
             domain_adaptation_methods=[None, "weighted", "transfer"],
             num_target_shots_options=[0, 1, 10],
-            target_test_set_size=60,
+            **SAMPLE_TARGET_SPLITS["cmod-high"],
         )
 
         # Run study, reusing the same working directory to test that results are not overwritten and figures are regenerated

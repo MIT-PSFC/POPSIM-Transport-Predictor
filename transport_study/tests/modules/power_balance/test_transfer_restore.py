@@ -21,6 +21,7 @@ from transport_study.modules.power_balance.p_rad.trb import RadiatedPowerTRB
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.modules.trb_utils import CHECKPOINT_FORMAT, submodule_config_dict
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 SUBMODULE_TRBS = {"p_oh_predictor": OhmicPowerTRB, "p_rad_predictor": RadiatedPowerTRB}
@@ -48,7 +49,7 @@ def test_transfer_restores_pretrain_then_its_own_submodules(dedicated_p_rad, syn
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=1,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=("sciml-taue-nn",),
             data_normalization_methods=("normalized-fgw",),

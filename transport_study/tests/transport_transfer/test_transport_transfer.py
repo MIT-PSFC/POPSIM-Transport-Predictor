@@ -13,6 +13,7 @@ from transport_study.modules.transport_predictor.models import (
     MODEL_TYPES_WITH_GEOMETRY,
 )
 from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
 
@@ -22,7 +23,7 @@ def _load_transport_config(**overrides):
             study_name="test-transport-transfer",
             dataset_paths={"cmod-low1": Path("path/to/cmod_low1.nc"), "cmod-high": Path("path/to/cmod_high.nc")},
             target_device="cmod-high",
-            target_test_set_size=5,
+            target_pivot_shot=1,
             training_datasets=("cmod-low1",),
             **overrides,
         )
@@ -77,7 +78,7 @@ def grid_study(synthetic_device_stores, tmp_path, monkeypatch) -> TransportStudy
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=1,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=("sciml-taue-shape", "dd-transformer", "sciml-torax-gyrobohm"),
             freeze_submodules_options=(True, False),

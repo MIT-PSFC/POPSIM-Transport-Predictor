@@ -48,7 +48,7 @@ def load_study_config(study, **overrides):
         dataset_paths={"cmod-low": "path/to/cmod_low.nc", "cmod-high": "path/to/cmod_high.nc"},
         target_device="cmod-high",
         training_datasets=("cmod-low",),
-        target_test_set_size=1,
+        target_pivot_shot=1,
     )
     return load_config(study.Config(**{**defaults, **overrides}))
 

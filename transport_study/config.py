@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Self, TypeVar
+from typing import Annotated, Literal, Self, TypeVar
 
 import numpy as np
 import toml
@@ -126,6 +126,11 @@ class StudyConfig(BaseModel):
     study_name: Identity[str]
     dataset_paths: dict[str, Path] = Field(default_factory=env_dataset_paths)
     target_device: str
+    # The target shot the held-out test set and the training pool are split around, see orchestration/target_shots.py.
+    # None leaves the target without a split, and get_ds keeps every one of its shots
+    target_pivot_shot: int | None = None
+    # The side of the pivot in shot number that holds the test set, "any" splits by hazard alone and drops no shot
+    target_test_side: Literal["older", "newer", "any"] = "older"
 
     # Cheap whole-study runs, see DEBUG_MAX_SOURCE_SHOTS
     debug: bool = False

@@ -32,7 +32,7 @@ def make_config(study, tmp_path, **overrides):
         training_datasets=("exnihilo", "cmod-low"),
         domain_adaptation_methods=("none", "weighted"),
         num_target_shots_options=(0, 1),
-        target_test_set_size=60,
+        target_pivot_shot=1,
     )
     defaults.update(overrides)
     return study.Config(**defaults)
@@ -150,7 +150,7 @@ def test_misplaced_toml_field_names_its_table(study, tmp_path):
     """A case axis at the top level of a study TOML raises, pointing at [cases]."""
     toml_path = tmp_path / "study.toml"
     toml_path.write_text(
-        'study_name = "x"\ntarget_test_set_size = 2\nnum_target_shots_options = [0, 1]\n'
+        'study_name = "x"\ntarget_pivot_shot = 1\nnum_target_shots_options = [0, 1]\n'
         '[cases]\ntraining_datasets = ["exnihilo"]\n[datasets]\ncmod-high = "path/to/cmod_high.nc"\ntarget = "cmod-high"\n'
     )
     with pytest.raises(ValueError, match=r"num_target_shots_options .* belongs in \[cases\]"):

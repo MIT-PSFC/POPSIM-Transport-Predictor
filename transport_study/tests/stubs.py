@@ -36,7 +36,7 @@ class StubConfig(CaseGridConfig):
     The case grid is injected, so the axes carry inert defaults.
     """
 
-    target_test_set_size: int | None = 1
+    target_pivot_shot: int = 1
     training_datasets: Annotated[tuple[str, ...], CaseAxis("training_data")] = ()
 
 

@@ -32,6 +32,7 @@ from transport_study.tests.datasets.synthetic_store import (
     DT,
     SHOT_LENGTHS,
     T_START,
+    TWO_TEST_SHOT_SPLIT,
     write_synthetic_store,
 )
 from transport_study.tests.device_stores import (
@@ -40,7 +41,7 @@ from transport_study.tests.device_stores import (
     ratio_histogram,
     save_device_figure,
 )
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
 
 OUTPUT_DIR = Path(__file__).parents[1] / "test_outputs" / "orchestration" / "test_organize_data"
 
@@ -61,6 +62,7 @@ def sample_dataset_config() -> StudyConfig:
             study_name="test-organize-data",
             dataset_paths=dict(SAMPLE_PATHS),
             target_device="cmod-high",
+            **SAMPLE_TARGET_SPLITS["cmod-high"],
             max_ds_size=MAX_DS_SIZE,
         )
     )
@@ -189,7 +191,7 @@ class TestGetTrainTestDatasets:
         train_parts, test_ds = get_train_test_datasets(
             td,
             domain_adaptation="addition",
-            target_split=TargetSplit(num_target_shots=2, target_shot_order="ascending", target_test_set_size=5, target_test_shots=()),
+            target_split=TargetSplit(num_target_shots=2),
             study_type="power_balance_transfer",
         )
         # Each source's training then validation shots, then the target training shots
@@ -417,15 +419,39 @@ class TestGetDsSyntheticStore:
         assert all(not ds[name].attrs for name in ds.variables), "attrs are static jit metadata"
 
 
+@pytest.mark.parametrize(
+    ("target_test_side", "kept_shots"),
+    [("older", [1160503002]), ("newer", list(SHOT_LENGTHS)), ("any", list(SHOT_LENGTHS))],
+)
+def test_get_ds_drops_target_shots_of_neither_test_set_nor_pool(tmp_path, target_test_side, kept_shots):
+    """The synthetic hazard grows with the listed shot order, so around the middle shot only the older test side drops shots.
+
+    Older: the first shot is older with a lower hazard and the last newer with a higher one, so both are dropped.
+    """
+    store_path = tmp_path / "synthetic.zarr"
+    write_synthetic_store(store_path, internal=False)
+    load_config(
+        StudyConfig(
+            study_name="test-organize-data-pivot",
+            dataset_paths={"synthetic": store_path},
+            target_device="synthetic",
+            target_pivot_shot=list(SHOT_LENGTHS)[1],
+            target_test_side=target_test_side,
+        )
+    )
+    ds = get_ds("synthetic", "power_balance_transfer")
+    assert sorted(ds[EPISODE_DIM].values.tolist()) == kept_shots
+
+
 def test_training_pool_holds_no_test_shot_of_target_and_no_validation_shot_of_source(synthetic_device_stores, tmp_path):
-    """Every target shot below the test cutoff is a pool shot, and of a source the training shots of the hazard split"""
+    """Every target shot below the hazard of the pivot is a pool shot, and of a source the training shots of the hazard split"""
     load_config(
         CaseGridConfig(
             study_name="test-training-pool",
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=2,
+            **TWO_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
         )
     )

@@ -5,6 +5,7 @@ from transport_study.config import reset_config
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.orchestration.study import BATCHES_PER_EPOCH_FILENAME
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 # Small batches and short segments, so the synthetic historic set spans more than one batch
@@ -18,7 +19,7 @@ def _config(synthetic_device_stores, working_dir_base, **overrides) -> PowerBala
             "working_dir_base": working_dir_base,
             "dataset_paths": synthetic_device_stores,
             "target_device": "mast",
-            "target_test_set_size": 1,
+            **ONE_TEST_SHOT_SPLIT,
             "training_datasets": ("cmod",),
             "model_types": ("dd-mlp",),
             "data_normalization_methods": ("normalized-fgw",),

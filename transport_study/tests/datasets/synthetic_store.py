@@ -16,6 +16,10 @@ RHO = np.linspace(0.0, 1.1, 12)
 N_TIME_PADDED = 60
 SHOT_LENGTHS = {1160503001: 50, 1160503002: 30, 1160503003: 40}
 SIGNED_SHOT = 1160503002
+# Target split config fields of the synthetic stores, both by hazard alone.
+# The hazard grows with the listed shot order, so the test set is the last listed shot or the last two
+ONE_TEST_SHOT_SPLIT = {"target_pivot_shot": 1160503003, "target_test_side": "any"}
+TWO_TEST_SHOT_SPLIT = {"target_pivot_shot": 1160503002, "target_test_side": "any"}
 T_START = 0.1
 DT = 1e-3
 # Store amplitudes of the signals every shot shares

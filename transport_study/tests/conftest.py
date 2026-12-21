@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from transport_study.config import reset_config
-from transport_study.tests.datasets.synthetic_store import write_synthetic_store
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT, write_synthetic_store
 from transport_study.tests.stubs import StubCase, StubConfig, StubStudy
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
@@ -80,7 +80,7 @@ def make_synthetic_study(tmp_path, monkeypatch):
             working_dir_base=tmp_path,
             dataset_paths=dataset_paths,
             target_device="mast",
-            target_test_set_size=1,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=(model_type,),
             domain_adaptation_methods=(domain_adaptation,),

@@ -9,6 +9,7 @@ from transport_study import EPISODE_DIM
 from transport_study.orchestration.organize_data import get_ds
 from transport_study.orchestration.target_shots import TargetSplit, target_shot_split
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
+from transport_study.tests.datasets.synthetic_store import TWO_TEST_SHOT_SPLIT
 
 
 def test_target_scale_comes_from_its_training_shot_alone(synthetic_device_stores, tmp_path):
@@ -19,7 +20,7 @@ def test_target_scale_comes_from_its_training_shot_alone(synthetic_device_stores
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=2,
+            **TWO_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             domain_adaptation_methods=("addition",),
             model_types=("dd-mlp",),

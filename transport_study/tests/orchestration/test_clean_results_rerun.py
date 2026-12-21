@@ -16,6 +16,7 @@ from transport_study.orchestration.seed_results import (
     SEED_VAL_LOSS_VAR,
 )
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.serial_runs import run_case_seeds
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
@@ -44,7 +45,7 @@ def test_rerun_after_clean_results_reproduces_results_without_training(synthetic
         working_dir_base=tmp_path,
         dataset_paths=synthetic_device_stores,
         target_device="mast",
-        target_test_set_size=1,
+        **ONE_TEST_SHOT_SPLIT,
         debug=True,
         training_datasets=("cmod",),
         model_types=("sciml-taue-nn",),

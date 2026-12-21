@@ -41,6 +41,7 @@ from transport_study.profile_transfer.profile_study import (
     ProfileStudy,
     profile_train_spec,
 )
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 from transport_study.transport_transfer.transport_transfer_study import (
     TRANSPORT_TARGET_VALUES,
@@ -152,7 +153,7 @@ def _power_balance_study(synthetic_device_stores, tmp_path, monkeypatch, model_t
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=1,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=(model_type,),
             data_normalization_methods=("normalized-fgw",),

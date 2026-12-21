@@ -27,7 +27,7 @@ from transport_study.orchestration.organize_data import (
     get_loaded_shot_count,
 )
 from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 RHO = RHO_GRID
@@ -50,7 +50,7 @@ def study_config(tmp_path) -> ProfileStudy.Config:
         target_device="cmod-high",
         model_types=("dd-mlp",),
         training_datasets=("cmod-low1",),
-        target_test_set_size=60,
+        **SAMPLE_TARGET_SPLITS["cmod-high"],
     )
     load_config(cfg)
     return cfg

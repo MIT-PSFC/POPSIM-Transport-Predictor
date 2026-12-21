@@ -22,7 +22,7 @@ def study_config(tmp_path) -> PowerBalanceStudy.Config:
         model_types=("dd-mlp", "dd-transformer"),
         domain_adaptation_methods=("none",),
         num_target_shots_options=(0,),
-        target_test_set_size=60,
+        target_pivot_shot=1,
         partition="fake_partition",
         wandb_entity=None,
     )

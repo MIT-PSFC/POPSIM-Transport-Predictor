@@ -115,7 +115,6 @@ from transport_study.orchestration.target_shots import (
     BASE_TARGET_SHOT_ORDER,
     TARGET_SHOT_ORDERS,
     TargetSplit,
-    configured_target_split,
 )
 from transport_study.orchestration.wandb_utils import (
     WANDB_READ_ERRORS,
@@ -494,11 +493,8 @@ class CaseGridConfig(StudyConfig):
     target_shot_orders: Annotated[tuple[str, ...], CaseAxis("target_shot_order")] = (BASE_TARGET_SHOT_ORDER,)
     # The architecture sizes each case trains at, see model_size_updates
     model_sizes: Annotated[tuple[str, ...], CaseAxis("model_size")] = (BASE_MODEL_SIZE,)
-    # The held-out target test set, never trained on, defined by exactly one of the two:
-    # the target_test_set_size highest-hazard target shots,
-    # or every target shot at or above the hazard of the lowest named target_test_shots shot
-    target_test_set_size: int | None = Field(default=None, ge=1)
-    target_test_shots: tuple[int, ...] = ()
+    # A case grid always splits its target
+    target_pivot_shot: int
     # Hyperparameter tuning case axes shared by every study of this shape
     hyperparam_domain_adaptation: str | None = None
     hyperparam_num_target_shots: int = HYPERPARAM_TARGET_SHOTS
@@ -532,14 +528,6 @@ class CaseGridConfig(StudyConfig):
         """Cap the seeds of a debug run, see DEBUG_NUM_SEEDS."""
         if self.debug:
             object.__setattr__(self, "num_seeds", min(self.num_seeds, DEBUG_NUM_SEEDS))
-        return self
-
-    @model_validator(mode="after")
-    def _validate_test_set_source(self):
-        if (self.target_test_set_size is None) == (not self.target_test_shots):
-            raise ValueError(
-                "Set exactly one of target_test_set_size and target_test_shots, the two ways to define the held-out target test set"
-            )
         return self
 
     @field_validator("domain_adaptation_methods", "hyperparam_domain_adaptation")
@@ -666,7 +654,9 @@ class Study:
 
         target_shot_order: the order those shots are added in as num_target_shots grows
         - ascending: the base extrapolation, lowest hazard first, no name token
-        - descending: the highest-hazard non-test shots first, closest to the test regime
+        - descending: the highest-hazard pool shots first, closest to the test regime
+        - chronological: the oldest pool shots first
+        - inverse-chronological: the newest pool shots first
         - spanning: the shots whose timeslice footprints span the power balance input and output space
 
         model_size: the architecture size, one of MODEL_SIZES, each a parameter budget set from the training data (model_size_updates)
@@ -1356,7 +1346,7 @@ class Study:
 
         Applied after the tuned-config merge so the swept optimizer_config cannot overwrite it.
         """
-        historic_split = configured_target_split(HYPERPARAM_TARGET_SHOTS, BASE_TARGET_SHOT_ORDER)
+        historic_split = TargetSplit(HYPERPARAM_TARGET_SHOTS)
         historic_dataloader_config = {
             **train_config.dataloader_config,
             "training_data": case.training_data,
@@ -1559,7 +1549,7 @@ class Study:
 
     def target_split_config(self, case: Case) -> dict:
         """The dataloader-config entries that pick a case's training data and its held-out target test set."""
-        target_split = configured_target_split(case.num_target_shots, case.target_shot_order)
+        target_split = TargetSplit(case.num_target_shots, case.target_shot_order)
         return {
             "training_data": case.training_data,
             "domain_adaptation": case.domain_adaptation,
@@ -2741,8 +2731,7 @@ class Study:
         if parent is not None:
             homes = Counter(self.case_home(case).name for case in self.cases)
             logger.info(f"Case homes: {dict(homes)} ({homes[self.name]} train here, the rest are borrowed)")
-        logger.info(f"Target test set size: {config.target_test_set_size}")
-        logger.info(f"Target test shots: {config.target_test_shots}")
+        logger.info(f"Target pivot shot: {config.target_pivot_shot}, test side {config.target_test_side}")
         logger.info(f"Dataset paths: {config.dataset_paths}")
         logger.info(f"Target device: {config.target_device}")
         for axis_field in config.fields_with_role(FieldRole.CASE_AXIS):

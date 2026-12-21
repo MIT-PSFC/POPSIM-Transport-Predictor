@@ -17,7 +17,7 @@ def test_non_torax_cases_survive_any_geometry_axis(tmp_path, geometry_builders):
             working_dir_base=tmp_path,
             dataset_paths={"cmod-low1": Path("path/to/cmod_low1.nc"), "cmod-high": Path("path/to/cmod_high.nc")},
             target_device="cmod-high",
-            target_test_set_size=5,
+            target_pivot_shot=1,
             model_types=("dd-mlp", "sciml-torax-gyrobohm"),
             training_datasets=("cmod-low1",),
             domain_adaptation_methods=(None,),

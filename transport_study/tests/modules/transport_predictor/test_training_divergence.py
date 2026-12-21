@@ -6,6 +6,7 @@ from popsim.ml.dataloading import XarrayPreppedDataset
 from popsim.ml.launch import build_train_run
 from popsim.ml.trainer import train_epoch
 
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
@@ -26,7 +27,7 @@ def test_diverged_segment_masked_not_skipped(synthetic_device_stores, tmp_path, 
             working_dir_base=tmp_path,
             dataset_paths=synthetic_device_stores,
             target_device="mast",
-            target_test_set_size=1,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=("dd-transformer",),
             domain_adaptation_methods=("none", "weighted"),

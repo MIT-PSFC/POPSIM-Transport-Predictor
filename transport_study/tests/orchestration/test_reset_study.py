@@ -21,7 +21,7 @@ def _config(tmp_path, **overrides) -> PowerBalanceStudy.Config:
         model_types=("dd-mlp",),
         domain_adaptation_methods=("none",),
         num_target_shots_options=(0,),
-        target_test_set_size=60,
+        target_pivot_shot=1,
         partition="fake_partition",
         # No wandb entity, so the reset skips the sweep cleanup
         wandb_entity=None,

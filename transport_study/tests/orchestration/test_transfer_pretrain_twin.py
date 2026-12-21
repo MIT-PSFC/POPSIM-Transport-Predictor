@@ -23,20 +23,19 @@ from transport_study.orchestration.organize_data import (
 from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
 from transport_study.orchestration.target_shots import TargetSplit
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
+from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 
-def _study(
-    store_paths: dict, working_dir_base, target_test_set_size: int, num_target_shots_options: tuple[int, ...], **config_overrides
-) -> PowerBalanceStudy:
-    """cmod the source and mast the target, of the 3 synthetic target shots target_test_set_size held out for testing."""
+def _study(store_paths: dict, working_dir_base, num_target_shots_options: tuple[int, ...], **config_overrides) -> PowerBalanceStudy:
+    """cmod the source and mast the target, the highest-hazard of the 3 synthetic target shots held out for testing"""
     return PowerBalanceStudy(
         PowerBalanceStudy.Config(
             study_name="test-transfer-pretrain-twin",
             working_dir_base=working_dir_base,
             dataset_paths=store_paths,
             target_device="mast",
-            target_test_set_size=target_test_set_size,
+            **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             domain_adaptation_methods=("none", "transfer"),
             model_types=("dd-mlp", "sciml-taue-nn"),
@@ -51,7 +50,7 @@ def _study(
 @pytest.fixture
 def study(synthetic_device_stores, tmp_path) -> PowerBalanceStudy:
     """One target test shot, so 2 target shots remain for training."""
-    return _study(synthetic_device_stores, tmp_path, target_test_set_size=1, num_target_shots_options=(1, 2))
+    return _study(synthetic_device_stores, tmp_path, num_target_shots_options=(1, 2))
 
 
 def _case(**overrides) -> PowerBalanceStudy.Case:
@@ -120,9 +119,7 @@ def test_zero_target_shot_impossibility(study, domain_adaptation, stat_normaliza
 
 def test_grid_keeps_coral_hyperparam_case(synthetic_device_stores, tmp_path):
     """The source-only hyperparam case is the identity under CORAL, and every other case is built on it"""
-    study = _study(
-        synthetic_device_stores, tmp_path, target_test_set_size=1, num_target_shots_options=(1,), hyperparam_stat_normalization="coral"
-    )
+    study = _study(synthetic_device_stores, tmp_path, num_target_shots_options=(1,), hyperparam_stat_normalization="coral")
     source_only_coral_cases = [case for case in study.cases if case.domain_adaptation is None and case.stat_normalization == "coral"]
     assert source_only_coral_cases
     assert all(case.is_hyperparam_case() for case in source_only_coral_cases)
@@ -150,7 +147,7 @@ def test_finetune_restores_twin_and_scales_lr0_by_historic_batches(synthetic_dev
     The finetune trains at lr0 / sqrt(the batches per epoch of the historic training set, its twin's) on the tuned schedule,
     the twin and the exnihilo case at the tuned lr0.
     """
-    study = _study(synthetic_device_stores, tmp_path, target_test_set_size=1, num_target_shots_options=(1,))
+    study = _study(synthetic_device_stores, tmp_path, num_target_shots_options=(1,))
     # The synthetic shots are shorter than the study's training segments, and a batch of 2 gives the historic set more than one batch
     base_dataloader_config = study.base_dataloader_config
     monkeypatch.setattr(
@@ -189,7 +186,6 @@ def test_finetune_stage_trains_longer_on_production_decay(synthetic_device_store
     study = _study(
         synthetic_device_stores,
         tmp_path,
-        target_test_set_size=1,
         num_target_shots_options=(1,),
         max_epochs=120,
         patience=10,
@@ -218,7 +214,7 @@ def test_finetune_stage_trains_longer_on_production_decay(synthetic_device_store
 
 def test_zero_shot_pretrain_datasets(study):
     """With no target shots the normalizer-fit set is the historic set, and the empty target selection concatenates cleanly."""
-    target_split = TargetSplit(num_target_shots=0, target_shot_order="ascending", target_test_set_size=1, target_test_shots=())
+    target_split = TargetSplit(num_target_shots=0)
     train_parts, normalizer_fit_ds, test_ds = get_transfer_pretrain_datasets(
         TrainingData(sources=["cmod"]), target_split=target_split, study_type="power_balance_transfer"
     )

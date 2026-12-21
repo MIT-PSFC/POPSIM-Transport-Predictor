@@ -111,12 +111,16 @@ STAT_LABELS = {
 ORDER_COLORS = {
     "ascending": "#c0c0c0",
     "descending": "#ff8c1a",
+    "chronological": "#66cc66",
+    "inverse-chronological": "#cc66ff",
     "spanning": "#1ad1ff",
 }
 
 ORDER_LABELS = {
     "ascending": "Lowest hazard first",
     "descending": "Highest hazard first",
+    "chronological": "Oldest first",
+    "inverse-chronological": "Newest first",
     "spanning": "Spanning",
 }
 
@@ -124,6 +128,8 @@ ORDER_LABELS = {
 ORDER_MARKERS = {
     "ascending": "o",
     "descending": "v",
+    "chronological": "s",
+    "inverse-chronological": "^",
     "spanning": "D",
 }
 

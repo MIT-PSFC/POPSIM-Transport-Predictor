@@ -24,7 +24,7 @@ from transport_study.modules.profile_predictor.dd_randomfeature import (
 from transport_study.modules.profile_predictor.module import N_NN_INPUTS, Inputs
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
 RESERVOIR_SIZE = 32
@@ -129,7 +129,7 @@ def _sample_reservoir_study(study_name: str, working_dir_base) -> ProfileStudy:
         training_datasets=("cmod-low1",),
         domain_adaptation_methods=(None,),
         num_target_shots_options=(0,),
-        target_test_set_size=4,
+        **SAMPLE_TARGET_SPLITS["cmod-high"],
     )
     return ProfileStudy(cfg)
 

@@ -16,3 +16,10 @@ SAMPLE_DIR_ENV_VAR = "PTPS_TEST_SAMPLE_DIR"
 SAMPLE_DIR = Path(os.environ.get(SAMPLE_DIR_ENV_VAR, f"{SAMPLE_DIR_ENV_VAR}_unset"))
 
 requires_sample_data = pytest.mark.skipif(SAMPLE_DIR_ENV_VAR not in os.environ, reason=f"{SAMPLE_DIR_ENV_VAR} is not set")
+
+# Target split config fields of the high samples, by hazard alone.
+# The cmod pivot tests on 5 of the 10 or 20 most recent shots and 7 of all 80, the mast pivot on 4 of the 10 most recent
+SAMPLE_TARGET_SPLITS = {
+    "cmod-high": {"target_pivot_shot": 1160930034, "target_test_side": "any"},
+    "mast-high": {"target_pivot_shot": 30427, "target_test_side": "any"},
+}

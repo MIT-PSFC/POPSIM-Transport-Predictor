@@ -36,8 +36,7 @@ from transport_study.modules.profile_predictor.module import (
 )
 from transport_study.orchestration.target_shots import (
     TargetSplit,
-    configured_target_split,
-    held_out_shot_mask,
+    target_shot_roles,
     target_shot_split,
 )
 from transport_study.signals import add_hazard, convert_to_working_units, store_signals_for
@@ -333,7 +332,9 @@ def get_ds(
     (and in debug at most DEBUG_MAX_SOURCE_SHOTS of a source device, the target keeps every shot),
     checks every shot is one contiguous 1 kHz segment,
     adds the hazard metric on the full 0D series so every study holds out the same target shots,
-    drops the shots without one, then runs the study's prep.
+    drops the shots without one,
+    drops the target shots of neither the test set nor the training pool (orchestration/target_shots.py),
+    then runs the study's prep.
 
     Args:
         source_ds (str): Identifier for the source dataset.
@@ -386,6 +387,17 @@ def get_ds(
         shots_without_hazard = ds[EPISODE_DIM].values[~mask_hazard_valid]
         logger.warning(f"Dropping {shots_without_hazard.size} {source_ds} shots without a hazard metric: {shots_without_hazard.tolist()}")
         ds = ds.isel({EPISODE_DIM: mask_hazard_valid})
+
+    if source_ds == config.target_device and config.target_pivot_shot is not None:
+        roles = target_shot_roles(ds[EPISODE_DIM].values, ds["hazard"].values)
+        mask_dropped = roles == "dropped"
+        if mask_dropped.any():
+            shots_dropped = ds[EPISODE_DIM].values[mask_dropped]
+            shots_dropped_sorted = sorted(shots_dropped.tolist())
+            logger.info(
+                f"Dropping the {shots_dropped.size} {source_ds} shots of neither the test set nor the training pool: {shots_dropped_sorted}"
+            )
+        ds = ds.isel({EPISODE_DIM: ~mask_dropped})
 
     ds = STUDY_PREPS[study_type](ds)
 
@@ -653,7 +665,7 @@ def _split_target_shots(target_split: TargetSplit, study_type: str):
 def device_training_pool_shots(device: str) -> np.ndarray:
     """Shot numbers of the training pool of one device under the loaded config.
 
-    Target device: every shot outside the held-out test set, whatever number and order of them a case trains on.
+    Target device: every shot of the training pool, whatever number and order of them a case trains on.
     Source device: the training shots of the hazard split (_source_split_parts), without its validation shots.
     Both are decided on the power balance view.
     The target split is the same in every study view.
@@ -666,9 +678,8 @@ def device_training_pool_shots(device: str) -> np.ndarray:
         return train_parts[0][EPISODE_DIM].values
     ds_power_balance = get_ds(device, study_type="power_balance_transfer")
     shots = ds_power_balance[EPISODE_DIM].values
-    target_split = configured_target_split(num_target_shots=0)
-    mask_test = held_out_shot_mask(shots, ds_power_balance["hazard"].values, target_split)
-    return shots[~mask_test]
+    roles = target_shot_roles(shots, ds_power_balance["hazard"].values)
+    return shots[roles == "pool"]
 
 
 def get_train_test_datasets(

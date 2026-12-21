@@ -18,7 +18,7 @@ from transport_study.modules.torax_common import (
     clamp_core_profiles,
 )
 from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
 
 
 def _batch_inputs() -> Inputs:
@@ -61,7 +61,7 @@ def _smoke_study(tmp_path, model_type: str, device: str, geometry_builder: str =
         training_datasets=(f"{device}-low1",),
         domain_adaptation_methods=(None,),
         num_target_shots_options=(0,),
-        target_test_set_size=4,
+        **SAMPLE_TARGET_SPLITS[f"{device}-high"],
     )
     return ProfileStudy(cfg)
 

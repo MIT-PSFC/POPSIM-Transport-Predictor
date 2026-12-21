@@ -32,7 +32,7 @@ from transport_study.orchestration.organize_data import (
     get_train_val_datasets,
     get_transfer_pretrain_datasets,
 )
-from transport_study.orchestration.target_shots import configured_target_split
+from transport_study.orchestration.target_shots import TargetSplit
 
 RHO = np.linspace(0.0, 1.0, 5)
 DATALOADER_CONFIG = {
@@ -239,15 +239,15 @@ def test_real_debug_segments_match_merged_dataloader(study_rel, case_name):
     if case_name == "none":
         raw_parts, _ = get_train_val_datasets(sources, study_type=study_type)
     elif case_name == "transfer_pretrain":
-        raw_parts, _, _ = get_transfer_pretrain_datasets(sources, configured_target_split(10, "ascending"), study_type=study_type)
+        raw_parts, _, _ = get_transfer_pretrain_datasets(sources, TargetSplit(10, "ascending"), study_type=study_type)
     elif case_name == "exnihilo":
         exnihilo = TrainingData(sources=sources.sources, exnihilo=True)
-        raw_parts, _ = get_train_test_datasets(exnihilo, None, configured_target_split(30, "ascending"), study_type=study_type)
-        all_parts, _ = get_train_test_datasets(sources, "addition", configured_target_split(30, "ascending"), study_type=study_type)
+        raw_parts, _ = get_train_test_datasets(exnihilo, None, TargetSplit(30, "ascending"), study_type=study_type)
+        all_parts, _ = get_train_test_datasets(sources, "addition", TargetSplit(30, "ascending"), study_type=study_type)
     else:
         n_target = 115 if case_name.endswith("115") else 10
         order = "spanning" if "spanning" in case_name else "ascending"
-        raw_parts, _ = get_train_test_datasets(sources, "weighted", configured_target_split(n_target, order), study_type=study_type)
+        raw_parts, _ = get_train_test_datasets(sources, "weighted", TargetSplit(n_target, order), study_type=study_type)
 
     if study_cls is PowerBalanceStudy:
         dataloader_config = {

@@ -15,10 +15,10 @@ from transport_study.orchestration.organize_data import get_train_test_datasets
 from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
 from transport_study.orchestration.target_shots import (
     BASE_TARGET_SHOT_ORDER,
-    configured_target_split,
+    TargetSplit,
 )
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
+from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
 from transport_study.tests.serial_runs import run_case_seeds
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
 
@@ -55,7 +55,7 @@ def _make_config(study_name: str, **overrides) -> PowerBalanceStudy.Config:
         domain_adaptation_methods=(None, "weighted", "addition", "transfer"),
         freeze_submodules_options=(True,),
         num_target_shots_options=(0, 3),
-        target_test_set_size=4,
+        **SAMPLE_TARGET_SPLITS["cmod-high"],
     )
     defaults.update(overrides)
     return PowerBalanceStudy.Config(**defaults)
@@ -280,7 +280,7 @@ def test_addition_no_device_weights(tmp_path):
         return get_train_test_datasets(
             case.training_data,
             domain_adaptation=case.domain_adaptation,
-            target_split=configured_target_split(case.num_target_shots, case.target_shot_order),
+            target_split=TargetSplit(case.num_target_shots, case.target_shot_order),
             study_type=PowerBalanceStudy.STUDY_TYPE,
         )
 
