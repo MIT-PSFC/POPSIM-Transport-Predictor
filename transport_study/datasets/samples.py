@@ -15,8 +15,7 @@ import xarray as xr
 from loguru import logger
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
-from transport_study.orchestration.organize_data import add_hazard
-from transport_study.signals import convert_to_working_units
+from transport_study.signals import add_hazard, convert_to_working_units
 
 SAMPLE_N_SHOTS = 80
 # The hazard blocks a store is split into, each SAMPLE_N_SHOTS shots

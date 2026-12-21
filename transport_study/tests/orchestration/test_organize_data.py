@@ -16,7 +16,6 @@ from transport_study.orchestration.organize_data import (
     REQUIRED_SIGNALS,
     VOLUMETRIC_ELONGATION_SOURCES,
     TrainingData,
-    add_hazard,
     add_volumetric_elongation,
     check_uniform_timebase,
     device_training_pool_shots,
@@ -30,6 +29,7 @@ from transport_study.orchestration.organize_data import (
 from transport_study.orchestration.study import CaseGridConfig
 from transport_study.orchestration.target_shots import TargetSplit
 from transport_study.plot_style import TEXT_COLOR
+from transport_study.signals import add_hazard
 from transport_study.tests.datasets.synthetic_store import (
     DT,
     SHOT_LENGTHS,

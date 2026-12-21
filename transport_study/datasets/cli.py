@@ -46,6 +46,7 @@ class DatasetCLI:
             data_assembly_dir=data_assembly_dir,
             source_store_path=store,
             max_num_shots=max_num_shots,
+            device=device,
         )
         if clean and workflow.final_ds_dir.exists():
             shutil.rmtree(workflow.final_ds_dir)

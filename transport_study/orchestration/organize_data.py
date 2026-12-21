@@ -40,7 +40,7 @@ from transport_study.orchestration.target_shots import (
     held_out_shot_mask,
     target_shot_split,
 )
-from transport_study.signals import convert_to_working_units, store_signals_for
+from transport_study.signals import add_hazard, convert_to_working_units, store_signals_for
 
 
 @dataclass(frozen=True)
@@ -446,37 +446,6 @@ def add_volumetric_elongation(ds: xr.Dataset) -> xr.Dataset:
     ds_out = ds.copy()
     ds_out[ELONGATION_VOLUMETRIC] = xr.DataArray(elongation_volumetric, coords=template.coords, dims=dims)
     return ds_out
-
-
-def add_hazard(ds: xr.Dataset) -> xr.Dataset:
-    """Add the per-shot hazard metric, the p95 along the shot of (energy_mhd_MJ^2 + ip_MA^2)^0.5,
-    each normalized by its dataset maximum, so shots with more stored energy and plasma current rank higher.
-    NaNs are ignored.
-
-    Also stores ip_MA and energy_mhd_MJ at the timeslice whose hazard is closest to the p95
-    for plotting in parameter space.
-    """
-    max_energy_mhd = float(ds["energy_mhd_MJ"].max().values)
-    max_ip = float(ds["ip_MA"].max().values)
-    energy_mhd_scale = 1.0 / max_energy_mhd if max_energy_mhd != 0 else 1.0
-    ip_scale = 1.0 / max_ip if max_ip != 0 else 1.0
-
-    energy_mhd_normalized = energy_mhd_scale * ds["energy_mhd_MJ"]
-    ip_normalized = ip_scale * ds["ip_MA"]
-    hazard_timeseries = (energy_mhd_normalized**2 + ip_normalized**2) ** 0.5
-    hazard_p95 = hazard_timeseries.quantile(0.95, dim=TIME_DIM, skipna=True).drop_vars("quantile")
-    ds["hazard"] = hazard_p95
-
-    # The timeslice closest to the p95, NaN hazards sit at +inf so a shot with any valid slice picks a valid one
-    distance_to_p95 = abs(hazard_timeseries - hazard_p95).fillna(np.inf)
-    idx_p95 = distance_to_p95.argmin(dim=TIME_DIM)
-    mask_shot_valid = hazard_p95.notnull()
-    ip_MA_p95 = ds["ip_MA"].isel({TIME_DIM: idx_p95}).reset_coords(drop=True)
-    energy_mhd_MJ_p95 = ds["energy_mhd_MJ"].isel({TIME_DIM: idx_p95}).reset_coords(drop=True)
-    ds["ip_MA_p95"] = ip_MA_p95.where(mask_shot_valid)
-    ds["energy_mhd_MJ_p95"] = energy_mhd_MJ_p95.where(mask_shot_valid)
-
-    return ds
 
 
 def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_space: str) -> xr.Dataset:

@@ -6,8 +6,9 @@ Each holds the shared schema, IMAS names in SI units on (shot, time_idx[, rho_to
 already filtered and fitted, one contiguous 1 kHz segment per shot padded with NaN to the longest shot,
 and the internal one also carries the raw readings and the equilibrium.
 The build here is a lazy xarray pass: it selects the shared schema's signals (store_schema.STORE_SIGNALS),
+applies any study-side shot exclusions (shot_exclusions.DEVICE_SHOT_EXCLUSIONS),
 cuts the time axis back to the longest shot and rechunks into ds.zarr.
-Shot quality is the TVD store's responsibility, nothing is culled here,
+General shot quality is the TVD store's responsibility,
 and the studies convert units and take the ip and b0 magnitudes on load (signals.convert_to_working_units).
 """
 
@@ -30,6 +31,11 @@ from transport_study.datasets.plotting import (
     ds_summary_report,
     variable_stats,
 )
+from transport_study.datasets.shot_exclusions import (
+    DEVICE_SHOT_EXCLUSIONS,
+    DeviceShotExclusions,
+    apply_shot_exclusions,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -51,6 +57,8 @@ class StoreWorkflow:
         data_assembly_dir: Path | str,
         source_store_path: Path | str,
         max_num_shots: int | None = None,
+        device: str | None = None,
+        exclusions: DeviceShotExclusions | None = None,
     ):
         """
         Parameters
@@ -63,11 +71,25 @@ class StoreWorkflow:
             The TVD Zarr store to read, <ds>_published.zarr or <ds>_internal.zarr
         max_num_shots : int | None
             Maximum number of shots to process (for testing). If None, process all shots.
+        device : str | None
+            Device key used to look up DEVICE_SHOT_EXCLUSIONS when exclusions is None
+        exclusions : DeviceShotExclusions | None
+            Explicit study-side shot exclusion rules, overriding DEVICE_SHOT_EXCLUSIONS
         """
         self.ds_name = ds_name
         self.data_assembly_dir = Path(data_assembly_dir)
         self.source_store_path = Path(source_store_path)
         self.max_num_shots = max_num_shots
+        self.device = device
+        if exclusions is not None:
+            self.exclusions: DeviceShotExclusions | None = exclusions
+        elif device is not None:
+            if device not in DEVICE_SHOT_EXCLUSIONS:
+                known = sorted(DEVICE_SHOT_EXCLUSIONS)
+                raise ValueError(f"Unknown device {device!r} for shot exclusions, expected one of {known}")
+            self.exclusions = DEVICE_SHOT_EXCLUSIONS[device]
+        else:
+            self.exclusions = None
         dataset_dir_name = "dataset_full" if max_num_shots is None else f"dataset_{max_num_shots}"
         self.final_ds_dir = self.data_assembly_dir / ds_name / dataset_dir_name
 
@@ -82,7 +104,7 @@ class StoreWorkflow:
         return self.final_ds_dir / f"{STUDY_STORE_NAME}.partial.zarr"
 
     def select_source(self) -> xr.Dataset:
-        """The source store's study signals and times, lazily, cut to max_num_shots and to the longest shot."""
+        """Select study signals and times, apply 0D shot exclusions, and trim to max_num_shots and longest shot"""
         ds_store = xr.open_zarr(self.source_store_path)
         fit_mode = ds_store.attrs.get("fit_mode")
         if fit_mode != CONTIGUOUS_FIT_MODE:
@@ -96,7 +118,19 @@ class StoreWorkflow:
             ds_selected = ds_selected.reset_coords(TIME_COORD)
         for variable in ds_selected.variables.values():
             variable.encoding.pop("coordinates", None)
+        if self.exclusions is not None:
+            n_before = ds_selected.sizes[EPISODE_DIM]
+            ds_selected, dropped_by_rule = apply_shot_exclusions(ds_selected, self.exclusions)
+            n_after = ds_selected.sizes[EPISODE_DIM]
+            if dropped_by_rule:
+                logger.info(f"Study-side shot exclusions kept {n_after} of {n_before} shots")
+                for rule_name, dropped_shots in dropped_by_rule.items():
+                    logger.info(f"  {rule_name}: dropped {len(dropped_shots)} shots {dropped_shots}")
+            if n_after == 0:
+                raise ValueError(f"No shots remain in {self.source_store_path} after study-side exclusions")
         ds_selected = ds_selected.isel({EPISODE_DIM: slice(0, self.max_num_shots)})
+        if ds_selected.sizes[EPISODE_DIM] == 0:
+            raise ValueError(f"No shots selected from {self.source_store_path} (max_num_shots={self.max_num_shots})")
         # Every shot is padded with NaN times to the longest shot of the source store
         n_time_longest = int(ds_selected[TIME_COORD].notnull().sum(TIME_DIM).max())
         return ds_selected.isel({TIME_DIM: slice(0, n_time_longest)})
