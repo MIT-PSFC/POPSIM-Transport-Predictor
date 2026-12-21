@@ -34,6 +34,10 @@ DEVICE_SHOT_EXCLUSIONS: dict[str, DeviceShotExclusions] = {
             206604,
             195122,
             206646,
+            186574,
+            178919,
+            # Short L-H profile window held over most of the discharge
+            186437,
             # Unusually low stored energy at high current (ramp-up terminations and one low-power L-mode)
             179188,
             206645,
