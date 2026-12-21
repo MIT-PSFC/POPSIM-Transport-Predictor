@@ -61,9 +61,7 @@ class PowerBalanceMLP(PowerBalance):
         return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
-    def init(
-        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
-    ) -> "PowerBalanceMLP":
+    def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer, submodules: tuple | None) -> "PowerBalanceMLP":
         nn = eqx.nn.MLP(
             in_size=normalizer.n_features,
             out_size=1,

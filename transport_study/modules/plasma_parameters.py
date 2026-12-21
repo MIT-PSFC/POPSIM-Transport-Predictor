@@ -28,7 +28,10 @@ from popsim.cfspopcon_jax.current_drive import (
     calc_Spitzer_loop_resistivity,
 )
 from popsim.cfspopcon_jax.figures_of_merit import calc_coulomb_logarithm
-from popsim.cfspopcon_jax.geometry import calc_plasma_volume
+from popsim.cfspopcon_jax.geometry import (
+    calc_plasma_surface_area,
+    calc_plasma_volume,
+)
 from popsim.cfspopcon_jax.radiated_power.inherent import calc_bremsstrahlung_radiation
 from scipy.constants import epsilon_0, eV, m_p, mu_0, physical_constants
 from transport_validation_datasets.machine import generic
@@ -186,20 +189,26 @@ def q_cylindrical(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volum
     return current_coeff * b_geo * minor_radius**2 * elongation_volumetric / (geometric_axis_r * ip_MA)
 
 
+def coulomb_logarithm(temperature_keV, n_e_line_average_1e20):
+    """ln Lambda = 30.9 - ln(n^(1/2) / T[eV]), n in [m^-3], the one inside nu* of Verdoolaege et al. 2021 eq. 1c"""
+    n_e_m3 = n_e_line_average_1e20 * 1e20
+    temperature_eV = temperature_keV * 1e3
+    return calc_coulomb_logarithm(n_e_m3, temperature_eV)
+
+
 def nu_star(temperature_keV, n_e_line_average_1e20, safety_factor, geometric_axis_r, minor_radius):
     """Ion collision frequency over the bounce frequency of trapped particles, Verdoolaege et al. 2021 eq. 1c
 
     nu* = e^2 / (2 pi 3^(3/2) eps0^2) ln Lambda n q R_geo^(5/2) / (T[eV]^2 a^(3/2)),
-    with ln Lambda = 30.9 - ln(n^(1/2) / T[eV]), n in [m^-3].
+    with ln Lambda the coulomb_logarithm.
     T is the temperature at T_e = T_i, half of the pressure over the density.
     The paper takes q_cyl as the safety factor q.
 
     The constants and the 1e20 of the density fold into one python-float coefficient before touching the arrays:
     a float32 n[m^-3] / eps0^2 ~ 1e42 would overflow.
     """
-    n_e_m3 = n_e_line_average_1e20 * 1e20
     temperature_eV = temperature_keV * 1e3
-    ln_lambda = calc_coulomb_logarithm(n_e_m3, temperature_eV)
+    ln_lambda = coulomb_logarithm(temperature_keV, n_e_line_average_1e20)
     epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
     # e^2 x 1e20 [m^-3] / (2 pi 3^(3/2) eps0^2), the temperature in [eV]
     collision_coeff = eV**2 * 1e20 / (2 * jnp.pi * 3.0**1.5 * epsilon_0**2)
@@ -242,6 +251,35 @@ def debye_length_over_minor_radius(temperature_keV, n_e_line_average_1e20, minor
 def temperature_over_rydberg(temperature_keV):
     """T / E_R, the temperature in units of the Rydberg energy 13.6 [eV]"""
     return temperature_keV * 1e3 / RYDBERG_ENERGY_EV
+
+
+def outboard_field_T(ip_MA, b_geo, geometric_axis_r, minor_radius):
+    """Total field [T] at the outboard midplane of the LCFS, Howlett et al. 2023 (Nucl. Fusion 63 052001) eq. 4
+
+    The poloidal field of the plasma current counts beside the toroidal one, on a spherical tokamak the larger of the two.
+    """
+    epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
+    b_toroidal = b_geo / (1.0 + epsilon)
+    # mu0 Ip / (2 pi a), the current in [MA]
+    b_poloidal = mu_0 * 1e6 * ip_MA / (2.0 * jnp.pi * minor_radius) * (1.0 + epsilon)
+    return jnp.sqrt(b_toroidal**2 + b_poloidal**2)
+
+
+def lh_threshold_power_MW(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_areal, n_e_line_average_1e20):
+    """L-H threshold power [MW] of Takizuka et al. 2004 (Plasma Phys. Control. Fusion 46 A227), as in Howlett et al. 2023 eq. 3
+
+    P_LH = 0.072 |B|_out^0.7 n20^0.7 S^0.9 (Z_eff / 2)^0.7 F(A), F(A) = 0.1 A / (1 - (2 / (1 + A))^0.5),
+    at Z_eff = 2, with S the area of the LCFS, A the aspect ratio, and F(A) about 1 at A = 3.
+    The total field and F(A) extend the threshold laws of conventional tokamaks to a low aspect ratio.
+    The threshold Howlett et al. measured on MAST is still several times higher,
+    and divertor, configuration, and the branch below 2.5e19 m^-3 are in no law.
+    """
+    epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
+    aspect_ratio = 1.0 / epsilon
+    b_outboard = outboard_field_T(ip_MA, b_geo, geometric_axis_r, minor_radius)
+    surface_m2 = calc_plasma_surface_area(geometric_axis_r, epsilon, elongation_areal)
+    aspect_ratio_factor = 0.1 * aspect_ratio / (1.0 - (2.0 / (1.0 + aspect_ratio)) ** 0.5)
+    return 0.072 * b_outboard**0.7 * n_e_line_average_1e20**0.7 * surface_m2**0.9 * aspect_ratio_factor
 
 
 def spitzer_ohmic_power_MW(ip_MA, temperature_keV, geometric_axis_r, minor_radius, elongation_areal):

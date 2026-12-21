@@ -1522,7 +1522,7 @@ class Study:
     def sweep_model_init_parameters(cls, model_type: str) -> dict:
         """The model_init_config parameters of the sweep yaml of a model type, none for a model type whose yaml holds no such entry
 
-        sciml-taue-scalinglaw and the transport sciml-taue-shape sweep their optimizer alone, their nets are their prereqs'.
+        The transport sciml-taue-shape sweeps its optimizer alone, its nets are those of its prereqs.
         """
         sweep_config = cls.sweep_config(model_type)
         model_init_sweep = sweep_config["parameters"].get("model_init_config", {})
@@ -1569,7 +1569,7 @@ class Study:
 
         The names come from the model type's sweep yaml (sweep_model_init_parameters), the values from the tuned config,
         indexed strictly since a tuned config holds every swept key.
-        A model type without a swept net of its own (the scaling law, the transport sciml-taue-shape) copies nothing.
+        A model type without a swept net (the transport sciml-taue-shape) copies nothing.
         """
         swept_names = self.sweep_model_init_parameters(case.model_type)
         return {name: tuned_config.model_init_config[name] for name in swept_names}

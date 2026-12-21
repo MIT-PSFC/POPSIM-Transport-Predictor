@@ -37,7 +37,7 @@ def _tau_e_models(submodules: tuple) -> list[PowerBalance]:
     normalizer = make_normalizer(FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0)
     return [
         PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, submodules),
-        PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, submodules),
+        PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", SMALL_NN_CONFIG, normalizer, submodules),
     ]
 
 

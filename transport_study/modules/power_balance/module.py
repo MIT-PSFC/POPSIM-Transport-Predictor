@@ -54,7 +54,8 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
     Each concrete model builds the inputs of its neural networks internally,
     from those inputs and its stored-energy state (normalization.InputNormalizer),
     and turns a network output back into physical units (see the feature sets there).
-    Physics pieces like the scaling laws and the Wtot/tau_e power balance consume the physical values.
+    The Wtot/tau_e power balance consumes the physical values,
+    and the scaling laws build the factors of their feature set from them.
 
     A subclass declares its model types (DeclaresModelTypes) and what the study and the TRB must prepare for it in the ClassVars below,
     and implements init, trainable_leaves, and __call__.
@@ -62,8 +63,6 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
 
     # Holds p_oh / p_rad submodule predictors, each trained as a prereq case and handed to init
     TAKES_SUBMODULES: ClassVar[bool] = False
-    # False for a model that consumes physical units alone, init is then handed no normalizer
-    NORMALIZES_INPUTS: ClassVar[bool] = True
     # Measured signals the training loss anchors the predictions of the model to, whatever the multiobjective axis.
     # A case without a dedicated P_rad predicts no radiated power and drops that anchor
     ANCHORED_SIGNALS: ClassVar[tuple[str, ...]] = ()
@@ -97,10 +96,10 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
 
     @classmethod
     @abc.abstractmethod
-    def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None) -> "PowerBalance":
+    def init(cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer, submodules: tuple | None) -> "PowerBalance":
         """Build the model of model_type from its model init config
 
-        normalizer: fitted input normalizer, None when NORMALIZES_INPUTS is False
+        normalizer: input normalizer of the case, its stat stage fitted on the training data
         submodules: the (p_oh, p_rad) predictors, p_rad None in a case without a dedicated P_rad, None unless TAKES_SUBMODULES
         """
 

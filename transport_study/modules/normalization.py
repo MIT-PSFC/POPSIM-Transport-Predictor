@@ -112,7 +112,7 @@ DIMENSIONLESS_SLOTS = (
     "beta_t_percent",
     "bohm_heating_rate",
 )
-# The one dimensional direction the 7 dimensionless slots leave out of the 8 engineering ones, in three forms
+# The one remaining direction the 7 dimensionless slots leave out of the 8 engineering ones, in three forms
 NORMALIZED_SLOTS = {
     "normalized-fgw": "greenwald_fraction",
     "normalized-debye": "debye_length_over_minor_radius",
@@ -530,8 +530,9 @@ def measured_feature_matrix(feature_set: str, ds: xr.Dataset, wall_flag: np.ndar
 class InputNormalizer(TimeIndepModule):
     """Network inputs of the power balance family: the logged slots of a feature set, then a per-device stat stage
 
-    Every model, the p_oh and p_rad components included, reads the same vector:
+    Every network, those of the p_oh and p_rad components included, reads the same vector:
     the slots of its feature set at the measured inputs, the auxiliary power, and the stored energy.
+    The scaling laws of tau_E build their factors themselves, from the same feature set at the heating power and without the stat stage.
     The feature set and the wall flags are static and the statistics of the stat stage are frozen buffers,
     so a checkpoint carries the statistics and a restore needs a skeleton of the same feature set and stat stage.
     """
@@ -572,11 +573,15 @@ class InputNormalizer(TimeIndepModule):
         """Length of the feature vector"""
         return len(FEATURE_SET_SLOTS[self.feature_set])
 
+    def device_wall_flag(self, ds_source_idx: ArrayLike) -> jnp.ndarray:
+        """Wall flag of the device of a sample"""
+        device_idx = jnp.asarray(ds_source_idx).astype(jnp.int32)
+        device_wall_flags = jnp.asarray(self.wall_flags)
+        return jnp.take(device_wall_flags, device_idx)
+
     def __call__(self, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
         """Feature vector of one plasma at a positive stored energy, the auxiliary power in the power slot"""
-        device_idx = jnp.asarray(inputs.ds_source_idx).astype(jnp.int32)
-        device_wall_flags = jnp.asarray(self.wall_flags)
-        wall_flag = jnp.take(device_wall_flags, device_idx)
+        wall_flag = self.device_wall_flag(inputs.ds_source_idx)
         slot_values = feature_values(
             self.feature_set,
             inputs.ip_MA,

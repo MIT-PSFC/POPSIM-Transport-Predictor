@@ -83,7 +83,7 @@ class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
 
     @classmethod
     def init(
-        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
+        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer, submodules: tuple | None
     ) -> "PowerBalanceSciMLTaueNN":
         p_oh_predictor, p_rad_predictor = submodules
         taue_predictor = TaueNN(

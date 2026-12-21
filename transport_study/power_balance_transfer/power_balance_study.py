@@ -322,14 +322,14 @@ class PowerBalanceStudy(Study):
         """The power balance case, see Study.Case for the shared axes.
 
         model_type:
-        - sciml-taue-scalinglaw: H89, H98 and P_LH scaling laws predict tau_e
+        - sciml-taue-scalinglaw: the H89 and H98 scaling laws predict tau_e, blended by a network that reads P_heat over an L-H threshold power
         - sciml-taue-nn: a neural network predicts tau_e, the power balance does the rest
         - dd-mlp: an MLP predicts the stored-energy evolution from the inputs and its own predicted stored energy
         - dd-transformer: one attention block over the input features of the recent steps
         - p_oh / p_rad: the submodule predictors, prereq cases of the sciml-taue-* types alone
 
-        data_normalization: the feature set the networks of the model read (normalization.FEATURE_SETS),
-        which also sets the unit of what they predict
+        data_normalization: the feature set the networks of the model read and the tau_e scaling laws are written in
+        (normalization.FEATURE_SETS), which also sets the unit of what they predict
         - engineering: Ip, the stored energy, and the rest in their working units, predictions in physical units
         - dimensionless: q_star, epsilon, the elongation, rho*, nu*, beta_t, and the heating rate per Bohm time,
           predictions in units of the Bohm time
@@ -337,8 +337,9 @@ class PowerBalanceStudy(Study):
           the Greenwald fraction, lambda_D / a, or T / E_R
         - <set>-metal: the set and a wall flag, 1 on a metal-wall device
 
-        stat_normalization: the stage applied to the feature vector (normalization.STAT_STAGES),
+        stat_normalization: the stage applied to the feature vector of every network (normalization.STAT_STAGES),
         fitted on the training data only.
+        The tau_e scaling laws take their factors without it, the network blending them reads its features with it.
         Named stat_<stage> unless none
         - none: the features as they are
         - zscore-local: per-device zero mean and unit variance

@@ -6,9 +6,14 @@ early_terminate:
   type: hyperband
   min_iter: 10
   eta: 2
-# The scaling law itself has no NN hyperparameters, its p_oh/p_rad submodules
-# are restored from their own tuned cases. Sweep only training dynamics.
 parameters:
+  model_init_config:
+    parameters:
+      # The network that blends the two scaling laws.
+      # No width is an entry here: the widths of a network are fitted to the parameter budget of the model size,
+      # at the values of these entries (study.model_size_updates)
+      nn_depth:
+        values: [2, 3, 4]
   optimizer_config:
     # Swept by wandb, except for decay_rate, which holds one value
     parameters:

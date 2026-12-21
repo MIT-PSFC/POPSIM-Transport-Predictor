@@ -59,7 +59,7 @@ These signals were chosen since they are present in the H89/H98 scaling laws whi
 
 Four model architectures investigated:
 
-1: SciML-ScalingLaw: Predicting energy confinement time with H89/H98 scaling laws, and a P_LH scaling law to switch between them. Since the H98 scaling law takes a 'P_abs' but we can only directly control 'P_aux', it also has a network which predicts the ohmic power from the remaining inputs (essentially Ip * network).
+1: SciML-ScalingLaw: Predicting energy confinement time with H89/H98 scaling laws, and a network that blends them, informed by the heating power over an L-H threshold power. Since the H98 scaling law takes a 'P_abs' but we can only directly control 'P_aux', it also has a network which predicts the ohmic power from the remaining inputs (essentially Ip * network).
 
 2: SciML-NN: Predicting energy confinement time with a neural network. Change in stored energy is P_oh + P_aux - P_rad - P_cond, where P_cond = Wtot / tau_e. tau_e very difficult to figure out from first principles, so use a neural network. In addition, P_oh and P_rad can't be directly controlled from our inputs, so have networks which predict their values (essentially Ip * network and ne * network).
 

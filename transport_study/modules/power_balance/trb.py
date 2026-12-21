@@ -94,15 +94,13 @@ class PowerBalanceTRB(TrainRunBuilder):
         """The power balance module of build_config["model_type"], normalizer fitted on the training data (see module_build_config)."""
         model_type = build_config["model_type"]
         model_class = MODEL_CLASS_BY_TYPE[model_type]
-        normalizer = None
-        if model_class.NORMALIZES_INPUTS:
-            normalizer = make_normalizer(
-                build_config["data_normalization"],
-                build_config["stat_normalization"],
-                normalizer_fit_dataset(train_dl, build_config),
-                device_names_by_idx(),
-                target_device_idx(),
-            )
+        normalizer = make_normalizer(
+            build_config["data_normalization"],
+            build_config["stat_normalization"],
+            normalizer_fit_dataset(train_dl, build_config),
+            device_names_by_idx(),
+            target_device_idx(),
+        )
         submodules = _prereq_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         return model_class.init(model_type, build_config, normalizer, submodules)
 

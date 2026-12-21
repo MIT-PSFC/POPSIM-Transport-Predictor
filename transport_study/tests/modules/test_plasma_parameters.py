@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import xarray as xr
+from popsim.cfspopcon_jax.geometry import calc_plasma_surface_area
 from scipy.constants import eV, m_p, mu_0, speed_of_light
 from transport_validation_datasets.machine.generic import (
     energy_mhd_from_normalized_beta,
@@ -165,6 +166,31 @@ def test_verdoolaege_parameters_at_iter_baseline():
     np.testing.assert_allclose(rho_star_percent, 0.20, rtol=0.03)
     np.testing.assert_allclose(beta_t_percent, 2.24, rtol=0.005)
     np.testing.assert_allclose(nu_star, 0.014, rtol=0.04)
+
+
+def test_lh_threshold_near_martin_law_at_iter_and_above_it_on_mast():
+    """Threshold law for any aspect ratio against the law of Martin et al. 2008, 0.0488 n20^0.717 B_t^0.803 S^0.941 [MW]
+
+    At A = 3 they agree within 20 percent.
+    At the MAST plasma of Howlett et al. 2023 section 2 the poloidal field and the aspect ratio raise the threshold to 2.5 times that law,
+    still below the 11.35 n20^1.19 [MW] measured there (eq. 5).
+    """
+    # Current, toroidal field, major radius, minor radius, elongation, and density, in the units of the function
+    iter_plasma = (15.0, 5.3, 6.2, 2.0, 1.7, 0.5)
+    mast_plasma = (0.74, 0.55, 0.85, 0.65, 1.78, 0.3)
+    threshold_ratios = {}
+    for name, plasma in (("iter", iter_plasma), ("mast", mast_plasma)):
+        _, b_t, geometric_axis_r, minor_radius, elongation, n_e_1e20 = plasma
+        epsilon = minor_radius / geometric_axis_r
+        surface_m2 = calc_plasma_surface_area(geometric_axis_r, epsilon, elongation)
+        martin_MW = 0.0488 * n_e_1e20**0.717 * b_t**0.803 * surface_m2**0.941
+        threshold_MW = plasma_parameters.lh_threshold_power_MW(*plasma)
+        threshold_ratios[name] = threshold_MW / martin_MW
+    measured_mast_MW = 11.35 * 0.3**1.19
+
+    np.testing.assert_allclose(threshold_ratios["iter"], 1.0, atol=0.2)
+    np.testing.assert_allclose(threshold_ratios["mast"], 2.5, rtol=0.05)
+    assert threshold_MW < measured_mast_MW
 
 
 def test_bohm_units_and_scales_match_hand_values_in_si():

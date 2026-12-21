@@ -215,7 +215,7 @@ def test_structured_outputs_carry_submodule_predictions():
 
     normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0)
     sciml = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
-    scalinglaw = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, (p_oh, p_rad))
+    scalinglaw = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     for module in (sciml, scalinglaw):
         _, output = module(state, inputs)
         assert np.isclose(float(output.power_ohm_MW_pred), float(expected_p_oh))
@@ -359,9 +359,10 @@ def test_grouped_adamw_labels_transfer_partition():
 
 
 def test_scaling_law_coefficients_skip_weight_decay():
-    """With zero gradients the AdamW step is pure weight decay, which the submodule NNs take and the scaling law does not."""
+    """With zero gradients the AdamW step is pure weight decay, which the NNs take and the coefficients of the scaling laws do not."""
     p_oh, p_rad = make_submodules()
-    model = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", {}, None, (p_oh, p_rad))
+    normalizer = make_normalizer("normalized-fgw-metal", "none", None, DEVICE_NAMES, target_idx=0)
+    model = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     trainable, _ = make_partition_by_members(lambda m: m)(model)
     optimizer = PowerBalanceTRB.get_optimizer({**OPTIMIZER_CONFIG, "weight_decay": 0.1})
     opt_state = optimizer.init(trainable)
@@ -372,6 +373,7 @@ def test_scaling_law_coefficients_skip_weight_decay():
     for name in SCALING_LAW_FIELDS:
         scaling_updates = getattr(updates.taue_predictor, name)
         assert all(float(update) == 0.0 for update in scaling_updates.values())
+    assert float(jnp.abs(updates.taue_predictor.blend_nn.layers[0].weight).max()) > 0.0
     assert float(jnp.abs(updates.p_oh_predictor.nn.layers[0].weight).max()) > 0.0
 
 

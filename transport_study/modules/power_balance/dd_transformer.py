@@ -159,7 +159,7 @@ class PowerBalanceTransformer(PowerBalance):
 
     @classmethod
     def init(
-        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer | None, submodules: tuple | None
+        cls, model_type: str, model_init_config: dict, normalizer: InputNormalizer, submodules: tuple | None
     ) -> "PowerBalanceTransformer":
         d_model = model_init_config["d_model"]
         history_len = model_init_config["history_len"]

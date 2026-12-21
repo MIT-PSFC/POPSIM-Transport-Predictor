@@ -129,12 +129,6 @@ def test_model_size_case_name_shared_sweep_and_prereq_sizes(loaded_config):
     assert case.transfer_pretrain_case().model_size == "max"
 
 
-def test_scalinglaw_sizes_through_its_submodules(loaded_config):
-    # The scaling law sizes no network, its p_oh and p_rad submodules do
-    case = _case(model_type="sciml-taue-scalinglaw", freeze_submodules=False, model_size="half")
-    assert [prereq.model_size for prereq in case.prereqs if prereq.model_type in ("p_oh", "p_rad")] == ["half", "half"]
-
-
 def test_metal_feature_set_case_name(loaded_config):
     # A wall-flag set is one data_normalization value, and no stat stage leaves no token
     case = _case(model_type="dd-mlp", data_normalization="normalized-debye-metal", stat_normalization="none", freeze_submodules=False)
