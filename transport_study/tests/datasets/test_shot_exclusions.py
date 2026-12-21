@@ -76,10 +76,42 @@ def test_newer_below_hazard_shot_dropped_while_older_and_higher_kept():
     assert dropped == {"newer_below_hazard_200": [250]}
 
 
-def test_missing_hazard_reference_shot_raises():
+def test_older_below_hazard_shot_dropped_while_newer_and_higher_kept():
+    """Only shots with shot number below the reference and hazard below it are dropped"""
+    ds = _hazard_test_dataset()
+    exclusions = DeviceShotExclusions(drop_older_below_hazard_shot=200)
+
+    ds_filtered, dropped = apply_shot_exclusions(ds, exclusions)
+
+    assert ds_filtered["shot"].values.tolist() == [150, 200, 250, 300]
+    assert dropped == {"older_below_hazard_200": [100]}
+
+
+def test_newer_and_older_below_hazard_shots_combined():
+    """Combining newer and older below-hazard rules drops low-hazard shots on both sides"""
+    ds = _hazard_test_dataset()
+    exclusions = DeviceShotExclusions(
+        drop_newer_below_hazard_shot=200,
+        drop_older_below_hazard_shot=200,
+    )
+
+    ds_filtered, dropped = apply_shot_exclusions(ds, exclusions)
+
+    assert ds_filtered["shot"].values.tolist() == [150, 200, 300]
+    assert dropped == {
+        "newer_below_hazard_200": [250],
+        "older_below_hazard_200": [100],
+    }
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["drop_newer_below_hazard_shot", "drop_older_below_hazard_shot"],
+)
+def test_missing_hazard_reference_shot_raises(field_name):
     """A missing hazard reference shot raises ValueError instead of silently keeping all shots"""
     ds = _hazard_test_dataset()
-    exclusions = DeviceShotExclusions(drop_newer_below_hazard_shot=999)
+    exclusions = DeviceShotExclusions(**{field_name: 999})
 
     with pytest.raises(ValueError, match="999"):
         apply_shot_exclusions(ds, exclusions)
@@ -106,3 +138,23 @@ def test_store_workflow_applies_exclusions_and_trims_time_axis(tmp_path):
     expected_shots = sorted(shot for shot in SHOT_LENGTHS if shot != longest_shot)
     assert ds_built["shot"].values.tolist() == expected_shots
     assert ds_built.sizes["time_idx"] == max(remaining_lengths)
+
+
+def test_min_median_triangularity_drops_negative_near_zero_and_missing():
+    """Shots with median mean triangularity below the floor or all-NaN are dropped"""
+    ds = _hazard_test_dataset()
+    n_shots = ds.sizes["shot"]
+    n_t = ds.sizes["time_idx"]
+    delta_u = np.array([-0.3, 0.02, 0.1, 0.5, np.nan], dtype=np.float32)[:, None]
+    delta_l = np.array([0.05, 0.04, 0.1, 0.4, np.nan], dtype=np.float32)[:, None]
+    ones = np.ones((n_shots, n_t), dtype=np.float32)
+    ds = ds.assign(
+        triangularity_upper=(("shot", "time_idx"), delta_u * ones),
+        triangularity_lower=(("shot", "time_idx"), delta_l * ones),
+    )
+    exclusions = DeviceShotExclusions(min_median_triangularity=0.1)
+
+    ds_filtered, dropped = apply_shot_exclusions(ds, exclusions)
+
+    assert ds_filtered["shot"].values.tolist() == [200, 250]
+    assert dropped == {"min_median_triangularity": [100, 150, 300]}
