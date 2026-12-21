@@ -22,7 +22,7 @@ from popsim.ml.preprocess_utils import mask_to_largest_group_mask
 from popsim.ml.sample_starts import SampleStarts
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
-from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD, TIME_DIM
+from transport_study import EPISODE_DIM, RADIAL_DIM, SEGMENT_LENGTH_TRAIN, TIME_COORD, TIME_DIM
 from transport_study.config import config
 from transport_study.modules.segment_starts import GTF_HORIZON_METHOD, case_sample_starts
 from transport_study.orchestration.organize_data import (
@@ -806,11 +806,9 @@ def normalizer_fit_dataset(train_dl: CaseTrainDataLoader, build_config: dict) ->
 
 
 # Training windows of the time-dependent studies, in steps of the 1 ms timebase:
-# each is SEGMENT_LENGTH_TRAIN steps and shares SEGMENT_OVERLAP_TRAIN of them with the next.
-# 200-step windows to ensure we're covering at least a full transport timescale on DIII-D.
-# Initial benchmarking suggests this decreases the power balance transformer loss by ~10% relative to 100-step windows,
-# and that increasing the overlap to 150 steps does not improve it further (but would double compute!)
-SEGMENT_LENGTH_TRAIN = 200
+# each is SEGMENT_LENGTH_TRAIN (transport_study) steps and shares SEGMENT_OVERLAP_TRAIN of them with the next.
+# Initial benchmarking suggests 200-step windows decrease the power balance transformer loss by ~10% relative to 100-step windows,
+# and that increasing the overlap to 150 steps does not improve it further (but would double compute cost!)
 SEGMENT_OVERLAP_TRAIN = 100
 
 # Time steps of measured past the dataloaders attach to every sample of a case with history_vars, one training window.

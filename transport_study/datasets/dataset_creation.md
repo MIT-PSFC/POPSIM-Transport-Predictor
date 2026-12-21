@@ -18,10 +18,13 @@ one contiguous 1 kHz segment per shot padded with NaN to the longest shot,
 and ip and b0 with their source sign (the per-shot `cocos` records the convention).
 The build here (`workflow.StoreWorkflow`) is a lazy xarray pass over that store:
 it keeps only the shared schema's signals (TVD `store_schema.STORE_SIGNALS`),
-cuts the time axis back to the longest shot, rechunks into `ds.zarr` with TVD's chunked writer
+trims each shot from its first fresh equilibrium through its last fresh profile
+(left-aligned on `time_idx`, dropping shots shorter than `SEGMENT_LENGTH_TRAIN` steps or without a usable window),
+applies any study-side shot exclusions (`shot_exclusions.DEVICE_SHOT_EXCLUSIONS`),
+cuts the time axis back to the longest shot, rechunks into `ds.zarr` with TVD's chunked writer,
 and checks the written shot count against the source.
 It refuses a store whose `fit_mode` is not `sample`, since the windowed fit modes are not contiguous in time.
-Shot quality is the TVD store's responsibility, so nothing is culled here.
+General shot quality is the TVD store's responsibility, while study-specific exclusions live in `shot_exclusions.py`.
 The studies convert to their working units and take |ip| and |b0| on load (`signals.convert_to_working_units`).
 
 ```bash

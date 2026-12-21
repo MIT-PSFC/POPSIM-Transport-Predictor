@@ -12,9 +12,13 @@ from loguru import logger
 from transport_validation_datasets.store_schema import STORE_SIGNAL_ATTRS, STORE_SIGNALS
 
 from transport_study.datasets import workflow as workflow_module
-from transport_study.datasets.workflow import StoreWorkflow
+from transport_study.datasets.shot_exclusions import DeviceShotExclusions
+from transport_study.datasets.workflow import StoreWorkflow, trim_to_usable_window
+from transport_study.orchestration.organize_data import check_uniform_timebase
 from transport_study.tests.datasets.synthetic_store import (
+    DT,
     SHOT_LENGTHS,
+    T_START,
     write_synthetic_store,
 )
 
@@ -24,7 +28,12 @@ def built_store(tmp_path_factory):
     """The source store, the study store built from it, and the workflow that built it."""
     tmp = tmp_path_factory.mktemp("internal_store")
     ds_source = write_synthetic_store(tmp / "internal.zarr")
-    workflow = StoreWorkflow(ds_name="tcv_test", data_assembly_dir=tmp, source_store_path=tmp / "internal.zarr")
+    workflow = StoreWorkflow(
+        ds_name="tcv_test",
+        data_assembly_dir=tmp,
+        source_store_path=tmp / "internal.zarr",
+        min_usable_steps=1,
+    )
     workflow.run_processed_data_workflow()
     ds_built = xr.open_zarr(workflow.study_store_path).load()
     return ds_source, ds_built, workflow
@@ -91,3 +100,109 @@ def test_plot_errors_are_logged_with_traceback(built_store, monkeypatch):
     assert len(failures) == 1
     assert failures[0]["exception"] is not None
     assert "no pdf today" in str(failures[0]["exception"].value)
+
+
+def test_trim_to_usable_window_left_aligns_and_drops_empty():
+    """Keep [first fresh_equilibrium, last fresh_profile] left-aligned on time_idx, dropping unusable shots"""
+    n_time = 10
+    n_rho = 3
+    shots = np.array([10, 20, 30, 40, 50])
+    step_indices = np.arange(n_time, dtype=np.float32)
+    time_1d = T_START + step_indices * DT
+    times = np.tile(time_1d, (shots.size, 1))
+    fresh_eq = np.zeros((shots.size, n_time), dtype=np.float32)
+    fresh_prof = np.zeros((shots.size, n_time), dtype=np.float32)
+    # Shot 10: first_eq=2, last_prof=6 -> kept length 5 (times 2..6)
+    fresh_eq[0, [2, 5]] = 1.0
+    fresh_prof[0, [3, 6]] = 1.0
+    # Shot 20: first_eq=0, last_prof=3 -> kept length 4 (times 0..3)
+    fresh_eq[1, [0, 2]] = 1.0
+    fresh_prof[1, [1, 3]] = 1.0
+    # Shot 30: last_prof (2) < first_eq (5) -> dropped
+    fresh_eq[2, 5] = 1.0
+    fresh_prof[2, 2] = 1.0
+    # Shot 40: no fresh_profile -> dropped
+    fresh_eq[3, 1] = 1.0
+    # Shot 50: no fresh_equilibrium -> dropped
+    fresh_prof[4, 4] = 1.0
+
+    te_base = step_indices[None, :, None]
+    te = np.broadcast_to(te_base, (shots.size, n_time, n_rho)).copy()
+    rho_grid = np.linspace(0.0, 1.0, n_rho)
+    r0_values = np.full(shots.size, 0.66, dtype=np.float32)
+    ds = xr.Dataset(
+        {
+            "time": (("shot", "time_idx"), times),
+            "fresh_equilibrium": (("shot", "time_idx"), fresh_eq),
+            "fresh_profile": (("shot", "time_idx"), fresh_prof),
+            "t_e": (("shot", "time_idx", "rho_tor_norm"), te),
+            "r0": (("shot",), r0_values),
+        },
+        coords={"shot": shots, "rho_tor_norm": rho_grid},
+    ).chunk({"shot": 2, "time_idx": 5})
+
+    ds_trimmed, dropped = trim_to_usable_window(ds, min_steps=1)
+    ds_loaded = ds_trimmed.compute()
+
+    assert dropped == [30, 40, 50]
+    assert ds_loaded["shot"].values.tolist() == [10, 20]
+    assert ds_loaded.sizes["time_idx"] == 5
+    assert ds_loaded["t_e"].dtype == np.float32
+    expected_times_10 = T_START + np.arange(2, 7, dtype=np.float32) * DT
+    expected_times_20 = T_START + np.arange(0, 4, dtype=np.float32) * DT
+    np.testing.assert_allclose(ds_loaded["time"].sel(shot=10).values, expected_times_10)
+    np.testing.assert_allclose(ds_loaded["time"].sel(shot=20).values[:4], expected_times_20)
+    assert np.isnan(ds_loaded["time"].sel(shot=20).values[4])
+    np.testing.assert_allclose(ds_loaded["t_e"].sel(shot=10).values[:, 0], [2.0, 3.0, 4.0, 5.0, 6.0])
+    assert np.all(np.isnan(ds_loaded["t_e"].sel(shot=20).values[4]))
+    assert ds_loaded["r0"].dims == ("shot",)
+    check_uniform_timebase(ds_loaded)
+
+    ds_min5, dropped_min5 = trim_to_usable_window(ds, min_steps=5)
+    assert dropped_min5 == [20, 30, 40, 50]
+    assert ds_min5["shot"].values.tolist() == [10]
+
+
+def test_store_workflow_trims_tail_before_hazard_exclusion(tmp_path):
+    """Hazard exclusion evaluates on the trimmed usable window, not on trailing held-profile steps"""
+    source_path = tmp_path / "tail_hazard.zarr"
+    ds_source = write_synthetic_store(source_path).load()
+    shots = ds_source["shot"].values
+    # Shot 0 keeps all 50 steps, shot 1 (reference) keeps 30 steps, and shot 2 (newest)
+    # spikes energy_mhd only in trailing held steps after index 10 so its trimmed hazard sits below shot 1
+    fresh_eq = np.zeros_like(ds_source["fresh_equilibrium"].values)
+    fresh_prof = np.zeros_like(ds_source["fresh_profile"].values)
+    fresh_eq[:, 0] = 1.0
+    fresh_prof[0, 49] = 1.0
+    fresh_prof[1, 29] = 1.0
+    fresh_prof[2, 9] = 1.0
+    energy = ds_source["energy_mhd"].values.copy()
+    energy[2, :10] = 1e4
+    energy[2, 10:40] = 1e7
+    ip = ds_source["ip"].values.copy()
+    ip[2, :10] = 1e5
+    ip[2, 10:40] = 5e6
+    ds_modified = ds_source.assign(
+        fresh_equilibrium=(("shot", "time_idx"), fresh_eq),
+        fresh_profile=(("shot", "time_idx"), fresh_prof),
+        energy_mhd=(("shot", "time_idx"), energy),
+        ip=(("shot", "time_idx"), ip),
+    )
+    source_trimmed_path = tmp_path / "tail_hazard_mod.zarr"
+    ds_modified.to_zarr(source_trimmed_path, mode="w")
+
+    ref_shot = int(shots[1])
+    exclusions = DeviceShotExclusions(drop_newer_below_hazard_shot=ref_shot)
+    workflow = StoreWorkflow(
+        ds_name="trim_hazard",
+        data_assembly_dir=tmp_path,
+        source_store_path=source_trimmed_path,
+        exclusions=exclusions,
+        min_usable_steps=1,
+    )
+    workflow.run_processed_data_workflow()
+    ds_built = xr.open_zarr(workflow.study_store_path).load()
+
+    # Shot 2 (newest) is dropped because its hazard inside [0, 9] is below ref_shot despite the tail spike
+    assert ds_built["shot"].values.tolist() == [int(shots[0]), ref_shot]
+    check_uniform_timebase(ds_built)

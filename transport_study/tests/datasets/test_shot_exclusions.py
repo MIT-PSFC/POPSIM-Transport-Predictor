@@ -98,6 +98,7 @@ def test_store_workflow_applies_exclusions_and_trims_time_axis(tmp_path):
         data_assembly_dir=tmp_path,
         source_store_path=source_path,
         exclusions=exclusions,
+        min_usable_steps=1,
     )
     workflow.run_processed_data_workflow()
     ds_built = xr.open_zarr(workflow.study_store_path).load()
