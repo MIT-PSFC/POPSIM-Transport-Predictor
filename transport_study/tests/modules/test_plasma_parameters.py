@@ -1,14 +1,12 @@
 """Plasma parameters against the formula of the stores, published values, and the device stores
 
-The stores write beta_tor_norm with transport-validation-datasets' normalized_beta,
-the modules invert it with volume_approx as the volume.
-With the same volume the round trip must close, and it must close to the reconstruction volume
-exactly by the volume_approx / volume ratio.
+The stores write beta_tor_norm at the field of a fixed major radius r0,
+and the normalized beta of the models is the same formula at the geometric axis.
 
 The Verdoolaege et al. 2021 parameters and the Bohm units are checked against the ITER point of the paper,
 against values computed by hand in SI, and against the identities that link them.
 The slow tests compare every conversion with what each PTPS_DATASET_PATHS store holds, one figure per device.
-The stores hold the LCFS elongation of the LCFS, and the volumetric elongation is recovered from the stored beta_tor_norm.
+The stores hold the elongation of the LCFS and the plasma volume, which gives the volumetric elongation.
 """
 
 from pathlib import Path
@@ -18,11 +16,8 @@ import numpy as np
 import pytest
 import xarray as xr
 from popsim.cfspopcon_jax.geometry import calc_plasma_surface_area
-from scipy.constants import eV, m_p, mu_0, speed_of_light
-from transport_validation_datasets.machine.generic import (
-    energy_mhd_from_normalized_beta,
-    normalized_beta,
-)
+from scipy.constants import eV, m_p, speed_of_light
+from transport_validation_datasets.machine.generic import normalized_beta
 
 from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
@@ -33,68 +28,25 @@ from transport_study.tests.device_stores import (
     save_device_figure,
 )
 
-IP_MA = np.array([0.8, 1.2, -0.6])
-B0 = np.array([5.4, 2.5, -0.5])
-MINOR_RADIUS = np.array([0.22, 0.25, 0.6])
-GEOMETRIC_AXIS_R = np.array([0.68, 0.88, 0.9])
-ELONGATION = np.array([1.6, 1.4, 2.0])
-ENERGY_MHD_MJ = np.array([0.06, 0.3, 0.02])
 
+def test_normalized_beta_of_models_against_stored_beta():
+    """Normalized beta is the toroidal beta times a B_t / Ip, and the stored one at the field of r0 is r0 / R_geo times it"""
+    ip_MA = np.array([0.8, 1.2, 0.6])
+    b_geo = np.array([5.4, 2.5, 0.5])
+    minor_radius = np.array([0.22, 0.25, 0.6])
+    geometric_axis_r = np.array([0.68, 0.88, 0.8])
+    r0 = np.array([0.66, 0.88, 1.0])
+    volume_m3 = np.array([0.9, 1.4, 9.0])
+    energy_mhd_MJ = np.array([0.06, 0.03, 0.02])
+    # The vacuum field falls off as 1 / R
+    b0 = b_geo * geometric_axis_r / r0
 
-def test_beta_round_trip_closes_with_the_same_volume():
-    volume_m3 = plasma_parameters.volume_approx(GEOMETRIC_AXIS_R, MINOR_RADIUS, ELONGATION)
+    beta_n = plasma_parameters.beta_n(energy_mhd_MJ, volume_m3, minor_radius, b_geo, ip_MA)
+    beta_t_percent = plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, b_geo)
+    beta_tor_norm_store = normalized_beta(energy_mhd_MJ * 1e6, volume_m3, minor_radius, b0, ip_MA * 1e6)
 
-    beta_tor_norm = plasma_parameters.beta_tor_norm_from_energy_mhd_MJ(ENERGY_MHD_MJ, volume_m3, MINOR_RADIUS, B0, IP_MA)
-    energy_back_MJ = plasma_parameters.energy_mhd_MJ_from_beta_tor_norm(beta_tor_norm, volume_m3, MINOR_RADIUS, B0, IP_MA)
-
-    np.testing.assert_allclose(energy_back_MJ, ENERGY_MHD_MJ, rtol=1e-10)
-
-
-def test_beta_tor_norm_matches_the_store_formula_in_si():
-    volume_m3 = plasma_parameters.volume_approx(GEOMETRIC_AXIS_R, MINOR_RADIUS, ELONGATION)
-
-    beta_tor_norm = plasma_parameters.beta_tor_norm_from_energy_mhd_MJ(ENERGY_MHD_MJ, volume_m3, MINOR_RADIUS, B0, IP_MA)
-    beta_tor_norm_store = normalized_beta(ENERGY_MHD_MJ * 1e6, volume_m3, MINOR_RADIUS, B0, IP_MA * 1e6)
-
-    np.testing.assert_allclose(beta_tor_norm, beta_tor_norm_store, rtol=1e-12)
-    assert np.all(beta_tor_norm > 0), "magnitudes of ip and b0, whatever the source sign"
-
-
-def test_fraction_beta_is_the_imas_percent_unrolled():
-    volume_m3 = plasma_parameters.volume_approx(GEOMETRIC_AXIS_R, MINOR_RADIUS, ELONGATION)
-    beta_tor_norm = plasma_parameters.beta_tor_norm_from_energy_mhd_MJ(ENERGY_MHD_MJ, volume_m3, MINOR_RADIUS, B0, IP_MA)
-
-    beta_tor = plasma_parameters.beta_tor_from_beta_tor_norm(beta_tor_norm, IP_MA, MINOR_RADIUS, B0)
-    pressure_Pa = 2.0 * ENERGY_MHD_MJ * 1e6 / (3.0 * volume_m3)
-    beta_tor_direct = 2.0 * mu_0 * pressure_Pa / B0**2
-
-    np.testing.assert_allclose(beta_tor, beta_tor_direct, rtol=1e-12)
-
-
-def test_store_volume_mismatch_scales_the_recovered_energy():
-    """A store built with the reconstruction volume V gives back W volume_approx / V."""
-    volume_approx_m3 = plasma_parameters.volume_approx(GEOMETRIC_AXIS_R, MINOR_RADIUS, ELONGATION)
-    volume_reconstruction_m3 = 1.1 * volume_approx_m3
-    beta_tor_norm_store = normalized_beta(ENERGY_MHD_MJ * 1e6, volume_reconstruction_m3, MINOR_RADIUS, B0, IP_MA * 1e6)
-
-    energy_back_MJ = plasma_parameters.energy_mhd_MJ_from_beta_tor_norm(beta_tor_norm_store, volume_approx_m3, MINOR_RADIUS, B0, IP_MA)
-    energy_back_store_J = energy_mhd_from_normalized_beta(beta_tor_norm_store, volume_approx_m3, MINOR_RADIUS, B0, IP_MA * 1e6)
-
-    np.testing.assert_allclose(energy_back_MJ, ENERGY_MHD_MJ / 1.1, rtol=1e-10)
-    np.testing.assert_allclose(energy_back_MJ * 1e6, energy_back_store_J, rtol=1e-12)
-
-
-def test_reconstruction_volume_recovered_from_stored_beta():
-    """A beta_tor_norm written with a volume gives that volume back, and beta_t at b0 is its toroidal beta in percent"""
-    volume_reconstruction_m3 = np.array([0.9, 1.4, 9.0])
-    beta_tor_norm_store = normalized_beta(ENERGY_MHD_MJ * 1e6, volume_reconstruction_m3, MINOR_RADIUS, B0, IP_MA * 1e6)
-
-    volume_back_m3 = plasma_parameters.volume_from_beta_tor_norm(beta_tor_norm_store, ENERGY_MHD_MJ, MINOR_RADIUS, B0, IP_MA)
-    beta_tor_store = plasma_parameters.beta_tor_from_beta_tor_norm(beta_tor_norm_store, IP_MA, MINOR_RADIUS, B0)
-    beta_t_percent = plasma_parameters.beta_toroidal_percent(ENERGY_MHD_MJ, volume_reconstruction_m3, B0)
-
-    np.testing.assert_allclose(volume_back_m3, volume_reconstruction_m3, rtol=1e-10)
-    np.testing.assert_allclose(beta_t_percent, 100.0 * beta_tor_store, rtol=1e-12)
+    np.testing.assert_allclose(beta_n, beta_t_percent * minor_radius * b_geo / ip_MA, rtol=1e-12)
+    np.testing.assert_allclose(beta_tor_norm_store, beta_n * r0 / geometric_axis_r, rtol=1e-12)
 
 
 DEUTERIUM_MASS_NUMBER = 2.0
@@ -284,8 +236,7 @@ def test_normalized_balance_equals_energy_balance():
 
 
 OUTPUT_DIR = Path(__file__).parents[1] / "test_outputs" / "modules" / "test_plasma_parameters"
-# What the stored beta_tor_norm was built from, from which the reconstruction volume is read back,
-# beside the stored LCFS elongation and the density
+# The reconstruction, beside the density
 RECONSTRUCTION_SIGNALS = (
     "geometric_axis_r",
     "minor_radius",
@@ -293,8 +244,7 @@ RECONSTRUCTION_SIGNALS = (
     "n_e_line_average_1e20",
     "energy_mhd_MJ",
     "ip_MA",
-    "b0",
-    "beta_tor_norm",
+    "volume",
 )
 POWER_SIGNALS = ("power_ohm_MW", "power_radiated_MW")
 PROFILE_SIGNALS = ("t_e_keV", "n_e_1e20")
@@ -320,11 +270,9 @@ def _rows(ds: xr.Dataset, fresh_var: str, signals: tuple[str, ...]) -> dict[str,
 
 def _reconstruction_volume_and_temperature(rows: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     """Return the reconstruction volume [m^3] and the stored energy temperature [keV] at it, for every row"""
-    volume_m3 = plasma_parameters.volume_from_beta_tor_norm(
-        rows["beta_tor_norm"], rows["energy_mhd_MJ"], rows["minor_radius"], rows["b0"], rows["ip_MA"]
-    )
+    volume_m3 = rows["volume"]
     temperature_keV = plasma_parameters.stored_energy_temperature_keV(rows["energy_mhd_MJ"], rows["n_e_line_average_1e20"], volume_m3)
-    return np.asarray(volume_m3), np.asarray(temperature_keV)
+    return volume_m3, np.asarray(temperature_keV)
 
 
 @pytest.fixture(scope="module", params=sorted(DEVICE_PATHS))
@@ -333,8 +281,7 @@ def device_store(request) -> tuple[str, xr.Dataset]:
     device = request.param
     if not DEVICE_PATHS[device].exists():
         pytest.skip(f"No {device} store at {DEVICE_PATHS[device]}")
-    # b_geo is loaded with b0: the conversion derives it whenever b0 is there, and needs r0 for it
-    study_signals = [*RECONSTRUCTION_SIGNALS, "b_geo", *POWER_SIGNALS, *PROFILE_SIGNALS, *FRESH_SIGNALS]
+    study_signals = [*RECONSTRUCTION_SIGNALS, "b_geo", "beta_tor_norm", *POWER_SIGNALS, *PROFILE_SIGNALS, *FRESH_SIGNALS]
     ds_working = load_device_store(device, study_signals)
     return device, ds_working
 
@@ -350,27 +297,38 @@ class TestStoreComparisons:
     The figure carries the spread.
     """
 
-    def test_volumes_of_lcfs_elongation_against_reconstruction_volume(self, device_store, request):
-        """Both closed-form volumes with the stored LCFS elongation in place of the elongation each expects"""
+    def test_normalized_beta_against_stored_beta(self, device_store, request):
+        """Normalized beta from the stored energy and volume, against the stored one moved from b0 to b_geo"""
+        device, ds = device_store
+        rows = _rows(ds, "fresh_equilibrium", (*RECONSTRUCTION_SIGNALS, "b0", "b_geo", "beta_tor_norm"))
+        beta_n = plasma_parameters.beta_n(rows["energy_mhd_MJ"], rows["volume"], rows["minor_radius"], rows["b_geo"], rows["ip_MA"])
+        ratio_stored = np.asarray(beta_n / rows["beta_tor_norm"])
+        ratio_same_field = ratio_stored * rows["b_geo"] / rows["b0"]
+
+        fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+        ratio_histogram(axes[0], {"beta_n / stored": ratio_stored}, "beta_n at b_geo / stored beta_tor_norm at b0", log_ratio=False)
+        ratio_histogram(axes[1], {"same field": ratio_same_field}, "the same, both at b0", log_ratio=False)
+        save_device_figure(fig, OUTPUT_DIR, request, device, "normalized beta of the models against the store")
+
+        np.testing.assert_allclose(np.median(ratio_same_field), 1.0, rtol=0.01)
+
+    def test_volume_of_lcfs_elongation_against_reconstruction_volume(self, device_store, request):
+        """Volume of the elliptic torus with the stored LCFS elongation in place of the volumetric one it expects"""
         device, ds = device_store
         rows = _rows(ds, "fresh_equilibrium", RECONSTRUCTION_SIGNALS)
         volume_store_m3, _ = _reconstruction_volume_and_temperature(rows)
         geometry_lcfs = (rows["geometric_axis_r"], rows["minor_radius"], rows["elongation"])
         volume_elliptic_m3 = plasma_parameters.volume_elliptic_torus(*geometry_lcfs)
-        volume_popcon_m3 = plasma_parameters.volume_approx(*geometry_lcfs)
         # Also the LCFS elongation over the volumetric elongation
         ratio_elliptic = np.asarray(volume_elliptic_m3 / volume_store_m3)
-        ratio_popcon = np.asarray(volume_popcon_m3 / volume_store_m3)
 
         fig, ax = plt.subplots(figsize=(8.5, 4.5))
-        ratios = {"elliptic torus, wants kappa_V": ratio_elliptic, "popcon volume_approx, wants areal": ratio_popcon}
+        ratios = {"elliptic torus, wants kappa_V": ratio_elliptic}
         ratio_histogram(ax, ratios, "volume of the LCFS elongation / reconstruction volume", log_ratio=False)
-        save_device_figure(fig, OUTPUT_DIR, request, device, "closed-form volumes with the LCFS elongation")
+        save_device_figure(fig, OUTPUT_DIR, request, device, "elliptic torus volume with the LCFS elongation")
 
         # A shaped LCFS holds less area than the ellipse of its height and width, so the elliptic volume is the larger
         assert 1.0 < np.median(ratio_elliptic) < 1.35
-        # The popcon volume takes some of that off through its aspect ratio term
-        assert 0.9 < np.median(ratio_popcon) < 1.2
 
     def test_stored_energy_temperature_against_profile_average(self, device_store, request):
         device, ds = device_store

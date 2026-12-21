@@ -24,12 +24,13 @@ from matplotlib import cm
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
 from transport_study.config import config
-from transport_study.modules.profile_predictor.module import NN_INPUT_SOURCE_VARS
+from transport_study.modules.profile_predictor.module import PROFILE_INPUT_VARS
 from transport_study.modules.profile_predictor.sciml_torax import (
     SOURCE_COEFFICIENT_NAMES,
     ProfilePredictorSciMLTorax,
 )
 from transport_study.modules.torax_common import TRANSPORT_COEFFICIENT_NAMES
+from transport_study.orchestration.organize_data import add_volumetric_elongation
 from transport_study.plot_style import BACKGROUND_COLOR, TEXT_COLOR, style_axis
 from transport_study.signals import convert_to_working_units
 
@@ -42,7 +43,7 @@ LEGEND_FONTSIZE = 13
 def valid_timesteps(shot_ds: xr.Dataset) -> np.ndarray:
     """Timesteps where all inputs are finite and the target profiles are freshly measured."""
     valid = np.ones(shot_ds.sizes[TIME_DIM], dtype=bool)
-    for var in NN_INPUT_SOURCE_VARS:
+    for var in PROFILE_INPUT_VARS:
         valid &= ~np.isnan(shot_ds[var].values)
     valid &= shot_ds["fresh_profile"].values.astype(bool)
     valid &= ~np.all(np.isnan(shot_ds["n_e_1e20"].values), axis=-1)
@@ -56,7 +57,12 @@ def load_timeslice(device: str, shot: int, timestep: int) -> xr.Dataset:
     Raises when the timeslice has NaN inputs or stale or all-NaN target profiles.
     """
     ds_store = xr.open_dataset(config.dataset_paths[device])
-    shot_ds = convert_to_working_units(ds_store.sel({EPISODE_DIM: shot}))
+    ds_shot = ds_store.sel({EPISODE_DIM: [shot]})
+    # The stores hold float32, in which the squared field times charge inside the QLKNN model of TORAX
+    # underflows to 0 below about 0.7 T and gives NaN fluxes
+    ds_shot = ds_shot.astype(np.float64)
+    ds_working = convert_to_working_units(ds_shot)
+    shot_ds = add_volumetric_elongation(ds_working).isel({EPISODE_DIM: 0})
     valid = valid_timesteps(shot_ds)
     if timestep not in valid:
         if len(valid) == 0:

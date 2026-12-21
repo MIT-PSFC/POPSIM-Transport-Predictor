@@ -218,7 +218,7 @@ def test_transformer_multiobjective_heads_leave_the_profiles_alone(transformer_m
     next_twin, output_twin = twin(state, inputs)
 
     np.testing.assert_array_equal(np.asarray(next_twin.profiles), np.asarray(next_plain.profiles))
-    energy_mhd_MJ_profiles = energy_mhd_from_profiles(state.profiles[-1, :N_RHO], state.profiles[-1, N_RHO:], RHO, inputs.volume_approx)
+    energy_mhd_MJ_profiles = energy_mhd_from_profiles(state.profiles[-1, :N_RHO], state.profiles[-1, N_RHO:], RHO, inputs.volume_m3)
     assert float(output_twin.energy_mhd_MJ_pred) == pytest.approx(float(energy_mhd_MJ_profiles))
     assert float(output_twin.power_ohm_MW_pred) == 0.0
     assert np.isnan(float(output_plain.energy_mhd_MJ_pred))

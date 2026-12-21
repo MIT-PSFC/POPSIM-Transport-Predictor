@@ -19,12 +19,9 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
     """Transport predictor using a time-dependent power balance and a
     time-independent profile predictor.
 
-    The power balance evolves the stored energy state. Each step the evolving
-    Wtot is converted to a normalized beta through the store's own betan formula
-    with volume_approx as the volume, exact up to the volume_approx / reconstruction
-    volume ratio since the store used the reconstruction volume,
-    and fed to the profile predictor, so profile-loss gradients flow into
-    the power balance networks and the profiles follow the predicted dynamics.
+    The power balance evolves the stored energy state.
+    Each step the evolving Wtot is fed to the profile predictor in place of the measured one,
+    so profile-loss gradients flow into the power balance networks and the profiles follow the predicted dynamics.
 
     The Output surfaces the power balance's Wtot / P_oh / P_rad predictions
     so the training loss can anchor them to the measured signals while the
@@ -86,10 +83,10 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
 
         # energy_mhd_MJ_pred is the floored current-state estimate (positive_wtot)
         energy_mhd_MJ = pb_output.energy_mhd_MJ_pred
-        beta_tor_norm_used = inputs.beta_tor_norm_from_energy_mhd(energy_mhd_MJ)
 
         rho = jnp.array(self.profile_predictor.rhogrid)
-        pp_output = self.profile_predictor(inputs.to_profile_predictor_inputs(rho=rho, beta_tor_norm=beta_tor_norm_used))
+        profile_inputs = inputs.to_profile_predictor_inputs(rho=rho, energy_mhd_MJ=energy_mhd_MJ)
+        pp_output = self.profile_predictor(profile_inputs)
 
         # Unwrap the xr.DataArray profiles: xarray leaves do not survive the
         # stepper output stacking
@@ -97,7 +94,6 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
         debug_info.update(
             P_cond_MW=pb_output.P_cond_MW,
             taue_pred=pb_output.taue_predictor_output.taue_pred,
-            beta_tor_norm_used=beta_tor_norm_used,
         )
 
         output = Output(

@@ -32,6 +32,7 @@ from transport_study.modules.normalization import (
 )
 from transport_study.modules.profile_predictor.module import (
     NN_INPUT_NAMES,
+    PROFILE_INPUT_VARS,
     nn_input_matrix,
 )
 from transport_study.orchestration.target_shots import (
@@ -127,24 +128,13 @@ REQUIRED_SIGNALS_PROFILE_TRANSFER = [
     *PROFILE_ERROR_SIGNALS,
     "fresh_profile",  # Needed so we only train on time points where the profile data is fresh, avoiding forward-filled.
     # Inputs
-    "ip_MA",
-    "b0",
-    "b_geo",
-    "beta_tor_norm",
-    "n_e_line_average_1e20",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation",
-    "triangularity_upper",
-    "triangularity_lower",
+    *PROFILE_INPUT_VARS,  # energy_mhd_MJ, which the hazard metric needs too, among them
     # Extra
     "time",  # Data variable holding per-shot time values, promoted to the time coordinate downstream
-    "energy_mhd_MJ",  # The hazard metric needs it
 ]
 
-# Union of the profile and power balance needs, minus beta_tor_norm:
-# the transport modules derive every beta quantity from the evolving stored-energy state
-# instead of a measured beta_tor_norm (see modules/transport_predictor/module.py).
+# Union of the profile and power balance needs.
+# The transport modules derive every beta quantity from the evolving stored-energy state (see modules/transport_predictor/module.py).
 REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
     # Targets and their companions
     *PROFILE_BASE_SIGNALS,
@@ -154,12 +144,10 @@ REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
     "fresh_equilibrium",  # The stored-energy and ohmic power anchors count only the timeslices a reconstruction landed on
     # Inputs
     "ip_MA",
-    "b0",
     "b_geo",
     "n_e_line_average_1e20",
     "geometric_axis_r",
     "minor_radius",
-    "elongation",
     "elongation_volumetric",  # Derived by add_volumetric_elongation
     "triangularity_upper",
     "triangularity_lower",
@@ -174,7 +162,7 @@ REQUIRED_SIGNALS_TRANSPORT_TRANSFER = [
 
 # Derived by add_volumetric_elongation, no store holds it
 ELONGATION_VOLUMETRIC = "elongation_volumetric"
-# What the derivation reads, loaded for it whether or not the study keeps them
+# What the derivation reads
 VOLUMETRIC_ELONGATION_SOURCES = (
     "volume",
     "geometric_axis_r",
@@ -327,7 +315,7 @@ def get_ds(
     """Open a device store and prepare it for one study.
 
     Reads only the store signals the study needs (the power balance study never loads the profiles),
-    converts to working units, adds the volumetric elongation where the study takes it,
+    converts to working units, adds the volumetric elongation,
     keeps the max_ds_size most recent shots
     (and in debug at most DEBUG_MAX_SOURCE_SHOTS of a source device, the target keeps every shot),
     checks every shot is one contiguous 1 kHz segment,
@@ -349,21 +337,15 @@ def get_ds(
         raise ValueError(f"Unknown study type: {study_type}")
     ds_path = Path(config.dataset_paths[source_ds])
     required_signals = REQUIRED_SIGNALS[study_type]
-    takes_volumetric_elongation = ELONGATION_VOLUMETRIC in required_signals
-    loaded_signals = [name for name in required_signals if name != ELONGATION_VOLUMETRIC]
-    if takes_volumetric_elongation:
-        # A dict keeps the first of each name in order
-        unique_signals = dict.fromkeys([*loaded_signals, *VOLUMETRIC_ELONGATION_SOURCES])
-        loaded_signals = list(unique_signals)
-    store_signals = store_signals_for(loaded_signals)
+    stored_signals = [name for name in required_signals if name != ELONGATION_VOLUMETRIC]
+    store_signals = store_signals_for([*stored_signals, *VOLUMETRIC_ELONGATION_SOURCES])
 
     with xr.open_dataset(ds_path) as ds_store:
         ds_selected = ds_store[store_signals].load()
 
     # Stores are IMAS names in SI, the study works in the suffixed working units
     ds_working = convert_to_working_units(ds_selected)
-    if takes_volumetric_elongation:
-        ds_working = add_volumetric_elongation(ds_working)
+    ds_working = add_volumetric_elongation(ds_working)
     ds = ds_working[required_signals]
     ds = ds.astype(jax.numpy.float64 if jax.config.jax_enable_x64 else jax.numpy.float32)
 
@@ -451,8 +433,8 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
     feature_set: "raw" adds nothing, the variables stay in their working units and there is no stat stage.
     Any other name is read in the feature space of the study:
         - "power_balance": a feature set of normalization.FEATURE_SETS, at the measured stored energy and the auxiliary power
-        - "profile": "physics", the 10 dimensionless nn_inputs of the profile predictor
-        - "transport": "physics", those 10 slots with the beta-derived ones from the measured energy_mhd_MJ, plus paux_norm
+        - "profile": "physics", the dimensionless nn_inputs of the profile predictor
+        - "transport": "physics", those slots with the beta-derived ones from the measured energy_mhd_MJ, plus paux_norm
     A feature is a variable named for its slot, log_<slot> where a power balance network reads the slot through a logarithm.
 
     stat_stage (normalization.STAT_STAGES):

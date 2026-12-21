@@ -24,7 +24,7 @@ from transport_study.modules.profile_predictor.models import (
 )
 from transport_study.modules.profile_predictor.module import (
     N_NN_INPUTS,
-    NN_INPUT_SOURCE_VARS,
+    PROFILE_INPUT_VARS,
 )
 from transport_study.modules.profile_predictor.train_configs import (
     PROFILE_PREDICTOR_TRB,
@@ -63,16 +63,13 @@ from transport_study.profile_transfer.plotting import (
 from transport_study.profile_transfer.tables import SPEC as TABLE_SPEC
 from transport_study.profile_transfer.tables import write_comparison_tables
 
-# Input normalization applied to the 10 dimensionless nn_inputs. The physics
+# Input normalization applied to the dimensionless nn_inputs. The physics
 # transform is built into the feature set itself, so unlike power balance
 # there is no raw / zscore of physical units, only stat stages on top:
 # - physics: use the dimensionless parameters as-is
 # - physics-coral: per-device CORAL alignment fitted on them
 # - physics-zscore: per-device z-score fitted on them (mean/std only, no
 #   covariance alignment)
-
-# The physical inputs every profile-predictor model consumes
-PROFILE_INPUT_VARS = list(NN_INPUT_SOURCE_VARS)
 
 # Timeslice batch, shared with the transport study's profile pseudo-type.
 # At or below the critical batch size of every profile model measured (McCandlish et al. 2018).
@@ -153,7 +150,7 @@ def profile_train_spec(
     """
     model_class = MODEL_CLASS_BY_TYPE[model_type]
     dataloader_config = {
-        "input_vars": PROFILE_INPUT_VARS,
+        "input_vars": list(PROFILE_INPUT_VARS),
         # Profiles plus their gradient and error-bar companions, the chi validation loss divides by the error bars
         "target_vars": [*PROFILE_TARGET_VARS, "ds_source_idx"],
         **dataloader_config_base,
@@ -203,7 +200,7 @@ class ProfileStudy(Study):
         # by every other model type (see VALID_GEOMETRY_BUILDERS)
         geometry_builders: Annotated[tuple[str, ...], CaseAxis("geometry_builder")] = Field(default_factory=lambda: ("circular",))
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(default_factory=lambda: (0, 1, 10))
-        # Input normalization case axis over the 10 dimensionless nn_inputs (see FEATURE_NORMALIZATIONS)
+        # Input normalization case axis over the dimensionless nn_inputs (see FEATURE_NORMALIZATIONS)
         data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = Field(default_factory=lambda: ("physics",))
         # Hyperparameter tuning case configuration
         # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
@@ -229,7 +226,7 @@ class ProfileStudy(Study):
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: a TORAX relaxation
           with NN-predicted transport, edge and source parameters
 
-        data_normalization: the stat stage over the 10 dimensionless nn_inputs,
+        data_normalization: the stat stage over the dimensionless nn_inputs,
         a frozen POPSIM module fitted on the training data only (transport_study/modules/normalization.py, FEATURE_NORMALIZATIONS)
         - physics: the dimensionless parameters as-is
         - physics-coral: per-device CORAL alignment fitted on them

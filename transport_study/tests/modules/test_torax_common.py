@@ -4,38 +4,53 @@ The Miller surfaces must carry the toroidal-flux label exactly (closed forms for
 reduce to the metrics of the circular builder at large aspect ratio, give the elliptic-cylinder edge q,
 stay finite and physical in the MAST spherical-tokamak regime,
 and stay differentiable in every shape parameter.
-The circular builder must equal the circular geometry of TORAX, a built geometry must reach the solver,
+The circular builder must equal the circular geometry of TORAX, both builders must enclose the plasma volume of the reconstruction,
+a built geometry must reach the solver,
 and every bounded transport coefficient must reach the runtime params.
 """
 
 import copy
 import dataclasses
+from pathlib import Path
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from scipy.constants import mu_0
 from torax import ToraxConfig
 from torax import experimental as torax_experimental
 
+from transport_study.config import RHO_GRID
+from transport_study.modules.plasma_parameters import volumetric_elongation
+from transport_study.modules.profile_predictor.module import Inputs
 from transport_study.modules.profile_predictor.train_configs import (
     TORAX_CONFIG_BASE,
     TORAX_TRANSPORT_BLOCKS,
 )
 from transport_study.modules.torax_common import (
     TRANSPORT_COEFFICIENT_NAMES,
+    _miller_lcfs_elongation,
     bound_transport_coefficients,
     build_circular_geometry_jax,
+    build_geometry,
     build_miller_geometry_jax,
     current_formula_psi,
+    geometry_shape_coefficients,
     make_step_fn_and_grid,
     make_torax_networks,
     sample_runtime_params_provider,
     torax_networks_parameter_count,
     transport_provider_mapping,
     validate_transport_model_name,
+)
+from transport_study.tests.device_stores import (
+    DEVICE_PATHS,
+    load_device_store,
+    ratio_histogram,
+    save_device_figure,
 )
 
 N_FACES = 26
@@ -145,7 +160,7 @@ def build_miller(
         R_major=jnp.asarray(R_major),
         a_minor=jnp.asarray(a_minor),
         B_0=jnp.asarray(B_0),
-        elongation_LCFS=jnp.asarray(kappa),
+        elongation_volumetric=jnp.asarray(kappa),
         triangularity_upper=jnp.asarray(triangularity_upper),
         triangularity_lower=jnp.asarray(triangularity_lower),
         axis_elongation_fraction=jnp.asarray(axis_elongation_fraction),
@@ -289,7 +304,7 @@ def test_miller_geometry_differentiable():
             R_major=R_major,
             a_minor=a_minor,
             B_0=B_0,
-            elongation_LCFS=kappa,
+            elongation_volumetric=kappa,
             triangularity_upper=triangularity_upper,
             triangularity_lower=triangularity_lower,
             axis_elongation_fraction=axis_fraction,
@@ -450,6 +465,30 @@ def test_circular_builder_matches_torax_circular_geometry(geometry_name):
     assert n_compared > 40
 
 
+@pytest.mark.parametrize("geometry_builder", ["circular", "miller"])
+def test_geometry_encloses_reconstruction_volume(geometry_builder):
+    """Both geometries of an input enclose V = 2 pi^2 R_geo a^2 kappa_V, for a shifted D shape too"""
+    inputs = Inputs(
+        ip_MA=1.0,
+        b_geo=5.4,
+        energy_mhd_MJ=0.13,
+        n_e_line_average_1e20=1.5,
+        geometric_axis_r=0.68,
+        minor_radius=0.22,
+        elongation_volumetric=1.5,
+        triangularity_upper=0.4,
+        triangularity_lower=0.5,
+        ds_source_idx=0.0,
+        rho=jnp.asarray(RHO_GRID),
+    )
+    _, face_centers, rho_hires_norm = make_step_fn_and_grid(_gyrobohm_config_dict({}), "gyrobohm")
+    coeffs = geometry_shape_coefficients(geometry_builder, inputs, inputs.energy_mhd_MJ)
+    geo = build_geometry(geometry_builder, inputs, coeffs, face_centers, rho_hires_norm, delta_exponent=2.0)
+    volume_expected_m3 = 2.0 * np.pi**2 * 0.68 * 0.22**2 * 1.5
+    np.testing.assert_allclose(np.asarray(geo.volume_face)[-1], volume_expected_m3, rtol=1e-6)
+    np.testing.assert_allclose(inputs.volume_m3, volume_expected_m3, rtol=1e-6)
+
+
 @pytest.mark.parametrize("geometry_name", sorted(CIRCULAR_GEOMETRIES))
 def test_current_formula_psi_matches_torax_formula_state(geometry_name):
     """current_formula_psi equals the psi of the state TORAX initializes from its current-profile formula"""
@@ -510,8 +549,12 @@ def test_miller_geometry_reaches_solver_without_circular_q_correction():
     """A miller geometry in the provider of a circular config is the geometry of the stepped state, with q uncorrected"""
     config_dict = _gyrobohm_config_dict({})
     step_fn, face_centers, rho_hires_norm = make_step_fn_and_grid(config_dict, "gyrobohm")
+    geometry = CIRCULAR_GEOMETRIES["mast_like"]
     geo_miller = build_miller_geometry_jax(
-        **{name: jnp.asarray(value) for name, value in CIRCULAR_GEOMETRIES["mast_like"].items()},
+        R_major=jnp.asarray(geometry["R_major"]),
+        a_minor=jnp.asarray(geometry["a_minor"]),
+        B_0=jnp.asarray(geometry["B_0"]),
+        elongation_volumetric=jnp.asarray(geometry["elongation_LCFS"]),
         triangularity_upper=jnp.asarray(0.4),
         triangularity_lower=jnp.asarray(0.3),
         axis_elongation_fraction=jnp.asarray(0.7),
@@ -535,3 +578,41 @@ def test_torax_network_count_equals_built_networks(transport_model):
     network_arrays = eqx.filter(networks, eqx.is_inexact_array)
     built_parameter_count = sum(leaf.size for leaf in jax.tree.leaves(network_arrays))
     assert torax_networks_parameter_count(n_inputs, transport_model, n_source_outputs, nn_width, nn_depth) == built_parameter_count
+
+
+OUTPUT_DIR = Path(__file__).parents[1] / "test_outputs" / "modules" / "test_torax_common"
+CONTOUR_SIGNALS = ("geometric_axis_r", "minor_radius", "elongation", "triangularity_upper", "triangularity_lower", "volume")
+# At most this many timeslices of a device, evenly spaced, enough for the spread
+MAX_CONTOUR_ROWS = 20000
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("device", sorted(DEVICE_PATHS))
+class TestMillerContourOnStores:
+    def test_lcfs_elongation_against_stored_elongation(self, device, request):
+        """Compare the contour elongation solved from the plasma volume with the elongation of the reconstructed LCFS"""
+        if not DEVICE_PATHS[device].exists():
+            pytest.skip(f"No {device} store at {DEVICE_PATHS[device]}")
+        ds = load_device_store(device, [*CONTOUR_SIGNALS, "fresh_equilibrium"])
+        mask_rows = ds["fresh_equilibrium"].values == 1
+        for name in CONTOUR_SIGNALS:
+            mask_rows &= np.isfinite(ds[name].values)
+        rows = {}
+        for name in CONTOUR_SIGNALS:
+            values = ds[name].values[mask_rows].astype(np.float64)
+            stride = len(values) // MAX_CONTOUR_ROWS + 1
+            rows[name] = values[::stride]
+        elongation_volumetric = volumetric_elongation(rows["volume"], rows["geometric_axis_r"], rows["minor_radius"])
+        batched_elongation = jax.vmap(_miller_lcfs_elongation)
+        elongation_solved = batched_elongation(
+            rows["geometric_axis_r"], rows["minor_radius"], elongation_volumetric, rows["triangularity_upper"], rows["triangularity_lower"]
+        )
+        ratio_solved = np.asarray(elongation_solved) / rows["elongation"]
+        ratio_volumetric = elongation_volumetric / rows["elongation"]
+
+        fig, ax = plt.subplots(figsize=(8.5, 4.5))
+        ratios = {"Miller contour": ratio_solved, "volumetric": ratio_volumetric}
+        ratio_histogram(ax, ratios, "elongation / stored LCFS elongation", log_ratio=False)
+        save_device_figure(fig, OUTPUT_DIR, request, device, "elongation of the Miller contour with the plasma volume")
+
+        assert abs(np.median(ratio_solved) - 1.0) < abs(np.median(ratio_volumetric) - 1.0)

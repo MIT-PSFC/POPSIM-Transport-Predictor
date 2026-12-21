@@ -22,17 +22,16 @@ from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, 
 
 
 def _batch_inputs() -> Inputs:
-    """Two C-Mod-like timeslices differing in Ip, beta_tor_norm, and density."""
+    """Two C-Mod-like timeslices differing in Ip, stored energy, and density."""
     n_batch = 2
     return Inputs(
         ip_MA=jnp.array([1.0, 0.8]),
-        b0=jnp.full(n_batch, 5.56),
         b_geo=jnp.full(n_batch, 5.4),
-        beta_tor_norm=jnp.array([1.2, 0.9]),
+        energy_mhd_MJ=jnp.array([0.13, 0.08]),
         n_e_line_average_1e20=jnp.array([1.5, 1.2]),
         geometric_axis_r=jnp.full(n_batch, 0.68),
         minor_radius=jnp.full(n_batch, 0.22),
-        elongation=jnp.full(n_batch, 1.6),
+        elongation_volumetric=jnp.full(n_batch, 1.5),
         triangularity_upper=jnp.full(n_batch, 0.4),
         triangularity_lower=jnp.full(n_batch, 0.5),
         ds_source_idx=jnp.zeros(n_batch),

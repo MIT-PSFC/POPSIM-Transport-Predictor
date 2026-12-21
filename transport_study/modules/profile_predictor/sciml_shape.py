@@ -331,7 +331,8 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
         )
 
         ne_points = jnp.sum(ne_shapes, axis=0) * inputs.n_e_line_average_1e20
-        te_points = jnp.sum(te_shapes, axis=0) * inputs.te_approx
+        te_approx_keV = inputs.te_approx_from_energy_mhd(inputs.energy_mhd_MJ)
+        te_points = jnp.sum(te_shapes, axis=0) * te_approx_keV
 
         if debug:
             debug_info = {

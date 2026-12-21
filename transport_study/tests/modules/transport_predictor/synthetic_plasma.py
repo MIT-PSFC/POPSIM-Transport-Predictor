@@ -50,12 +50,10 @@ TE0[-3:] = 0.0
 
 INPUT_SCALARS = {
     "ip_MA": 1.0,
-    "b0": 5.56,
     "b_geo": 5.4,
     "n_e_line_average_1e20": 1.5,
     "geometric_axis_r": 0.68,
     "minor_radius": 0.22,
-    "elongation": 1.6,
     "elongation_volumetric": 1.5,
     "triangularity_upper": 0.35,
     "triangularity_lower": 0.45,

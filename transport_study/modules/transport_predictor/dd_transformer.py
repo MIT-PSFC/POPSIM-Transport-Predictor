@@ -47,7 +47,7 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
     no_save keeps the buffers out of the recorded simulation output.
 
     Each step
-    1: derive the stored energy implied by the current buffered profile (there is no measured beta_tor_norm)
+    1: derive the stored energy implied by the current buffered profile (there is no input stored energy)
     and the normalized transport features of the current step from it
     2: take every history_stride-th buffered step as a token, the current one included,
     history_len tokens over (history_len - 1) history_stride steps

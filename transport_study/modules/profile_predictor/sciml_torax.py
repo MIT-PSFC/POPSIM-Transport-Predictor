@@ -173,21 +173,22 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
         """Transport, source and edge coefficients from the networks, bounded so the TORAX solver stays stable.
 
         The shared source coefficients and edge BCs are bound_source_coefficients and bound_edge_coefficients.
-        The auxiliary heating magnitude P_aux_total is NN-inferred here (beta_tor_norm encodes the stored energy it sustains),
+        The auxiliary heating magnitude P_aux_total is NN-inferred here (the stored energy input is what it sustains),
         so every profile model family has identical inputs:
-        0 - 4x the w_approx / TAU_REF_S power scale [MW],
+        0 - 4x the energy_mhd_MJ / TAU_REF_S power scale [MW],
         the -2 bias starts the random-init solver near ohmic-only behavior.
         """
         nn_inputs = self.normalizer(inputs.nn_inputs, inputs.ds_source_idx)
         nn_sources_out = self.nn_sources(nn_inputs)
         nn_transport_out = self.nn_transport(nn_inputs)
+        te_approx_keV = inputs.te_approx_from_energy_mhd(inputs.energy_mhd_MJ)
         p_aux_idx = SOURCE_COEFFICIENT_NAMES.index("P_aux_total")
         coeffs = {
             **self.transport_coefficients(nn_transport_out, inputs.minor_radius),
-            **bound_source_coefficients(SOURCE_COEFFICIENT_NAMES, nn_sources_out, inputs.n_e_line_average_1e20, inputs.volume_approx),
-            "P_aux_total": 4.0 * jax.nn.sigmoid(nn_sources_out[p_aux_idx : p_aux_idx + 1] - 2.0) * inputs.w_approx / TAU_REF_S,
-            **bound_edge_coefficients(self.nn_edge(nn_inputs), inputs.n_e_line_average_1e20, inputs.te_approx),
-            **geometry_shape_coefficients(self.geometry_builder, inputs, inputs.w_approx),
+            **bound_source_coefficients(SOURCE_COEFFICIENT_NAMES, nn_sources_out, inputs.n_e_line_average_1e20, inputs.volume_m3),
+            "P_aux_total": 4.0 * jax.nn.sigmoid(nn_sources_out[p_aux_idx : p_aux_idx + 1] - 2.0) * inputs.energy_mhd_MJ / TAU_REF_S,
+            **bound_edge_coefficients(self.nn_edge(nn_inputs), inputs.n_e_line_average_1e20, te_approx_keV),
+            **geometry_shape_coefficients(self.geometry_builder, inputs, inputs.energy_mhd_MJ),
         }
         if debug:
             fmt = " ".join(f"{name}={{{name}}}" for name in coeffs)
@@ -210,7 +211,8 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
         # Temperature core anchor: edge BC + ~2x te_approx, so the relaxation starts near the expected equilibrium
         # (a flat 0.3 keV start is several keV short on hot C-Mod samples and burns the few fixed steps on the transient).
         # The clip keeps a 0.3 keV floor where te_approx is small or unreliable
-        te_core_init = te_right_bc + jnp.clip(2.0 * inputs.te_approx, 0.3, 10.0)
+        te_approx_keV = inputs.te_approx_from_energy_mhd(inputs.energy_mhd_MJ)
+        te_core_init = te_right_bc + jnp.clip(2.0 * te_approx_keV, 0.3, 10.0)
         t_init_update = torax_experimental.TimeVaryingArrayUpdate(
             value=(te_right_bc + (te_core_init - te_right_bc) * ic_shape)[jnp.newaxis, :],
             rho_norm=rho_ic,

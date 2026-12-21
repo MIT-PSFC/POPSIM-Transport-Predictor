@@ -86,7 +86,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     while here P_aux is an input fed straight to the generic_heat source,
     and the sources network only predicts the deposition shape, the particle fueling,
     the density-dependent absorbed fraction of the injected power, and the exponent of the prescribed current profile.
-    Every beta-derived feature comes from the stored energy implied by the profile state, there is no input beta_tor_norm.
+    Every beta-derived feature comes from the stored energy implied by the profile state, there is no input stored energy.
 
     The State holds the TORAX SimState, so T_i and every other TORAX internal persist over a rollout:
     the ion channel evolves, and no TORAX state is rebuilt between steps.
@@ -124,7 +124,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     nn_transport: RtdMLP
     nn_sources: RtdMLP
     nn_edge: RtdMLP
-    # Per-device stat stage (CORAL or z-score) over the 11 transport_nn_inputs
+    # Per-device stat stage (CORAL or z-score) over the transport_nn_inputs
     normalizer: FeatureNormalizer
 
     step_fn: torax_experimental.SimulationStepFn = eqx.field(static=True)
@@ -249,7 +249,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         """Transport, source and edge coefficients from the networks, bounded so the TORAX solver stays stable.
 
         The shared source coefficients and edge BCs are bound_source_coefficients and bound_edge_coefficients,
-        the edge temperature scale from the state-implied stored energy instead of a measured beta_tor_norm.
+        the edge temperature scale from the state-implied stored energy instead of a measured one.
         The heating MAGNITUDE is not here, it is the measured power_additional_MW input (build_provider).
         The network only predicts its absorbed fraction, 1 - exp(-softplus x n_e_line_average_1e20 x a):
         a dimensionless optical depth per 1e20 m^-2 of line-integrated density n_e a,
@@ -269,7 +269,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         line_density_1e20_m2 = inputs.n_e_line_average_1e20 * inputs.minor_radius
         return {
             **self.transport_coefficients(nn_transport_out, inputs.minor_radius),
-            **bound_source_coefficients(SOURCE_SHAPE_COEFFICIENT_NAMES, nn_sources_out, inputs.n_e_line_average_1e20, inputs.volume_approx),
+            **bound_source_coefficients(SOURCE_SHAPE_COEFFICIENT_NAMES, nn_sources_out, inputs.n_e_line_average_1e20, inputs.volume_m3),
             "absorption_fraction": 1.0 - jnp.exp(-absorption_opacity * line_density_1e20_m2),
             "current_profile_nu": current_profile_nu,
             **bound_edge_coefficients(
@@ -336,7 +336,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         rho = jnp.array(self.rhogrid)
         ne_floored = jnp.maximum(ne, NE_SEED_FLOOR_20)
         te_floored = jnp.maximum(te, TE_SEED_FLOOR_KEV)
-        energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, rho, inputs.volume_approx)
+        energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, rho, inputs.volume_m3)
         coeffs = self.nn_coefficients(inputs, energy_mhd_MJ)
         te_ic = te_floored.at[-1].set(jnp.squeeze(coeffs["T_e_right_bc"]))
         ne_ic = ne_floored.at[-1].set(jnp.squeeze(coeffs["n_e_right_bc"]))
@@ -357,7 +357,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         rho = jnp.array(self.rhogrid)
         # Profiles at the current time on rhogrid, edge values included
         ne_now, te_now = interp_core_profiles(state.sim_state.core_profiles, self._face_centers, rho)
-        energy_mhd_MJ = energy_mhd_from_profiles(ne_now, te_now, rho, inputs.volume_approx)
+        energy_mhd_MJ = energy_mhd_from_profiles(ne_now, te_now, rho, inputs.volume_m3)
         coeffs = self.nn_coefficients(inputs, energy_mhd_MJ)
         provider = self.build_provider(inputs, coeffs)
 

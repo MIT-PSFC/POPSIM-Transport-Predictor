@@ -121,7 +121,7 @@ def test_env_create_state_per_model_type(transformer_module, sciml_module, torax
     inputs0 = TransportPredictorEnv.create_inputs(obs)
     ne_floored = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
     te_floored = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
-    wtot0 = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs0.volume_approx)
+    wtot0 = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs0.volume_m3)
     coeffs = torax_module.nn_coefficients(inputs0, wtot0)
     np.testing.assert_allclose(te_seeded[-1], scalar(coeffs["T_e_right_bc"]), rtol=1e-6)
     np.testing.assert_allclose(ne_seeded[-1], scalar(coeffs["n_e_right_bc"]), rtol=1e-6)
@@ -273,23 +273,24 @@ def test_collisionality_of_stored_energy_at_equal_temperatures():
     """Collisionality of a stored energy is nu_star at T = W / (3 n V), half of the single-fluid estimate"""
     inputs = Inputs(**INPUT_SCALARS)
     energy_mhd_MJ = 0.15
-    temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, inputs.n_e_line_average_1e20, inputs.volume_approx)
+    temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, inputs.n_e_line_average_1e20, inputs.volume_m3)
     nu_star_expected = plasma_parameters.nu_star(
         temperature_keV, inputs.n_e_line_average_1e20, inputs.q_star, inputs.geometric_axis_r, inputs.minor_radius
     )
-    nu_star_of_energy = inputs.nu_star_from_energy_mhd(energy_mhd_MJ)
+    transport_features = np.asarray(inputs.transport_nn_inputs(energy_mhd_MJ))
+    log_nu_star = transport_features[TRANSPORT_NN_INPUT_NAMES.index("log_nu_star")]
+    te_approx_keV = inputs.te_approx_from_energy_mhd(energy_mhd_MJ)
     # nu* falls as T^-2, so a halving left out or applied twice is a factor of 4
-    np.testing.assert_allclose(nu_star_of_energy, nu_star_expected, rtol=1e-5)
+    np.testing.assert_allclose(np.exp(log_nu_star), nu_star_expected, rtol=1e-5)
+    np.testing.assert_allclose(te_approx_keV, 2.0 * temperature_keV, rtol=1e-6)
 
 
 @requires_sample_data
 def test_normalizer_fit_features():
-    """make_transport_nn_input_normalizer builds an (N, 11) feature matrix
+    """make_transport_nn_input_normalizer builds an (N, N_TRANSPORT_NN_INPUTS) feature matrix
     whose columns match Inputs.transport_nn_inputs evaluated with the
     measured energy_mhd_MJ, drops rows with NaN device index,
     and aligns the populated device to the few-shot target under physics-coral."""
-    assert N_TRANSPORT_NN_INPUTS == 11
-    assert len(TRANSPORT_NN_INPUT_NAMES) == N_TRANSPORT_NN_INPUTS
     assert TRANSPORT_NN_INPUT_NAMES[-1] == "paux_norm"
 
     ds_sample = xr.open_dataset(SAMPLE_DIR / "cmod-low1.nc").isel(shot=slice(0, 40), time_idx=slice(0, 600, 3))
@@ -314,12 +315,10 @@ def test_normalizer_fit_features():
 
     source_vars = (
         "ip_MA",
-        "b0",
         "b_geo",
         "n_e_line_average_1e20",
         "geometric_axis_r",
         "minor_radius",
-        "elongation",
         "elongation_volumetric",
         "triangularity_upper",
         "triangularity_lower",

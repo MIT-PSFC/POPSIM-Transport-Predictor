@@ -65,7 +65,7 @@ def test_torax_inferred_outputs_track_the_state_and_reach_the_transport_network(
     state = TransportPredictorEnv(module=torax_module, domain_adaptation=None).create_state(obs, obs)
     ne_floored = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
     te_floored = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
-    energy_mhd_MJ_profiles = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs.volume_approx)
+    energy_mhd_MJ_profiles = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs.volume_m3)
     _next_state, output = torax_module(state, inputs)
 
     energy_mhd_MJ_pred = float(output.energy_mhd_MJ_pred)
@@ -292,7 +292,7 @@ def test_torax_absorption_fraction_nn(torax_module):
     profile_config = {**ProfilePredictorSciMLTorax.model_init_defaults("sciml-torax-constant"), "geometry_builder": "circular"}
     profile_normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
     profile_module = ProfilePredictorSciMLTorax.init("sciml-torax-constant", profile_config, RHO, profile_normalizer, None)
-    profile_inputs = inputs.to_profile_predictor_inputs(rho=jnp.asarray(RHO), beta_tor_norm=1.5)
+    profile_inputs = inputs.to_profile_predictor_inputs(rho=jnp.asarray(RHO), energy_mhd_MJ=0.15)
     profile_coeffs = profile_module.nn_coefficients(profile_inputs)
     profile_provider = profile_module.build_provider(profile_inputs, profile_coeffs)
     profile_heat = profile_provider(t=0.0).sources["generic_heat"]
@@ -309,7 +309,7 @@ def test_torax_absorbed_power_matches_absorption_fraction(torax_module):
     state = torax_module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
     ne_floored = jnp.maximum(jnp.asarray(NE0), NE_SEED_FLOOR_20)
     te_floored = jnp.maximum(jnp.asarray(TE0), TE_SEED_FLOOR_KEV)
-    energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs.volume_approx)
+    energy_mhd_MJ = energy_mhd_from_profiles(ne_floored, te_floored, jnp.asarray(RHO), inputs.volume_m3)
     coeffs = torax_module.nn_coefficients(inputs, energy_mhd_MJ)
     provider = torax_module.build_provider(inputs, coeffs)
 

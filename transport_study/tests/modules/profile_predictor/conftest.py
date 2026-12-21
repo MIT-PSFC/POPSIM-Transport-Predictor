@@ -1,5 +1,6 @@
 """Shared builders for the TORAX-backed profile predictor tests."""
 
+import numpy as np
 import pytest
 import xarray as xr
 
@@ -9,6 +10,7 @@ from transport_study.modules.profile_predictor.module import N_NN_INPUTS
 from transport_study.modules.profile_predictor.sciml_torax import (
     ProfilePredictorSciMLTorax,
 )
+from transport_study.orchestration.organize_data import add_volumetric_elongation
 from transport_study.profile_transfer.plot_torax_evolution import valid_timesteps
 from transport_study.signals import convert_to_working_units
 from transport_study.tests.sample_data import SAMPLE_DIR
@@ -28,7 +30,10 @@ def sample_timeslices():
 
     def _load(sample_name: str, n_slices: int = 1) -> list[xr.Dataset]:
         ds_sample = xr.open_dataset(SAMPLE_DIR / sample_name)
-        ds = convert_to_working_units(ds_sample)
+        # Double precision, as organize_data loads every store
+        ds_sample = ds_sample.astype(np.float64)
+        ds_working = convert_to_working_units(ds_sample)
+        ds = add_volumetric_elongation(ds_working)
         slices: list[xr.Dataset] = []
         for shot in ds["shot"].values:
             shot_ds = ds.sel(shot=shot)

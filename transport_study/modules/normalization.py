@@ -100,8 +100,7 @@ ENGINEERING_SLOTS = (
     "energy_mhd_MJ",
 )
 # The dimensionless parameters of Verdoolaege et al. 2021 eqs. 1a to 1d, with two changes.
-# The safety factor is q_star without triangularity, which holds the aspect ratio term q_cyl lacks,
-# at the volumetric elongation in place of the areal one of its formula.
+# The safety factor is q_star, which holds the aspect ratio term q_cyl lacks.
 # The power is in stored energies per Bohm time
 DIMENSIONLESS_SLOTS = (
     "q_star",
@@ -195,11 +194,7 @@ def feature_values(
         return {slot: engineering_values[slot] for slot in slots}
     volume_m3 = plasma_parameters.volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric)
     temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, n_e_line_average_1e20, volume_m3)
-    no_triangularity = jnp.zeros_like(elongation_volumetric)
-    # q_star is written for the areal elongation, the volumetric one stands in for it
-    q_star = plasma_parameters.q_star(
-        ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric, no_triangularity, no_triangularity
-    )
+    q_star = plasma_parameters.q_star(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric)
     epsilon = plasma_parameters.inverse_aspect_ratio(minor_radius, geometric_axis_r)
     rho_star_percent = plasma_parameters.rho_star_percent(temperature_keV, b_geo, minor_radius, DEUTERIUM_MASS_NUMBER)
     nu_star = plasma_parameters.nu_star(temperature_keV, n_e_line_average_1e20, q_star, geometric_axis_r, minor_radius)

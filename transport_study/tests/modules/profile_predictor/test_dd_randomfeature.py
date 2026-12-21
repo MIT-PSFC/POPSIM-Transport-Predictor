@@ -62,13 +62,12 @@ def make_module():
 def _inputs() -> Inputs:
     return Inputs(
         ip_MA=1.0,
-        b0=5.56,
         b_geo=5.4,
-        beta_tor_norm=1.2,
+        energy_mhd_MJ=0.13,
         n_e_line_average_1e20=1.5,
         geometric_axis_r=0.68,
         minor_radius=0.22,
-        elongation=1.6,
+        elongation_volumetric=1.5,
         triangularity_upper=0.4,
         triangularity_lower=0.5,
         rho=jnp.asarray(RHO_GRID),
@@ -91,7 +90,7 @@ def test_reservoir_spectral_radius(make_module):
 
 def test_reservoir_state_deterministic_and_input_sensitive(make_module):
     module = make_module()
-    x1 = jnp.arange(10, dtype=jnp.float32) * 0.1
+    x1 = jnp.arange(N_NN_INPUTS, dtype=jnp.float32) * 0.1
     x2 = x1 + 0.5
     assert jnp.allclose(module.reservoir_state(x1), module.reservoir_state(x1))
     assert not jnp.allclose(module.reservoir_state(x1), module.reservoir_state(x2))

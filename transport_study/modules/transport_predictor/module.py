@@ -10,14 +10,13 @@ import numpy as np
 import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, no_save_field
-from popsim.math_utils import identity_clamp, safe_log
+from popsim.math_utils import identity_clamp
 from popsim.ml.dataloading import HISTORY_VALID_VAR, HISTORY_VAR_SUFFIX
 from popsim.ml.envs import ModuleTrainingEnv
 from popsim.simulate import StepperType
 from scipy.constants import eV
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
-from transport_study.modules import plasma_parameters
 from transport_study.modules.attention_block import (
     input_history_rows,
     last_history_rows,
@@ -38,7 +37,6 @@ from transport_study.modules.power_balance.module import PowerBalance
 # Inputs, and a from-import alias makes ruff and isort fight over sorting
 from transport_study.modules.profile_predictor import module as profile_predictor_module
 from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
     NN_INPUT_NAMES,
 )
 from transport_study.modules.torax_common import TAU_REF_S
@@ -59,24 +57,21 @@ MIN_W_MJ = 3e-3
 # so an electron-only W would put the run-time beta features at about half the fitted distribution.
 TOTAL_TO_ELECTRON_PRESSURE = 2.0
 
-# The 10 profile predictor feature slots plus one aux power feature
-N_TRANSPORT_NN_INPUTS = N_NN_INPUTS + 1
-
 # Names of the transport_nn_inputs slots, in order.
 # The beta-derived slots keep the profile predictor's names even though they come from Wtot here
 TRANSPORT_NN_INPUT_NAMES = (*NN_INPUT_NAMES, "paux_norm")
+# The profile predictor feature slots plus one aux power feature
+N_TRANSPORT_NN_INPUTS = len(TRANSPORT_NN_INPUT_NAMES)
 
 # The physical inputs every transport predictor model consumes (the TRB adds ds_source_idx itself).
 # Normalization happens inside the modules.
-# There is deliberately no beta_tor_norm, beta quantities come from the evolving state Wtot.
+# There is deliberately no stored energy, beta quantities come from the evolving state Wtot.
 TRANSPORT_INPUT_VARS = (
     "ip_MA",
-    "b0",
     "b_geo",
     "n_e_line_average_1e20",
     "geometric_axis_r",
     "minor_radius",
-    "elongation",
     "elongation_volumetric",
     "triangularity_upper",
     "triangularity_lower",
@@ -94,57 +89,24 @@ MEASURED_HISTORY_VARS = ("n_e_1e20", "t_e_keV", *TRANSPORT_INPUT_VARS)
 class Inputs(profile_predictor_module.DerivedPlasmaParameters):
     """Inputs to the transport predictor module.
 
-    Union of the profile predictor and power balance input sets, minus beta_tor_norm:
-    the stored energy is part of the predicted state, so every beta-derived
-    quantity is computed from the state stored energy via the *_from_energy_mhd methods
-    instead of a prescribed input.
-    Those use the store's own betan formula with volume_approx as the volume,
-    where the store used the reconstruction volume,
-    so a measured energy_mhd_MJ does not give back the store's beta_tor_norm exactly.
+    Union of the profile predictor and power balance input sets, minus the stored energy:
+    it is part of the predicted state, so every beta-derived quantity is computed from the energy of the state.
     """
 
     ip_MA: float  # Plasma current [MA]
-    b0: float  # Vacuum toroidal field at r0, the one IMAS normalizes beta_tor_norm with [T]
     b_geo: float  # Vacuum toroidal field at the geometric axis [T]
     n_e_line_average_1e20: float  # Line-averaged electron density [10^20 m^-3]
     geometric_axis_r: float  # Geometric major radius [m]
     minor_radius: float  # Minor radius [m]
-    elongation: float  # Elongation of the LCFS
-    elongation_volumetric: float  # Elongation of the plasma volume, V / (2 pi^2 R a^2), read by the power balance submodule
+    elongation_volumetric: float  # Elongation of the plasma volume, V / (2 pi^2 R a^2)
     triangularity_upper: float  # Upper triangularity
     triangularity_lower: float  # Bottom triangularity
     power_additional_MW: float  # Auxiliary heating power [MW]
     ds_source_idx: float  # Device index selecting per-device normalization statistics
 
-    def beta_tor_norm_from_energy_mhd(self, energy_mhd_MJ: ArrayLike) -> ArrayLike:
-        """IMAS beta_tor_norm of a stored energy through the store's own formula, volume_approx as the volume."""
-        return plasma_parameters.beta_tor_norm_from_energy_mhd_MJ(
-            energy_mhd_MJ,
-            self.volume_approx,
-            self.minor_radius,
-            self.b0,
-            self.ip_MA,
-        )
-
-    def beta_from_energy_mhd(self, energy_mhd_MJ: ArrayLike) -> ArrayLike:
-        """Toroidal beta as a fraction of a stored energy."""
-        beta_tor_norm = self.beta_tor_norm_from_energy_mhd(energy_mhd_MJ)
-        return self.beta_tor_of(beta_tor_norm)
-
-    def te_approx_from_energy_mhd(self, energy_mhd_MJ: ArrayLike) -> ArrayLike:
-        """Single-fluid temperature estimate <p> / n_e [keV] of a stored energy."""
-        beta_tor = self.beta_from_energy_mhd(energy_mhd_MJ)
-        return self.te_approx_of(beta_tor)
-
-    def nu_star_from_energy_mhd(self, energy_mhd_MJ: ArrayLike) -> ArrayLike:
-        te_approx_keV = self.te_approx_from_energy_mhd(energy_mhd_MJ)
-        return self.nu_star_of(te_approx_keV)
-
     def transport_nn_inputs(self, energy_mhd_MJ: ArrayLike) -> Array:
-        # The 10 profile predictor feature slots in the same order, with every
-        # beta-derived entry computed from the state Wtot instead of a measured
-        # beta_tor_norm, plus a dimensionless aux power feature: P_aux over the
-        # Wtot / TAU_REF_S power scale, log1p compressed.
+        # The profile predictor feature slots in the same order, at the state Wtot instead of a measured one,
+        # plus a dimensionless aux power feature: P_aux over the Wtot / TAU_REF_S power scale, log1p compressed.
         #
         # Every other slot is a ratio of co-varying controlled quantities and so
         # stays bounded. This one divides an INDEPENDENT external input (P_aux)
@@ -156,22 +118,8 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
         # the slot originally carried no log at all.
         W_safe = jnp.maximum(energy_mhd_MJ, MIN_W_MJ)
         paux_norm = jnp.log1p(TAU_REF_S * self.power_additional_MW / W_safe)
-        inp_array = jnp.array(
-            [
-                self.beta_from_energy_mhd(W_safe),
-                self.q_star,
-                self.epsilon,
-                self.fGW,
-                self.aB0,
-                self.beta_tor_norm_from_energy_mhd(W_safe),
-                self.elongation,
-                self.triangularity_upper,
-                self.triangularity_lower,
-                safe_log(self.nu_star_from_energy_mhd(W_safe)),
-                paux_norm,
-            ]
-        )
-        return inp_array
+        shared_features = self.shared_nn_inputs(W_safe)
+        return jnp.array([*shared_features, paux_norm])
 
     def to_power_balance_inputs(self) -> InputNormalizer.Inputs:
         return PowerBalance.Inputs(
@@ -185,39 +133,21 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
             ds_source_idx=self.ds_source_idx,
         )
 
-    def to_profile_predictor_inputs(self, rho: Array, beta_tor_norm: ArrayLike) -> "profile_predictor_module.Inputs":
-        """Profile predictor inputs. beta_tor_norm is required because it is not a
-        measured input here, callers derive it from the state Wtot."""
+    def to_profile_predictor_inputs(self, rho: Array, energy_mhd_MJ: ArrayLike) -> "profile_predictor_module.Inputs":
+        """Build the profile predictor inputs at the stored energy of the state, which is no input here"""
         return profile_predictor_module.Inputs(
             ip_MA=self.ip_MA,
-            b0=self.b0,
             b_geo=self.b_geo,
-            beta_tor_norm=beta_tor_norm,
+            energy_mhd_MJ=energy_mhd_MJ,
             n_e_line_average_1e20=self.n_e_line_average_1e20,
             geometric_axis_r=self.geometric_axis_r,
             minor_radius=self.minor_radius,
-            elongation=self.elongation,
+            elongation_volumetric=self.elongation_volumetric,
             triangularity_upper=self.triangularity_upper,
             triangularity_lower=self.triangularity_lower,
             ds_source_idx=self.ds_source_idx,
             rho=rho,
         )
-
-
-# Inputs fields transport_nn_input_matrix reads from a dataset
-_TRANSPORT_NN_INPUT_MATRIX_VARS = (
-    "ip_MA",
-    "b0",
-    "b_geo",
-    "n_e_line_average_1e20",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation",
-    "elongation_volumetric",
-    "triangularity_upper",
-    "triangularity_lower",
-    "power_additional_MW",
-)
 
 
 def transport_nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
@@ -227,8 +157,8 @@ def transport_nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
     (at runtime the modules use the state-implied Wtot instead).
     The profile predictor's counterpart is module.nn_input_matrix.
     """
-    columns = flat_columns(ds, _TRANSPORT_NN_INPUT_MATRIX_VARS)
-    input_columns = dict(zip(_TRANSPORT_NN_INPUT_MATRIX_VARS, columns.T, strict=True))
+    columns = flat_columns(ds, TRANSPORT_INPUT_VARS)
+    input_columns = dict(zip(TRANSPORT_INPUT_VARS, columns.T, strict=True))
     energy_mhd_MJ = flat_columns(ds, ["energy_mhd_MJ"])[:, 0]
     # ds_source_idx is unused by transport_nn_inputs
     inputs = Inputs(**input_columns, ds_source_idx=np.zeros(len(columns)))
@@ -236,7 +166,7 @@ def transport_nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
 
 
 def make_transport_nn_input_normalizer(method: str, fit_ds: xr.Dataset | None, n_devices: int, target_idx: int) -> FeatureNormalizer:
-    """Build the per-device stat stage over the 11 transport features.
+    """Build the per-device stat stage over the transport features.
 
     method is one of FEATURE_NORMALIZATIONS, mapped to its stat stage.
     Thin wrapper around normalization.make_feature_normalizer (which holds the
@@ -402,7 +332,7 @@ class TransportPredictorDataDriven(TransportPredictor):
     # Fields of the class that hold its trained layers, every other float leaf stays frozen
     TRAINED_FIELDS: ClassVar[tuple[str, ...]]
 
-    # Per-device stat stage (CORAL or z-score) over the 11 transport_nn_inputs
+    # Per-device stat stage (CORAL or z-score) over the transport_nn_inputs
     # Frozen like every normalizer, trainable_leaves never includes it
     normalizer: FeatureNormalizer
     rhogrid: tuple = eqx.field(static=True)
@@ -410,7 +340,7 @@ class TransportPredictorDataDriven(TransportPredictor):
     def step_features(self, ne: Array, te: Array, inputs: Inputs) -> tuple[Array, ArrayLike]:
         """Normalized transport features of a step and the stored energy [MJ] its profiles imply, which drives every beta-derived feature"""
         rho = jnp.array(self.rhogrid)
-        energy_mhd_MJ = energy_mhd_from_profiles(ne, te, rho, inputs.volume_approx)
+        energy_mhd_MJ = energy_mhd_from_profiles(ne, te, rho, inputs.volume_m3)
         transport_nn_inputs = inputs.transport_nn_inputs(energy_mhd_MJ)
         features = self.normalizer(transport_nn_inputs, inputs.ds_source_idx)
         return features, energy_mhd_MJ
@@ -517,12 +447,10 @@ class TransportPredictorEnv(ModuleTrainingEnv):
         inputs = variable_arrays(inputs)
         return Inputs(
             ip_MA=inputs["ip_MA"],
-            b0=inputs["b0"],
             b_geo=inputs["b_geo"],
             n_e_line_average_1e20=inputs["n_e_line_average_1e20"],
             geometric_axis_r=inputs["geometric_axis_r"],
             minor_radius=inputs["minor_radius"],
-            elongation=inputs["elongation"],
             elongation_volumetric=inputs["elongation_volumetric"],
             triangularity_upper=inputs["triangularity_upper"],
             triangularity_lower=inputs["triangularity_lower"],

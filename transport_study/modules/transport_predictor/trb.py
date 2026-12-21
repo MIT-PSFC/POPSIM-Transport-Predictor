@@ -49,7 +49,7 @@ def _sciml_submodules(train_dl: DataLoader, model_init_config: dict) -> tuple:
     The skeletons come from the submodules' own TRBs under skip_data_init,
     and the power balance one is a whole PowerBalanceEnv, as its case checkpointed.
     The profile skeleton could not take its data-driven init anyway:
-    the transport dataloader carries no measured beta_tor_norm and no shape variables,
+    the transport dataloader carries no stored energy among the inputs and no shape variables,
     and the restore overwrites every leaf with the weights fitted on the profile study's own data.
     A skip_data_init model_init_config gets the unrestored skeletons, its caller restores them (see trb_utils.module_build_config).
     """
@@ -91,7 +91,7 @@ class TransportPredictorTRB(TrainRunBuilder):
         model_class = MODEL_CLASS_BY_TYPE[model_type]
         normalizer = None
         if model_class.NORMALIZES_INPUTS:
-            # Stat stage (CORAL or z-score) on the 11 transport features
+            # Stat stage (CORAL or z-score) on the transport features
             normalizer = make_transport_nn_input_normalizer(
                 build_config["data_normalization"],
                 normalizer_fit_dataset(train_dl, build_config),

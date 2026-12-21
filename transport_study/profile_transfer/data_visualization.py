@@ -5,7 +5,7 @@ from transport_study.orchestration.data_visualization import DataVisualizationBa
 
 class DataVisualization(DataVisualizationBase):
     STUDY_TYPE: ClassVar[str] = "profile_transfer"
-    # The profile models normalize 10 dimensionless nn_inputs, not the power balance inputs,
+    # The profile models normalize the dimensionless nn_inputs, not the power balance inputs,
     # so the physics plots show that feature space
     FEATURE_SPACE: ClassVar[str] = "profile"
 
@@ -18,24 +18,24 @@ class DataVisualization(DataVisualizationBase):
             ["ip_MA", "energy_mhd_MJ"],
             ["geometric_axis_r", "minor_radius"],
             ["n_e_line_average_1e20", "b_geo"],
-            ["beta_tor_norm", "elongation"],
+            ["triangularity_upper", "elongation_volumetric"],
         ],
         ("physics", "none"): [
-            ["beta", "beta_tor_norm"],
+            ["beta_t_percent", "beta_n"],
             ["q_star", "epsilon"],
-            ["f_G", "aB0"],
-            ["log_nu_star", "elongation"],
+            ["f_G", "log_nu_star"],
+            ["triangularity_upper", "elongation_volumetric"],
         ],
         ("physics", "coral"): [
-            ["beta_coral", "beta_tor_norm_coral"],
+            ["beta_t_percent_coral", "beta_n_coral"],
             ["q_star_coral", "epsilon_coral"],
-            ["f_G_coral", "aB0_coral"],
-            ["log_nu_star_coral", "elongation_coral"],
+            ["f_G_coral", "log_nu_star_coral"],
+            ["triangularity_upper_coral", "elongation_volumetric_coral"],
         ],
         ("physics", "zscore-local"): [
-            ["beta_z", "beta_tor_norm_z"],
+            ["beta_t_percent_z", "beta_n_z"],
             ["q_star_z", "epsilon_z"],
-            ["f_G_z", "aB0_z"],
-            ["log_nu_star_z", "elongation_z"],
+            ["f_G_z", "log_nu_star_z"],
+            ["triangularity_upper_z", "elongation_volumetric_z"],
         ],
     }

@@ -53,7 +53,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"reservoir_size": 1}
 
     nn: RtdMLP  # Trainable linear readout
-    w_in: Array  # Fixed random input weights (reservoir_size, 10)
+    w_in: Array  # Fixed random input weights (reservoir_size, N_NN_INPUTS)
     w_res: Array  # Fixed random recurrent weights (reservoir_size, reservoir_size)
     res_bias: Array  # Fixed random bias (reservoir_size,)
     n_steps: int = eqx.field(static=True)  # Reservoir update iterations before readout

@@ -35,7 +35,7 @@ TORAX_MODEL_LABELS = {
 
 
 # Reference confinement time [s] anchoring the NN aux-heating and fueling scales
-# P_aux_total is a bounded fraction of w_approx / TAU_REF
+# P_aux_total is a bounded fraction of energy_mhd_MJ / TAU_REF
 # S_total a softplus multiple of particle_inventory / TAU_REF
 TAU_REF_S = 0.05
 
@@ -63,6 +63,8 @@ def build_circular_geometry_jax(
 
     Mirrors _build_circular_geometry from torax but uses jnp.* so that
     R_major, a_minor, B_0, elongation_LCFS remain JAX-traced through the geometry construction.
+    The volume at the LCFS is 2 pi^2 R_major a_minor^2 elongation_LCFS,
+    so the volumetric elongation in place of elongation_LCFS gives the plasma volume of the reconstruction.
     """
     rho_face_norm = jnp.array(face_centers)
     rho_norm = torax_geometry.face_to_cell(rho_face_norm)
@@ -189,6 +191,7 @@ def build_circular_geometry_jax(
 # rectangle rule is spectrally accurate for smooth periodic integrands, 64
 # points is overkill-safe and cheap (geometry built once per sample)
 _MILLER_NTHETA = 64
+_MILLER_THETA = np.linspace(0.0, 2.0 * np.pi, _MILLER_NTHETA, endpoint=False)
 
 # Surfaces on the uniform midplane-radius grid the Miller builder inverts the toroidal-flux label on.
 # Linear interpolation of the inverse on 257 points is accurate to ~1e-6 in the surface radius
@@ -211,9 +214,14 @@ def miller_shape_coefficients(inputs, energy_mhd_MJ: ArrayLike) -> dict:
       shafranov_shift_norm: outward shift of the magnetic axis from the LCFS center over the minor radius
     Any Inputs with the 0D shape fields, with the stored energy the beta_p of the shift comes from.
     """
-    beta_poloidal = plasma_parameters.beta_poloidal(
-        energy_mhd_MJ, inputs.volume_approx, inputs.ip_MA, inputs.minor_radius, inputs.elongation
+    elongation_lcfs = _miller_lcfs_elongation(
+        inputs.geometric_axis_r,
+        inputs.minor_radius,
+        inputs.elongation_volumetric,
+        inputs.triangularity_upper,
+        inputs.triangularity_lower,
     )
+    beta_poloidal = plasma_parameters.beta_poloidal(energy_mhd_MJ, inputs.volume_m3, inputs.ip_MA, inputs.minor_radius, elongation_lcfs)
     shift_norm = 0.5 * inputs.epsilon * (beta_poloidal + 0.5 * SHAFRANOV_INTERNAL_INDUCTANCE)
     return {
         "axis_elongation_fraction": jnp.full((1,), AXIS_ELONGATION_FRACTION),
@@ -284,6 +292,57 @@ def _miller_contour(shape: _MillerShape, rn_col: jax.Array) -> tuple[jax.Array, 
     return R, Jp, dR_dt, dZ_dt
 
 
+def _miller_enclosed_volume(R: jax.Array, dZ_dt: jax.Array) -> jax.Array:
+    """Volume inside each contour, by Green's theorem the loop integral of pi R^2 dZ"""
+    w_theta = 2.0 * jnp.pi / R.shape[1]
+    return jnp.pi * jnp.sum(R**2 * dZ_dt, axis=1) * w_theta
+
+
+def _miller_edge_triangularity(triangularity_upper: jax.Array, triangularity_lower: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Mean and half difference of the upper and lower LCFS triangularity, each clipped for arcsin safety
+
+    |delta| <= 0.9 everywhere keeps 1 - delta^2 >= 0.19 and avoids self-intersecting contours.
+    """
+    triangularity_upper_c = jnp.clip(triangularity_upper, -0.9, 0.9)
+    triangularity_lower_c = jnp.clip(triangularity_lower, -0.9, 0.9)
+    delta_mean = 0.5 * (triangularity_upper_c + triangularity_lower_c)
+    delta_diff = 0.5 * (triangularity_upper_c - triangularity_lower_c)
+    return delta_mean, delta_diff
+
+
+def _miller_lcfs_elongation(
+    R_major: jax.Array,
+    a_minor: jax.Array,
+    elongation_volumetric: jax.Array,
+    triangularity_upper: jax.Array,
+    triangularity_lower: jax.Array,
+) -> jax.Array:
+    """Elongation of the Miller LCFS contour that encloses the plasma volume V = 2 pi^2 R_major a_minor^2 elongation_volumetric
+
+    The height of the contour, Z = kappa a_minor sin(theta), is linear in kappa and its R does not depend on kappa,
+    so the enclosed volume is linear in kappa too and kappa = V / V(kappa = 1).
+    It equals the volumetric elongation without triangularity, and is above it for a D shape.
+    """
+    delta_mean, delta_diff = _miller_edge_triangularity(triangularity_upper, triangularity_lower)
+    # At rn = 1 the contour holds neither the axis shift, the axis elongation, nor the triangularity exponent
+    shape_unit_elongation = _MillerShape(
+        R_major=R_major,
+        a_minor=a_minor,
+        F=jnp.ones(()),
+        elongation_excess=jnp.zeros(()),
+        axis_elongation_fraction=jnp.ones(()),
+        shift=jnp.zeros(()),
+        delta_mean=delta_mean,
+        delta_diff=delta_diff,
+        delta_exponent=1.0,
+        theta=jnp.array(_MILLER_THETA),
+    )
+    R, _, _, dZ_dt = _miller_contour(shape_unit_elongation, jnp.ones((1, 1)))
+    volume_unit_elongation = _miller_enclosed_volume(R, dZ_dt)[0]
+    volume_plasma = plasma_parameters.volume_elliptic_torus(R_major, a_minor, elongation_volumetric)
+    return volume_plasma / volume_unit_elongation
+
+
 def _miller_enclosed_flux(shape: _MillerShape, rn_1d: jax.Array) -> jax.Array:
     """Vacuum toroidal flux F * int dA / R inside each surface, by Green's theorem the loop integral of ln(R) dZ."""
     R, _, _, dZ_dt = _miller_contour(shape, rn_1d[:, None])
@@ -302,8 +361,7 @@ def _miller_metrics(shape: _MillerShape, rho_norm_1d: jax.Array, rho_norm_label:
     # Exact contour for integral quantities,
     # all vanish at the axis without division so no floor is needed
     R, _, _, dZ_dt = _miller_contour(shape, rn_col)
-    # Green's theorem over the closed contour, exact for this shape
-    volume = jnp.pi * jnp.sum(R**2 * dZ_dt, axis=1) * w_theta
+    volume = _miller_enclosed_volume(R, dZ_dt)
     area = jnp.sum(R * dZ_dt, axis=1) * w_theta
     # Floored contour for flux-surface averages and flux-derivative ratios,
     # all degree-0 homogeneous in r near the axis so a tiny floor evaluates the correct limit instead of 0/0
@@ -348,7 +406,7 @@ def build_miller_geometry_jax(
     R_major: jax.Array,
     a_minor: jax.Array,
     B_0: jax.Array,
-    elongation_LCFS: jax.Array,
+    elongation_volumetric: jax.Array,
     triangularity_upper: jax.Array,
     triangularity_lower: jax.Array,
     axis_elongation_fraction: jax.Array,
@@ -364,11 +422,13 @@ def build_miller_geometry_jax(
 
         R = R0(rn) + r*cos(theta + arcsin(delta)*sin(theta)),   Z = kappa(rn)*r*sin(theta)
         R0(rn) = R_major + shift*(1 - rn**2)
-        kappa(rn) = 1 + (elongation_LCFS - 1)*(f + (1 - f)*rn**2)
+        kappa(rn) = 1 + (elongation_lcfs - 1)*(f + (1 - f)*rn**2)
         delta(rn, theta) = rn**p * (delta_mean + delta_diff*sin(theta))
 
     where rn = r / a_minor is the midplane half-width, R_major the LCFS center, shift = shafranov_shift_norm*a_minor,
     f = axis_elongation_fraction and p = delta_exponent.
+    elongation_lcfs is the one at which the LCFS encloses 2 pi^2 R_major a_minor^2 elongation_volumetric (_miller_lcfs_elongation),
+    so both geometry builders hold the plasma volume of the reconstruction.
     The sin(theta) blend gives exactly triangularity_upper at the top, triangularity_lower at the bottom, and their mean at the midplane.
     Flux-surface metrics come from poloidal quadrature with closed-form contour derivatives.
     The toroidal field model is vacuum (B = B_0*R_major/R with F = R_major*B_0), so gm4 = <R^2>/F^2 and gm5 = F^2*<1/R^2>.
@@ -383,21 +443,19 @@ def build_miller_geometry_jax(
     rho_norm = torax_geometry.face_to_cell(rho_face_norm)
     rho_hires_norm = jnp.array(rho_hires_norm_np)
 
-    # Clip triangularities for arcsin safety,
-    # |delta| <= 0.9 everywhere keeps 1 - delta^2 >= 0.19 and avoids self-intersecting contours
-    triangularity_upper_c = jnp.clip(triangularity_upper, -0.9, 0.9)
-    triangularity_lower_c = jnp.clip(triangularity_lower, -0.9, 0.9)
+    delta_mean, delta_diff = _miller_edge_triangularity(triangularity_upper, triangularity_lower)
+    elongation_lcfs = _miller_lcfs_elongation(R_major, a_minor, elongation_volumetric, triangularity_upper, triangularity_lower)
     shape = _MillerShape(
         R_major=R_major,
         a_minor=a_minor,
         F=R_major * B_0,
-        elongation_excess=elongation_LCFS - 1.0,
+        elongation_excess=elongation_lcfs - 1.0,
         axis_elongation_fraction=axis_elongation_fraction,
         shift=shafranov_shift_norm * a_minor,
-        delta_mean=0.5 * (triangularity_upper_c + triangularity_lower_c),
-        delta_diff=0.5 * (triangularity_upper_c - triangularity_lower_c),
+        delta_mean=delta_mean,
+        delta_diff=delta_diff,
         delta_exponent=delta_exponent,
-        theta=jnp.array(np.linspace(0.0, 2.0 * np.pi, _MILLER_NTHETA, endpoint=False)),
+        theta=jnp.array(_MILLER_THETA),
     )
 
     # Normalized toroidal flux radius of every surface on the label grid, with a safe sqrt at the axis where Phi = 0
@@ -742,6 +800,7 @@ def build_geometry(
 ) -> torax_geometry.Geometry:
     """Build the JAX-differentiable per-sample geometry of inputs (any Inputs with the shape fields), circular or miller.
 
+    Both builders take the volumetric elongation and enclose the plasma volume of the reconstruction.
     The miller builder reads its shape-profile coefficients from coeffs (geometry_shape_coefficients).
     """
     face_centers_np = np.array(face_centers)
@@ -751,7 +810,7 @@ def build_geometry(
             R_major=inputs.geometric_axis_r,
             a_minor=inputs.minor_radius,
             B_0=inputs.b_geo,
-            elongation_LCFS=inputs.elongation,
+            elongation_volumetric=inputs.elongation_volumetric,
             triangularity_upper=inputs.triangularity_upper,
             triangularity_lower=inputs.triangularity_lower,
             axis_elongation_fraction=jnp.squeeze(coeffs["axis_elongation_fraction"]),
@@ -765,7 +824,7 @@ def build_geometry(
             R_major=inputs.geometric_axis_r,
             a_minor=inputs.minor_radius,
             B_0=inputs.b_geo,
-            elongation_LCFS=inputs.elongation,
+            elongation_LCFS=inputs.elongation_volumetric,
             face_centers=face_centers_np,
             rho_hires_norm_np=rho_hires_norm_np,
         )

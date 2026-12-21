@@ -23,41 +23,42 @@ from transport_study.modules.normalization import (
     make_feature_normalizer,
 )
 
-# Size of the dimensionless nn_inputs feature vector every profile model consumes
-N_NN_INPUTS = 10
-
-# Names of the nn_inputs slots, in order (see Inputs.nn_inputs).
+# Names of the nn_inputs slots, in order (see DerivedPlasmaParameters.shared_nn_inputs).
 # The data visualization plots these, so it shows exactly the feature space the models consume
 NN_INPUT_NAMES = (
-    "beta",
+    "beta_t_percent",
     "q_star",
     "epsilon",
     "f_G",
-    "aB0",
-    "beta_tor_norm",
-    "elongation",
+    "beta_n",
+    "elongation_volumetric",
     "triangularity_upper",
     "triangularity_lower",
     "log_nu_star",
 )
+# Size of the dimensionless nn_inputs feature vector every profile model consumes
+N_NN_INPUTS = len(NN_INPUT_NAMES)
 
-# Dataset variables Inputs.nn_inputs is derived from
-NN_INPUT_SOURCE_VARS = (
+# Dataset variables a profile model takes as inputs
+PROFILE_INPUT_VARS = (
     "ip_MA",
-    "b0",
     "b_geo",
-    "beta_tor_norm",
+    "energy_mhd_MJ",
     "n_e_line_average_1e20",
     "geometric_axis_r",
     "minor_radius",
-    "elongation",
+    "elongation_volumetric",
     "triangularity_upper",
     "triangularity_lower",
 )
 
 
 class DerivedPlasmaParameters:
-    """Dimensionless parameters shared by the profile and transport Inputs, which both carry the fields read here."""
+    """Parameters shared by the profile and transport Inputs, which both carry the fields read here
+
+    Those that follow the stored energy take it as an argument:
+    the profile predictor reads the measured one, and a transport model the one its state implies.
+    """
 
     @property
     def epsilon(self):
@@ -65,55 +66,52 @@ class DerivedPlasmaParameters:
 
     @property
     def q_star(self):
-        return plasma_parameters.q_star(
-            self.ip_MA,
-            self.b_geo,
-            self.geometric_axis_r,
-            self.minor_radius,
-            self.elongation,
-            self.triangularity_upper,
-            self.triangularity_lower,
-        )
+        return plasma_parameters.q_star(self.ip_MA, self.b_geo, self.geometric_axis_r, self.minor_radius, self.elongation_volumetric)
 
     @property
     def fGW(self):
         return plasma_parameters.greenwald_fraction(self.n_e_line_average_1e20, self.ip_MA, self.minor_radius)
 
     @property
-    def aB0(self):
-        return plasma_parameters.a_b0(self.minor_radius, self.b_geo)
+    def volume_m3(self):
+        """Plasma volume [m^3] of the reconstruction, which defines the volumetric elongation"""
+        return plasma_parameters.volume_elliptic_torus(self.geometric_axis_r, self.minor_radius, self.elongation_volumetric)
 
-    @property
-    def volume_approx(self):
-        return plasma_parameters.volume_approx(self.geometric_axis_r, self.minor_radius, self.elongation)
+    def te_approx_from_energy_mhd(self, energy_mhd_MJ: ArrayLike) -> ArrayLike:
+        """Single-fluid temperature estimate <p> / n_e [keV] of a stored energy, twice the temperature at T_e = T_i"""
+        temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, self.n_e_line_average_1e20, self.volume_m3)
+        return 2.0 * temperature_keV
 
-    def beta_tor_of(self, beta_tor_norm: ArrayLike) -> ArrayLike:
-        """Toroidal beta as a fraction, from the IMAS percent beta_tor_norm with b0 at r0."""
-        return plasma_parameters.beta_tor_from_beta_tor_norm(beta_tor_norm, self.ip_MA, self.minor_radius, self.b0)
-
-    def te_approx_of(self, beta_tor: ArrayLike) -> ArrayLike:
-        """Single-fluid temperature estimate <p> / n_e [keV] of a toroidal beta."""
-        return plasma_parameters.te_approx_keV(beta_tor, self.b0, self.n_e_line_average_1e20)
-
-    def nu_star_of(self, te_approx_keV: ArrayLike) -> ArrayLike:
-        """Collisionality at a single-fluid temperature estimate <p> / n_e [keV], twice the temperature at T_e = T_i
-
-        The safety factor is q_star of the LCFS shape, where Verdoolaege et al. 2021 take q_cyl.
-        """
-        temperature_keV = te_approx_keV / 2.0
-        return plasma_parameters.nu_star(temperature_keV, self.n_e_line_average_1e20, self.q_star, self.geometric_axis_r, self.minor_radius)
+    def shared_nn_inputs(self, energy_mhd_MJ: ArrayLike) -> list[ArrayLike]:
+        """Dimensionless features of a stored energy, in the order of NN_INPUT_NAMES"""
+        volume_m3 = self.volume_m3
+        q_star = self.q_star
+        beta_t_percent = plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, self.b_geo)
+        beta_n = plasma_parameters.beta_n(energy_mhd_MJ, volume_m3, self.minor_radius, self.b_geo, self.ip_MA)
+        temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, self.n_e_line_average_1e20, volume_m3)
+        nu_star = plasma_parameters.nu_star(temperature_keV, self.n_e_line_average_1e20, q_star, self.geometric_axis_r, self.minor_radius)
+        return [
+            beta_t_percent,
+            q_star,
+            self.epsilon,
+            self.fGW,
+            beta_n,
+            self.elongation_volumetric,
+            self.triangularity_upper,
+            self.triangularity_lower,
+            safe_log(nu_star),
+        ]
 
 
 @chex.dataclass
 class Inputs(DerivedPlasmaParameters):
     ip_MA: float  # Plasma current [MA]
-    b0: float  # Vacuum toroidal field at r0, the one IMAS normalizes beta_tor_norm with [T]
     b_geo: float  # Vacuum toroidal field at the geometric axis [T]
-    beta_tor_norm: float  # Normalized beta [-]
+    energy_mhd_MJ: float  # Stored energy of the equilibrium reconstruction, fast ions included [MJ]
     n_e_line_average_1e20: float  # line-averaged electron density [10^20 m^-3]
     geometric_axis_r: float  # Geometric major radius [m]
     minor_radius: float  # Minor radius [m]
-    elongation: float  # Elongation [-]
+    elongation_volumetric: float  # Elongation of the plasma volume, V / (2 pi^2 R a^2) [-]
     triangularity_upper: float  # Upper triangularity [-]
     triangularity_lower: float  # Bottom triangularity [-]
     ds_source_idx: float  # Device index selecting per-device normalization statistics
@@ -125,13 +123,12 @@ class Inputs(DerivedPlasmaParameters):
     def from_dataset(cls, ds: xr.Dataset, rho: Array) -> "Inputs":
         return cls(
             ip_MA=ds["ip_MA"].data,
-            b0=ds["b0"].data,
             b_geo=ds["b_geo"].data,
-            beta_tor_norm=ds["beta_tor_norm"].data,
+            energy_mhd_MJ=ds["energy_mhd_MJ"].data,
             n_e_line_average_1e20=ds["n_e_line_average_1e20"].data,
             geometric_axis_r=ds["geometric_axis_r"].data,
             minor_radius=ds["minor_radius"].data,
-            elongation=ds["elongation"].data,
+            elongation_volumetric=ds["elongation_volumetric"].data,
             triangularity_upper=ds["triangularity_upper"].data,
             triangularity_lower=ds["triangularity_lower"].data,
             ds_source_idx=ds["ds_source_idx"].data,
@@ -139,67 +136,10 @@ class Inputs(DerivedPlasmaParameters):
         )
 
     @property
-    def beta(self):
-        """Toroidal beta as a fraction of the measured beta_tor_norm."""
-        return self.beta_tor_of(self.beta_tor_norm)
-
-    @property
-    def te_approx(self):
-        """Single-fluid temperature estimate <p> / n_e [keV]."""
-        return self.te_approx_of(self.beta)
-
-    @property
-    def w_approx(self):
-        """Stored energy [MJ] of beta_tor_norm through the store's own inverse, with volume_approx as the volume.
-
-        The store's betan used the reconstruction volume,
-        so this carries the volume_approx / reconstruction volume ratio.
-        """
-        return plasma_parameters.energy_mhd_MJ_from_beta_tor_norm(
-            self.beta_tor_norm,
-            self.volume_approx,
-            self.minor_radius,
-            self.b0,
-            self.ip_MA,
-        )
-
-    @property
-    def nu_star(self):
-        return self.nu_star_of(self.te_approx)
-
-    @property
     def nn_inputs(self):
-        # N_NN_INPUTS dimensionless parameters derived from original inputs
-        inp_array = jnp.array(
-            [
-                self.beta,
-                self.q_star,
-                self.epsilon,
-                self.fGW,
-                self.aB0,
-                self.beta_tor_norm,
-                self.elongation,
-                self.triangularity_upper,
-                self.triangularity_lower,
-                safe_log(self.nu_star),
-            ]
-        )
-        return inp_array
-
-
-# Inputs fields nn_input_matrix reads from a dataset
-_NN_INPUT_MATRIX_VARS = (
-    "ip_MA",
-    "b0",
-    "b_geo",
-    "beta_tor_norm",
-    "n_e_line_average_1e20",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation",
-    "triangularity_upper",
-    "triangularity_lower",
-)
+        """(N_NN_INPUTS,) dimensionless features at the measured stored energy"""
+        features = self.shared_nn_inputs(self.energy_mhd_MJ)
+        return jnp.array(features)
 
 
 def nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
@@ -208,15 +148,15 @@ def nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
     Shared by the normalizer fit and the data visualization,
     so both see exactly the feature space the modules consume.
     """
-    columns = flat_columns(ds, _NN_INPUT_MATRIX_VARS)
-    input_columns = dict(zip(_NN_INPUT_MATRIX_VARS, columns.T, strict=True))
+    columns = flat_columns(ds, PROFILE_INPUT_VARS)
+    input_columns = dict(zip(PROFILE_INPUT_VARS, columns.T, strict=True))
     # ds_source_idx and rho are unused by nn_inputs
     inputs = Inputs(**input_columns, ds_source_idx=np.zeros(len(columns)), rho=jnp.zeros(1))
     return np.asarray(inputs.nn_inputs).T
 
 
 def make_nn_input_normalizer(method: str, fit_ds: xr.Dataset | None, n_devices: int, target_idx: int) -> FeatureNormalizer:
-    """Build the per-device stat stage over the 10 dimensionless nn_inputs.
+    """Build the per-device stat stage over the dimensionless nn_inputs.
 
     method is one of FEATURE_NORMALIZATIONS, mapped to its stat stage.
     Thin wrapper around normalization.make_feature_normalizer
@@ -275,7 +215,7 @@ class ProfilePredictor(TimeIndepModule, DeclaresModelTypes):
     BUILDS_GEOMETRY: ClassVar[bool] = False
 
     rhogrid: tuple = eqx.field(static=True)  # The rho grid on which the profiles are evaluated
-    # Per-device stat stage over the 10 dimensionless nn_inputs
+    # Per-device stat stage over the dimensionless nn_inputs
     # Identity CORAL buffers when data_normalization is 'physics', fitted CORAL for 'physics-coral', fitted z-score for 'physics-zscore'
     # Frozen like every normalizer, trainable_leaves never includes it
     normalizer: FeatureNormalizer

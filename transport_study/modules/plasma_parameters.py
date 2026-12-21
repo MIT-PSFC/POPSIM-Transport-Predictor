@@ -2,14 +2,11 @@
 
 Free functions over the working units of the study (MA, T, m, 1e20 m^-3, MJ, MW, keV),
 so every Inputs class and normalizer computes a feature one way and the feature order of each is unchanged.
-Every betan <-> stored energy conversion goes through transport-validation-datasets'
-normalized_beta / energy_mhd_from_normalized_beta, the formula the stores were built with.
-The stores used the reconstruction's plasma volume there, the study only has volume_approx,
-so a round trip through these functions carries the volume_approx / reconstruction volume ratio
-(a few percent on C-Mod, about ten percent on MAST).
+Every beta comes from the stored energy W, the plasma volume V of the reconstruction, and the vacuum field at the geometric axis.
+The stores also hold the IMAS beta_tor_norm at the field of a fixed major radius, which no function here reads.
 
-The second half holds the global parameters of Verdoolaege et al. 2021 (Nucl. Fusion 61 076006), eqs. 1a to 1d,
-the Bohm time, and the power scales, all from one temperature T = W / (3 n V) at T_e = T_i and n_e = n_i.
+The global parameters are those of Verdoolaege et al. 2021 (Nucl. Fusion 61 076006), eqs. 1a to 1d,
+beside the Bohm time and the power scales, all from one temperature T = W / (3 n V) at T_e = T_i and n_e = n_i.
 Note that W is the stored energy from equilibrium reconstruction which includes fast ion contributions, and n the line-averaged density,
 so T, rho*, nu*, beta_t, and the Bohm time are not the thermal volume-averaged ones of the ITPA database.
 
@@ -28,10 +25,7 @@ from popsim.cfspopcon_jax.current_drive import (
     calc_Spitzer_loop_resistivity,
 )
 from popsim.cfspopcon_jax.figures_of_merit import calc_coulomb_logarithm
-from popsim.cfspopcon_jax.geometry import (
-    calc_plasma_surface_area,
-    calc_plasma_volume,
-)
+from popsim.cfspopcon_jax.geometry import calc_plasma_surface_area
 from popsim.cfspopcon_jax.radiated_power.inherent import calc_bremsstrahlung_radiation
 from scipy.constants import epsilon_0, eV, m_p, mu_0, physical_constants
 from transport_validation_datasets.machine import generic
@@ -45,15 +39,14 @@ def inverse_aspect_ratio(minor_radius, geometric_axis_r):
     return minor_radius / geometric_axis_r
 
 
-def q_star(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_areal, triangularity_upper, triangularity_lower):
-    """Cylindrical safety factor with the popcon shaping factor, b_geo the vacuum field at the geometric axis
+def q_star(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric):
+    """Cylindrical safety factor with the popcon shaping factor, without triangularity
 
-    The shaping factor is eq. A-11 of the ITER Physics Basis chapter 1, written for the elongation and triangularity at psi95.
-    popcon evaluates it at the areal elongation, which is within a few percent of the elongation at psi95.
+    The shaping factor is eq. A-11 of the ITER Physics Basis chapter 1, written for the elongation at psi95.
+    The volumetric elongation stands in for it, within a few percent of it on a conventional tokamak.
     """
     epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
-    delta = (triangularity_upper + triangularity_lower) / 2
-    f_shaping = calc_f_shaping(epsilon, elongation_areal, delta)
+    f_shaping = calc_f_shaping(epsilon, elongation_volumetric, 0.0)
     return calc_q_star(b_geo, geometric_axis_r, epsilon, ip_MA, f_shaping)
 
 
@@ -62,25 +55,6 @@ def greenwald_fraction(n_e_line_average_1e20, ip_MA, minor_radius):
     ip_A = ip_MA * 1e6
     n_e_line_average_m3 = n_e_line_average_1e20 * 1e20
     return generic.greenwald_fraction(ip_A, minor_radius, n_e_line_average_m3)
-
-
-def a_b0(minor_radius, b_geo):
-    """The dimensional size-field product a B_geo [m T].
-    TODO: Remove this
-    """
-    return minor_radius * b_geo
-
-
-def volume_approx(geometric_axis_r, minor_radius, elongation_areal):
-    """Plasma volume [m^3] of the popcon elongated-torus approximation.
-    TODO: Remove this
-    """
-    epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
-    return calc_plasma_volume(
-        major_radius=geometric_axis_r,
-        inverse_aspect_ratio=epsilon,
-        areal_elongation=elongation_areal,
-    )
 
 
 def beta_poloidal(energy_mhd_MJ, volume_m3, ip_MA, minor_radius, elongation_lcfs):
@@ -93,34 +67,6 @@ def beta_poloidal(energy_mhd_MJ, volume_m3, ip_MA, minor_radius, elongation_lcfs
     pressure_Pa = 2.0 * energy_mhd_MJ * 1e6 / (3.0 * volume_m3)
     b_pol = mu_0 * abs(ip_MA) * 1e6 / perimeter
     return 2.0 * mu_0 * pressure_Pa / b_pol**2
-
-
-def beta_tor_from_beta_tor_norm(beta_tor_norm, ip_MA, minor_radius, b0):
-    """Toroidal beta as a fraction from the IMAS percent beta_tor_norm = 100 beta_tor a |b0| / |Ip|[MA]."""
-    return beta_tor_norm * abs(ip_MA) / (100.0 * minor_radius * abs(b0))
-
-
-def beta_tor_norm_from_energy_mhd_MJ(energy_mhd_MJ, volume_m3, minor_radius, b0, ip_MA):
-    """IMAS beta_tor_norm of a stored energy, the store's own formula in J and A."""
-    return generic.normalized_beta(energy_mhd_MJ * 1e6, volume_m3, minor_radius, b0, ip_MA * 1e6)
-
-
-def energy_mhd_MJ_from_beta_tor_norm(beta_tor_norm, volume_m3, minor_radius, b0, ip_MA):
-    """Stored energy [MJ] of an IMAS beta_tor_norm, the store's own inverse in J and A."""
-    energy_mhd_J = generic.energy_mhd_from_normalized_beta(beta_tor_norm, volume_m3, minor_radius, b0, ip_MA * 1e6)
-    return energy_mhd_J / 1e6
-
-
-def pressure_Pa_from_beta_tor(beta_tor, b0):
-    """Volume-averaged pressure <p> = beta_tor b0^2 / (2 mu0), b0 at r0 as IMAS normalizes beta_tor."""
-    return beta_tor * b0**2 / (2 * mu_0)
-
-
-def te_approx_keV(beta_tor, b0, n_e_line_average_1e20):
-    """Single-fluid temperature estimate T_e = <p> / n_e [keV]."""
-    pressure_Pa = pressure_Pa_from_beta_tor(beta_tor, b0)
-    pressure_keV20 = pressure_Pa / eV / 1e3 / 1e20
-    return pressure_keV20 / n_e_line_average_1e20
 
 
 def volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric):
@@ -136,19 +82,10 @@ def volumetric_elongation(volume_m3, geometric_axis_r, minor_radius):
     return volume_m3 / (2.0 * jnp.pi**2 * geometric_axis_r * minor_radius**2)
 
 
-def volume_from_beta_tor_norm(beta_tor_norm, energy_mhd_MJ, minor_radius, b0, ip_MA):
-    """Plasma volume [m^3] a store built beta_tor_norm with, V = 4 mu0 W / (3 beta_tor b0^2)
-
-    The stored energy of a beta_tor_norm is linear in the volume, so V is W over the energy of a unit volume.
-    """
-    energy_per_volume_MJ_m3 = energy_mhd_MJ_from_beta_tor_norm(beta_tor_norm, 1.0, minor_radius, b0, ip_MA)
-    return energy_mhd_MJ / energy_per_volume_MJ_m3
-
-
 def stored_energy_temperature_keV(energy_mhd_MJ, n_e_line_average_1e20, volume_m3):
     """Temperature T = W / (3 n V) [keV] of a stored energy at T_e = T_i and n_i = n_e
 
-    Half of te_approx_keV, which counts the whole pressure as electron pressure.
+    Half of <p> / n_e, which counts the whole pressure as electron pressure.
     """
     # 1e6 [J] / (3 x 1e20 [m^-3] x 1e3 [eV])
     keV_coeff = 1e6 / (3.0 * 1e20 * 1e3 * eV)
@@ -159,11 +96,21 @@ def beta_toroidal_percent(energy_mhd_MJ, volume_m3, b_geo):
     """Toroidal beta [percent] of a stored energy, Verdoolaege et al. 2021 eq. 1b
 
     beta_t = 4 mu0 n T / B_t^2 = 4 mu0 W / (3 B_t^2 V), with B_t the vacuum field at the geometric axis.
-    The stored beta_tor_norm takes b0 at r0 and the reconstruction volume instead.
     """
     # 100 [percent] x 4 mu0 x 1e6 [J] / 3
     percent_coeff = 100.0 * 4.0 * mu_0 * 1e6 / 3.0
     return percent_coeff * energy_mhd_MJ / (b_geo**2 * volume_m3)
+
+
+def beta_n(energy_mhd_MJ, volume_m3, minor_radius, b_geo, ip_MA):
+    """Normalized beta [percent m T / MA] of a stored energy, beta_t a B_t / Ip with B_t the vacuum field at the geometric axis
+
+    The IMAS beta_tor_norm of the stores is the same formula at the field b0 of a fixed major radius r0,
+    so it is r0 / geometric_axis_r times this one.
+    """
+    energy_mhd_J = energy_mhd_MJ * 1e6
+    ip_A = ip_MA * 1e6
+    return generic.normalized_beta(energy_mhd_J, volume_m3, minor_radius, b_geo, ip_A)
 
 
 def rho_star_percent(temperature_keV, b_geo, minor_radius, mass_number):
@@ -182,7 +129,7 @@ def q_cylindrical(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volum
 
     q_cyl = 2 pi a^2 kappa_V B_t / (mu0 R_geo Ip).
     q_star takes the popcon shaping factor in place of kappa_V:
-    (1 + kappa^2) / 2 of the areal elongation with triangularity and aspect ratio terms.
+    (1 + kappa_V^2) / 2 with an aspect ratio term.
     """
     # 2 pi / mu0 = 5e6 [A / (T m)], 5 with the current in [MA]
     current_coeff = 2.0 * jnp.pi / (mu_0 * 1e6)

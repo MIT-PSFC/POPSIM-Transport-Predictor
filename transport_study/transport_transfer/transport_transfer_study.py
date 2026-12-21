@@ -159,7 +159,7 @@ class TransportStudy(Study):
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(
             default_factory=lambda: (0, 1, 3, 10, 32)
         )
-        # Input normalization applied to the 11 dimensionless transport
+        # Input normalization applied to the dimensionless transport
         # features, one setting for the whole study run (not a case axis, so
         # it never appears in case names):
         # - physics: use the dimensionless features as-is
@@ -202,7 +202,7 @@ class TransportStudy(Study):
         - dd-reservoir: a leaky echo state network carried along the rollout, with a trained linear readout
         - dd-cnn: a memoryless convolutional step model over the current profiles
         - sciml-taue-shape: a time-dependent power balance evolves the stored energy,
-          a time-independent profile predictor maps the state-implied beta_tor_norm to profiles
+          a time-independent profile predictor maps the predicted stored energy to profiles
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call
           with NN-predicted transport, source shape and edge parameters
         - power_balance / profile / p_oh / p_rad: the submodule predictors, prereq cases of sciml-taue-shape alone

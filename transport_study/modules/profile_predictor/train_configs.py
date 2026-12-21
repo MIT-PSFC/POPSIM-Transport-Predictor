@@ -1,7 +1,10 @@
 import copy
 from typing import Any
 
-from transport_study.modules.profile_predictor.module import NN_INPUT_SOURCE_VARS
+from transport_study.modules.profile_predictor.module import (
+    N_NN_INPUTS,
+    PROFILE_INPUT_VARS,
+)
 from transport_study.modules.profile_predictor.sciml_shape import ShapeType
 from transport_study.modules.trb_utils import ADAMW_DEFAULTS
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
@@ -32,7 +35,7 @@ PROFILE_PREDICTOR_SHAPE_INIT_CONFIG = {
     "epochs_per_val": 2,
     "checkpoint_dir": None,
     "dataloader_config": {
-        "input_vars": list(NN_INPUT_SOURCE_VARS),
+        "input_vars": list(PROFILE_INPUT_VARS),
         "target_vars": [*PROFILE_TARGET_VARS, "ds_source_idx"],
         "extra_vars": ["t_e_shape", "n_e_shape"],
     },
@@ -44,7 +47,7 @@ PROFILE_PREDICTOR_SHAPE_INIT_CONFIG = {
         "n_shapes": 3,
         "nn_depth": 2,
         "nn_width": 16,
-        "in_size": 10,  # Dimensionless nn_inputs derived from the raw input_vars, includes log(nu_star)
+        "in_size": N_NN_INPUTS,  # Dimensionless nn_inputs derived from the raw input_vars, includes log(nu_star)
         "prng_seed": 42,
     },
     "loss_config": {
@@ -248,7 +251,7 @@ _PROFILE_PREDICTOR_TORAX_CONFIG_BASE: dict[str, Any] = {
     "epochs_per_val": 2,
     "checkpoint_dir": None,
     "dataloader_config": {
-        "input_vars": list(NN_INPUT_SOURCE_VARS),
+        "input_vars": list(PROFILE_INPUT_VARS),
         "target_vars": [*PROFILE_TARGET_VARS, "ds_source_idx"],
     },
     "model_init_config": {
