@@ -19,6 +19,11 @@ import xarray as xr
 from loguru import logger
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
+from transport_study.modules.segment_starts import (
+    BASE_HORIZON_METHOD,
+    LONG_HORIZON_METHOD,
+    NOISE_HORIZON_METHOD,
+)
 from transport_study.plot_style import (
     BACKGROUND_COLOR,
     LABEL_FONTSIZE,
@@ -170,7 +175,7 @@ MULTIOBJECTIVE_COLORS = {False: "#c0c0c0", True: "#c77dff"}
 MULTIOBJECTIVE_LABELS = {False: "Single objective", True: "Multiobjective"}
 DEDICATED_P_RAD_COLORS = {True: "#0095ff", False: "#ff8c1a"}
 DEDICATED_P_RAD_LABELS = {True: "Dedicated P_rad", False: "P_rad in tau_E"}
-# The horizon_method axis of the power balance study (segment_starts.HORIZON_METHODS): the measured starts cool, the gtf method warm
+# The horizon_method axis of the time-dependent studies (segment_starts.HORIZON_METHODS): the measured starts cool, the gtf method warm
 HORIZON_COLORS = {
     "data": "#8f8f8f",
     "long": "#52b0ff",
@@ -299,6 +304,39 @@ class ComparisonFamily:
     model_types: tuple[str, ...] | None = None
     min_series: int = 1
     joining_cases: tuple[JoiningCases, ...] = ()
+
+
+# The methods without a gtf start hold the pinned gtf axes, so they join the figures of every pair of gtf shares
+MEASURED_START_JOINING_CASES = JoiningCases(
+    "horizon_method",
+    (BASE_HORIZON_METHOD, LONG_HORIZON_METHOD, NOISE_HORIZON_METHOD),
+    ("gtf_alpha_blend", "gtf_alpha_coin"),
+)
+# The data method is a gtf start at a blended share of 1, whatever the coin
+DATA_METHOD_JOINING_CASES = JoiningCases("horizon_method", (BASE_HORIZON_METHOD,), ("horizon_method", "gtf_alpha_coin"))
+
+# Comparison families of the horizon axes, drawn in the studies of time-dependent models.
+# Each only renders in a study that varies its axis
+HORIZON_COMPARISON_FAMILIES = (
+    ComparisonFamily(
+        "horizon_method_comparison",
+        "horizon_method",
+        "Training segment start comparison",
+        HORIZON_COLORS,
+        min_series=2,
+        joining_cases=(MEASURED_START_JOINING_CASES,),
+    ),
+    # Only the noise method varies its width
+    ComparisonFamily("start_noise_width_comparison", "start_noise_width", "Width of the start noise", min_series=2),
+    ComparisonFamily(
+        "gtf_alpha_blend_comparison",
+        "gtf_alpha_blend",
+        "Measured share of a blended GTF start",
+        min_series=2,
+        joining_cases=(DATA_METHOD_JOINING_CASES,),
+    ),
+    ComparisonFamily("gtf_alpha_coin_comparison", "gtf_alpha_coin", "Probability of a measured GTF start", min_series=2),
+)
 
 
 def coord_values(ds: xr.Dataset, name: str) -> list:

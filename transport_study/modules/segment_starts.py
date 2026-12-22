@@ -31,7 +31,7 @@ BASE_START_NOISE_WIDTH = 0.1
 
 # Share of the measurement in a blended start of a case the gtf method does not train, a measured start
 BASE_GTF_ALPHA_BLEND = MEASURED_SHARE
-# Probability that a gtf start stays on the measurement alone, in a study that does not vary it
+# Probability that a gtf start stays on the measurement alone, of a case the gtf method does not train
 BASE_GTF_ALPHA_COIN = 0.0
 
 # Device index of a sample, with its shot number the key of a shot

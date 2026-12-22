@@ -11,6 +11,9 @@ import pytest
 from transport_study.config import load_config
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 
+# Horizon tokens of every hyperparam case with a state
+HYPERPARAM_HORIZON_TOKENS = ".hz_gtf.blend_0.25.coin_0.25"
+
 
 @pytest.fixture
 def loaded_config():
@@ -83,7 +86,7 @@ def test_multiobjective_case_name_and_shared_sweep(loaded_config):
         multiobjective=True,
     )
     assert str(case) == "case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw.mo_True.targ_3.da_weighted"
-    assert str(case.prereqs[0]) == "case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw"
+    assert str(case.prereqs[0]) == f"case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw{HYPERPARAM_HORIZON_TOKENS}"
 
 
 def test_sciml_rejects_multiobjective(loaded_config):
@@ -137,7 +140,7 @@ def test_no_stat_stage_leaves_no_token(loaded_config):
 def test_horizon_method_case_names_and_shared_sweep(loaded_config):
     """A horizon method other than data carries hz_<method>, a gtf case its blended share, and its coin unless 0.
     A noise case carries its width unless it is the base width.
-    Every method tunes on the sweep of the data method.
+    Every method tunes on the sweep of the hyperparam method, gtf at both shares of 0.25.
     """
     data_case = _case(
         model_type="dd-transformer", training_data="exnihilo", stat_normalization="none", freeze_submodules=False, num_target_shots=5
@@ -157,7 +160,9 @@ def test_horizon_method_case_names_and_shared_sweep(loaded_config):
     assert str(coin_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_gtf.blend_0.0.coin_0.25.targ_5"
     for horizon_case in (long_case, noise_case, wide_noise_case, blend_case, coin_blend_case, coin_case):
         assert horizon_case.get_hyperparam_prereq() == data_case.get_hyperparam_prereq()
-    assert str(data_case.get_hyperparam_prereq()) == "case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw"
+    hyperparam_case = data_case.get_hyperparam_prereq()
+    assert str(hyperparam_case) == f"case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw{HYPERPARAM_HORIZON_TOKENS}"
+    assert hyperparam_case.is_hyperparam_case() and not data_case.is_hyperparam_case()
 
 
 def test_gtf_axes_pinned_outside_gtf_method(loaded_config):
@@ -204,3 +209,7 @@ def test_submodule_prereqs_keep_measured_start(loaded_config):
         "case.p_oh.td_cmod-low1.norm_dimensionless-fgw.stat_coral",
         "case.p_rad.td_cmod-low1.norm_dimensionless-fgw.stat_coral",
     ]
+    # Their own hyperparam cases are pinned to the data method too
+    p_oh_hyperparam_case = gtf_case.hyperparam_case_of("p_oh")
+    assert str(p_oh_hyperparam_case) == "case.p_oh.td_cmod-low1.norm_dimensionless-fgw"
+    assert p_oh_hyperparam_case.is_hyperparam_case()

@@ -1,7 +1,7 @@
 """Per-axis comparison tables for transport transfer study results.
 
 For every case axis (model type, training dataset, feature set, stat stage, domain adaptation,
-geometry builder, multiobjective, number of target shots, target shot order, and model size)
+geometry builder, multiobjective, the horizon axes, number of target shots, target shot order, and model size)
 and every combination of the remaining axes,
 one markdown table comparing the cases that differ only along that axis.
 Columns combine the stage-resolved TIME-AVERAGED errors from
@@ -27,6 +27,10 @@ CASE_FIELD_ORDER = (
     "freeze_submodules",
     "geometry_builder",
     "multiobjective",
+    "horizon_method",
+    "start_noise_width",
+    "gtf_alpha_blend",
+    "gtf_alpha_coin",
     "num_target_shots",
     "target_shot_order",
     "model_size",
@@ -43,6 +47,10 @@ SPEC = ComparisonTableSpec(
         "domain_adaptation",
         "geometry_builder",
         "multiobjective",
+        "horizon_method",
+        "start_noise_width",
+        "gtf_alpha_blend",
+        "gtf_alpha_coin",
         "num_target_shots",
         "target_shot_order",
         "model_size",
@@ -58,6 +66,10 @@ SPEC = ComparisonTableSpec(
         "freeze_submodules": "freeze_{}",
         "geometry_builder": "geom_{}",
         "multiobjective": "mo_{}",
+        "horizon_method": "hz_{}",
+        "start_noise_width": "nw_{}",
+        "gtf_alpha_blend": "blend_{}",
+        "gtf_alpha_coin": "coin_{}",
         "num_target_shots": "targ_{}",
         "target_shot_order": "order_{}",
         "model_size": "size_{}",

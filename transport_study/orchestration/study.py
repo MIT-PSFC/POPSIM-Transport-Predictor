@@ -871,12 +871,16 @@ class Study:
             return values
 
         def is_hyperparam_case(self) -> bool:
-            return all(getattr(self, name) == value for name, value in self._hyperparam_field_values().items())
+            # An axis the model type ignores is pinned in its hyperparam case too, whatever the hyperparam value of the axis
+            case_fields = self.case_fields()
+            hyperparam_values = self._hyperparam_field_values()
+            hyperparam_case_fields = type(self).pin_inapplicable_axes({**case_fields, **hyperparam_values})
+            return case_fields == hyperparam_case_fields
 
         def get_hyperparam_prereq(self) -> Study.Case:
             if self.is_hyperparam_case():
                 return self
-            return self.replace(**self._hyperparam_field_values())
+            return self.hyperparam_case_of(self.model_type)
 
         def hyperparam_case_of(self, model_type: str) -> Study.Case:
             """The study's hyperparam case of another model type, whose tuned config every case of that model type trains with."""

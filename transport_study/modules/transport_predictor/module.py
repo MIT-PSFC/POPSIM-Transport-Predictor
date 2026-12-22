@@ -162,6 +162,9 @@ class TransportPredictor(TimeDepModule, DeclaresModelTypes):
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ()
     # Signals whose measured values before each sample the dataloader attaches (history_vars)
     HISTORY_VARS: ClassVar[tuple[str, ...]] = ()
+    # Measured signals the state of a sample starts from, each mapped to the output variable of a rollout predicting it.
+    # A horizon method rewrites these at the start of a training segment (segment_starts)
+    STATE_PREDICTION_VARS: ClassVar[dict[str, str]] = {"n_e_1e20": "output.ne", "t_e_keV": "output.te"}
 
     @classmethod
     def model_init_defaults(cls, model_type: str) -> dict:

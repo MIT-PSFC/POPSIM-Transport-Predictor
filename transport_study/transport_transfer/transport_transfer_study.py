@@ -12,6 +12,12 @@ from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
 from transport_study.modules.power_balance import models as power_balance_models
 from transport_study.modules.profile_predictor import models as profile_models
+from transport_study.modules.segment_starts import (
+    BASE_GTF_ALPHA_BLEND,
+    BASE_GTF_ALPHA_COIN,
+    BASE_HORIZON_METHOD,
+    BASE_START_NOISE_WIDTH,
+)
 from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
 from transport_study.modules.transport_predictor.models import (
     MODEL_CLASS_BY_TYPE,
@@ -22,22 +28,16 @@ from transport_study.modules.transport_predictor.models import (
     SUBMODULE_MODEL_TYPES,
 )
 from transport_study.modules.transport_predictor.module import TRANSPORT_INPUT_VARS
-from transport_study.modules.trb_utils import (
-    MAX_PADDING_FRACTION_TRAIN,
-    SEGMENT_LENGTH_TRAIN,
-    SEGMENT_OVERLAP_TRAIN,
-)
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
-    LEAD_TIME_ITEM,
-    CaseGridConfig,
     ModelTrainSpec,
     Study,
     model_type_field_choices,
 )
 from transport_study.orchestration.target_shots import BASE_TARGET_SHOT_ORDER
+from transport_study.orchestration.time_dependent_study import TimeDependentStudy
 from transport_study.power_balance_transfer.power_balance_study import (
     POWER_BALANCE_BATCH_SIZE,
     POWER_BALANCE_LOSS_DEFAULTS,
@@ -105,6 +105,8 @@ TRANSPORT_STATE_VARS = ["energy_mhd_MJ", *TRANSPORT_PROFILE_TARGETS, *TRANSPORT_
 STUDY_MODEL_TYPES = (*MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
 # The pseudo types the power balance study owns, which train with its sweeps and losses
 POWER_BALANCE_SUBMODULE_TYPES = ("power_balance", "p_oh", "p_rad")
+# The pseudo types that train on single timeslices, so no segment start applies to them
+STATELESS_SUBMODULE_TYPES = ("profile", "p_oh", "p_rad")
 
 # Power balance variants allowed as the sciml-taue-shape stored-energy submodule (the
 # structured ones, so profile-loss gradients flow into physical parameters)
@@ -115,13 +117,12 @@ VALID_PROFILE_MODEL_TYPES = profile_models.MODEL_TYPES_WITH_SHAPES
 PROFILE_SUBMODULE_FREEZE_SHAPES = True
 
 
-class TransportStudy(Study):
+class TransportStudy(TimeDependentStudy):
     SWEEP_CONFIG_DIR = Path(PACKAGE_ROOT) / "transport_transfer" / "sweep_configs"
     STUDY_TYPE = "transport_transfer"
     DATA_VISUALIZATION = DataVisualization
     # Scored with the validation chi, plus the power balance error metrics
     ANALYSIS_METRICS_MODULE = "transport_study.transport_transfer.study_metrics"
-    METRIC_ITEMS = (*Study.METRIC_ITEMS, LEAD_TIME_ITEM)
     ANALYSIS_REPORTS_MODULE = "transport_study.transport_transfer.case_reports"
     CHI_VALIDATION_LOSS = True
     RESIDUAL_SCALE_LOSS = True
@@ -136,7 +137,7 @@ class TransportStudy(Study):
     ##################
     # INITIALIZATION #
     ##################
-    class Config(CaseGridConfig):
+    class Config(TimeDependentStudy.Config):
         # The different cases being compared in this study
         model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: MODEL_TYPES)
         freeze_submodules_options: Annotated[tuple[bool, ...], CaseAxis("freeze_submodules")] = Field(default_factory=lambda: (False,))
@@ -169,8 +170,10 @@ class TransportStudy(Study):
         }
 
     @dataclass
-    class Case(Study.Case):
-        """One case of the transport study, see Study.Case for the shared axes
+    class Case(TimeDependentStudy.Case):
+        """One case of the transport study, see Study.Case for the axes every study shares and TimeDependentStudy.Case for the horizon axes.
+        The power_balance prereq trains under the horizon method of the case.
+        profile, p_oh, and p_rad carry no state, so theirs is pinned to data.
 
         model_type:
         - dd-transformer: one attention block over the profiles and input features of the recent steps
@@ -204,12 +207,14 @@ class TransportStudy(Study):
         multiobjective: bool
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
+        STATELESS_MODEL_TYPES = STATELESS_SUBMODULE_TYPES
         # Unfrozen submodules and the geometry_builder default are suppressed from the case name,
         # so the default grid keeps clean case names and new axes never rename pre-existing cases
         STR_TOKEN_FIELDS = (
             ("freeze_", "freeze_submodules", False),
             ("geom_", "geometry_builder", "circular"),
             ("mo_", "multiobjective", False),
+            *TimeDependentStudy.Case.STR_TOKEN_FIELDS,
         )
         # geometry_builder is deliberately NOT a hyperparam field (like model_type):
         # miller cases get their own hyperparameter sweep and tuned config instead of inheriting the circular one.
@@ -221,6 +226,7 @@ class TransportStudy(Study):
             "freeze_submodules",
             "multiobjective",
             "num_target_shots",
+            *TimeDependentStudy.Case.HYPERPARAM_FIELDS,
         )
 
         # The dataclass decorator would null an inherited __hash__
@@ -239,7 +245,12 @@ class TransportStudy(Study):
             model_size: str = BASE_MODEL_SIZE,
             data_normalization: str = "dimensionless-fgw",
             stat_normalization: str = "none",
+            horizon_method: str = BASE_HORIZON_METHOD,
+            start_noise_width: float = BASE_START_NOISE_WIDTH,
+            gtf_alpha_blend: float = BASE_GTF_ALPHA_BLEND,
+            gtf_alpha_coin: float = BASE_GTF_ALPHA_COIN,
         ):
+            self.set_horizon_axes(horizon_method, start_noise_width, gtf_alpha_blend, gtf_alpha_coin)
             self.freeze_submodules = freeze_submodules
             self.geometry_builder = geometry_builder
             self.multiobjective = multiobjective
@@ -312,18 +323,18 @@ class TransportStudy(Study):
             return ProfileStudy.sweep_config(config.profile_model_type)
         return super().sweep_config(model_type)
 
-    def base_dataloader_config(self, case: Case) -> dict:
-        return {
-            **self.target_split_config(case),
-            # Fixed loader settings, no sweep changes them (test_sweep_configs)
-            "segment_length_train": SEGMENT_LENGTH_TRAIN,
-            "segment_overlap_train": SEGMENT_OVERLAP_TRAIN,
-            "max_padding_fraction_train": MAX_PADDING_FRACTION_TRAIN,
-            "batch_size": TRANSPORT_BATCH_SIZE,
-            # Validation scores whole episodes
-            "segment_length_val": None,
-            "segment_overlap_val": 0,
-        }
+    def segment_batch_size(self, case: Case) -> int:
+        # A pseudo-type trains at the batch of the study that owns it
+        if case.model_type in POWER_BALANCE_SUBMODULE_TYPES:
+            return POWER_BALANCE_BATCH_SIZE
+        if case.model_type == "profile":
+            return PROFILE_BATCH_SIZE
+        return TRANSPORT_BATCH_SIZE
+
+    def state_prediction_vars(self, case: Case) -> dict[str, str]:
+        if case.model_type == "power_balance":
+            return power_balance_models.MODEL_CLASS_BY_TYPE[config.power_balance_model_type].STATE_PREDICTION_VARS
+        return MODEL_CLASS_BY_TYPE[case.model_type].STATE_PREDICTION_VARS
 
     def base_loss_config(self, case: Case) -> dict:
         # The power balance pseudo-types train with the power balance study's losses and fallbacks
@@ -390,7 +401,7 @@ class TransportStudy(Study):
             }
             return power_balance_train_spec(
                 config.power_balance_model_type,
-                {**dataloader_config_base, "batch_size": POWER_BALANCE_BATCH_SIZE},
+                dataloader_config_base,
                 case.data_normalization,
                 case.stat_normalization,
                 case.domain_adaptation,
@@ -401,7 +412,7 @@ class TransportStudy(Study):
         if case.model_type == "profile":
             return profile_train_spec(
                 config.profile_model_type,
-                {**dataloader_config_base, "batch_size": PROFILE_BATCH_SIZE},
+                dataloader_config_base,
                 case.data_normalization,
                 case.stat_normalization,
                 case.domain_adaptation,

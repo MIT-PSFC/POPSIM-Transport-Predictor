@@ -42,8 +42,8 @@ LEAD_TIME_MODEL_TYPES = MODEL_TYPES
 # A window restarts at a timeslice with a new profile measurement, and every one with a later measurement inside its window is a start
 LEAD_TIME_FRESH_VAR = "fresh_profile"
 LEAD_TIME_START_SPACING_STEPS = 1
-# Steps of one window, twice the training segment.
-# The longest lead time is then twice the horizon a model trained on
+# Steps of one window, twice the base training segment.
+# The longest lead time is then twice the horizon a model trained on, under every horizon method but long
 LEAD_TIME_WINDOW_STEPS = 2 * SEGMENT_LENGTH_TRAIN
 # Edges of the lead-time bins [ms], the last one the window
 LEAD_TIME_BIN_EDGES_MS = (20, 40, 80, 120, 160, 200, 240, 280, 320, 360, 400)

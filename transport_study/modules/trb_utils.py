@@ -848,10 +848,14 @@ def get_time_dep_dataloaders(
         whole_shot_train_dls = None
         if segment_start_settings is not None and segment_start_settings["method"] == GTF_HORIZON_METHOD:
             # Built before the training parts are consumed, a loader per part so no shot is padded to the length of another device.
-            # They hold the whole shots of every part beside the segments for the whole run
+            # They hold the whole shots of every part beside the segments for the whole run,
+            # so only the variables a rollout reads, with the predicted state variables as the targets
+            rollout_vars = {"target_vars": list(segment_start_settings["state_prediction_vars"]), "extra_vars": None}
+            rollout_dataloader_config = {**dataloader_config, **rollout_vars}
             whole_shot_train_dls = []
             for part in train_parts:
-                _, whole_shot_dl = _whole_episode_dataloader(part, dataloader_config, input_vars)
+                part_masked = _masked_whole_episodes(part, dataloader_config, input_vars)
+                whole_shot_dl = _whole_episode_dataloader(part_masked, rollout_dataloader_config, input_vars)
                 whole_shot_train_dls.append(whole_shot_dl)
         train_dl = segmented_train_dataloader(train_parts, time_dep_train_loader_kwargs(dataloader_config, input_vars))
         if segment_start_settings is not None:
@@ -859,7 +863,8 @@ def get_time_dep_dataloaders(
                 segment_start_settings, dataloader_config["shuffle_seed"], train_dl.dataset, whole_shot_train_dls
             )
         # Validation samples are whole episodes
-        ds_val, val_dl = _whole_episode_dataloader(ds_val, dataloader_config, input_vars)
+        ds_val = _masked_whole_episodes(ds_val, dataloader_config, input_vars)
+        val_dl = _whole_episode_dataloader(ds_val, dataloader_config, input_vars)
         # The validation set doubles as the test set (see resolve_case_datasets)
         test_dl = val_dl
     else:
@@ -886,8 +891,8 @@ def get_time_dep_dataloaders(
     return ds_val, train_dl, val_dl, test_dl
 
 
-def _whole_episode_dataloader(ds: xr.Dataset, dataloader_config: dict, input_vars: list[str]) -> tuple[xr.Dataset, DataLoader]:
-    """Build the loader of a time-dependent case whose samples are the whole episodes of ds, and return it with the masked ds it samples.
+def _masked_whole_episodes(ds: xr.Dataset, dataloader_config: dict, input_vars: list[str]) -> xr.Dataset:
+    """Mask each episode of ds to its longest contiguous run where every variable a time-dependent case loads holds a value.
 
     The stores are contiguous in time, but a profile NaN beyond the forward-fill hold of the store
     would either be stitched over or drop the whole episode under drop_segment.
@@ -903,7 +908,11 @@ def _whole_episode_dataloader(ds: xr.Dataset, dataloader_config: dict, input_var
         }
         if v in ds
     )
-    ds_masked = mask_to_largest_contiguous_segment(ds, episode_vars)
+    return mask_to_largest_contiguous_segment(ds, episode_vars)
+
+
+def _whole_episode_dataloader(ds_masked: xr.Dataset, dataloader_config: dict, input_vars: list[str]) -> DataLoader:
+    """Build the loader of a time-dependent case whose samples are the whole episodes of ds_masked (_masked_whole_episodes)"""
     (episode_dl,) = make_dataloaders(
         datasets=(ds_masked,),
         time_coord=TIME_COORD,
@@ -926,7 +935,7 @@ def _whole_episode_dataloader(ds: xr.Dataset, dataloader_config: dict, input_var
         history_vars=dataloader_config.get("history_vars"),
         history_length=HISTORY_LENGTH,
     )
-    return ds_masked, episode_dl
+    return episode_dl
 
 
 def _targets_on_fresh_timeslices(ds: xr.Dataset, fresh_var: str, target_vars: list[str]) -> xr.Dataset:

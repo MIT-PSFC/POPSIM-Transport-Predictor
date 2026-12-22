@@ -35,6 +35,8 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
     NORMALIZES_INPUTS: ClassVar[bool] = False
     # The stored energy and the powers the power balance predicts
     ANCHORED_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW", "power_radiated_MW")
+    # Only its power balance holds a state, and the profiles follow from the stored energy
+    STATE_PREDICTION_VARS: ClassVar[dict[str, str]] = PowerBalance.STATE_PREDICTION_VARS
 
     power_balance: PowerBalance
     profile_predictor: ProfilePredictor

@@ -172,6 +172,9 @@ def test_power_balance_transfer_cases(tmp_path):
                 stat_normalization=case.stat_normalization,
                 domain_adaptation="transfer_pretrain",
                 freeze_submodules=case.freeze_submodules,
+                horizon_method=case.horizon_method,
+                gtf_alpha_blend=case.gtf_alpha_blend,
+                gtf_alpha_coin=case.gtf_alpha_coin,
                 **twin_shots,
             )
             expected_prereqs = [_hyperparam_case(study, case.model_type), twin]
@@ -428,6 +431,9 @@ def test_transfer_weights():
         domain_adaptation="transfer",
         freeze_submodules=config.hyperparam_freeze_submodules,
         num_target_shots=3,
+        horizon_method="gtf",
+        gtf_alpha_blend=0.25,
+        gtf_alpha_coin=0.25,
     )
     # The pretrain twin keeps this case's num_target_shots, the old shared
     # source-only pretrain (da=None) is not a prereq anymore

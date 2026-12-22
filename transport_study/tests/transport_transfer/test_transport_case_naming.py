@@ -11,6 +11,9 @@ import pytest
 from transport_study.config import load_config
 from transport_study.transport_transfer.transport_transfer_study import TransportStudy
 
+# Horizon tokens of every hyperparam case with a state
+HYPERPARAM_HORIZON_TOKENS = ".hz_gtf.blend_0.25.coin_0.25"
+
 
 @pytest.fixture
 def loaded_config():
@@ -48,7 +51,7 @@ def test_stat_stage_reaches_every_prereq(loaded_config):
     assert str(case) == "case.sciml-taue-shape.td_cmod-low1.norm_engineering.stat_impute-local.freeze_True.targ_3.da_weighted"
     tail = "td_cmod-low1.norm_engineering.stat_impute-local.targ_3.da_weighted"
     assert {str(prereq) for prereq in case.prereqs} == {
-        "case.sciml-taue-shape.td_cmod-low1.norm_dimensionless-fgw",
+        f"case.sciml-taue-shape.td_cmod-low1.norm_dimensionless-fgw{HYPERPARAM_HORIZON_TOKENS}",
         f"case.power_balance.{tail}",
         f"case.profile.{tail}",
     }
@@ -116,7 +119,7 @@ def test_multiobjective_case_name_and_shared_sweep(loaded_config, model_type):
     """A multiobjective case carries mo_True and tunes on the plain case's sweep."""
     case = _case(model_type=model_type, freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3, multiobjective=True)
     assert str(case) == f"case.{model_type}.td_cmod-low1.norm_dimensionless-fgw.mo_True.targ_3.da_weighted"
-    assert str(case.prereqs[0]) == f"case.{model_type}.td_cmod-low1.norm_dimensionless-fgw"
+    assert str(case.prereqs[0]) == f"case.{model_type}.td_cmod-low1.norm_dimensionless-fgw{HYPERPARAM_HORIZON_TOKENS}"
 
 
 def test_sciml_rejects_multiobjective(loaded_config):
@@ -130,7 +133,7 @@ def test_plain_data_driven_case_names_and_no_multiobjective(loaded_config, model
     """Name a reservoir or CNN case with no token of an axis it ignores, and refuse a multiobjective one"""
     case = _case(model_type=model_type, freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3)
     assert str(case) == f"case.{model_type}.td_cmod-low1.norm_dimensionless-fgw.targ_3.da_weighted"
-    assert str(case.prereqs[0]) == f"case.{model_type}.td_cmod-low1.norm_dimensionless-fgw"
+    assert str(case.prereqs[0]) == f"case.{model_type}.td_cmod-low1.norm_dimensionless-fgw{HYPERPARAM_HORIZON_TOKENS}"
     exnihilo_case = _case(model_type=model_type, training_data="exnihilo", freeze_submodules=False, num_target_shots=5)
     assert str(exnihilo_case) == f"case.{model_type}.td_exnihilo.norm_dimensionless-fgw.targ_5"
     with pytest.raises(ValueError, match=rf"{model_type} ignores .*multiobjective"):
@@ -146,3 +149,21 @@ def test_model_size_case_name_and_sized_sciml_prereqs(loaded_config):
     assert prereq_sizes == {"power_balance": "max", "profile": "max"}
     power_balance_prereq = next(prereq for prereq in sciml_case.prereqs if prereq.model_type == "power_balance")
     assert [prereq.model_size for prereq in power_balance_prereq.prereqs if prereq.model_type in ("p_oh", "p_rad")] == ["max", "max"]
+
+
+def test_horizon_method_reaches_power_balance_prereq_alone(loaded_config):
+    """The power_balance prereq of a gtf case trains under gtf, while profile, p_oh, and p_rad carry no state and keep the data method"""
+    horizon_axes = {"horizon_method": "gtf", "gtf_alpha_blend": 0.25, "gtf_alpha_coin": 0.25}
+    case = _case(freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3, **horizon_axes)
+    tail = "td_cmod-low1.norm_dimensionless-fgw"
+    assert str(case) == f"case.sciml-taue-shape.{tail}.hz_gtf.blend_0.25.coin_0.25.targ_3.da_weighted"
+    power_balance_case, profile_case = case.submodule_prereqs()
+    assert str(power_balance_case) == f"case.power_balance.{tail}.hz_gtf.blend_0.25.coin_0.25.targ_3.da_weighted"
+    assert str(profile_case) == f"case.profile.{tail}.targ_3.da_weighted"
+    assert [str(prereq) for prereq in power_balance_case.submodule_prereqs()] == [
+        f"case.p_oh.{tail}.targ_3.da_weighted",
+        f"case.p_rad.{tail}.targ_3.da_weighted",
+    ]
+    # Every horizon method tunes on one sweep
+    noise_case = case.replace(horizon_method="noise", gtf_alpha_blend=1.0, gtf_alpha_coin=0.0)
+    assert noise_case.get_hyperparam_prereq() == case.get_hyperparam_prereq()

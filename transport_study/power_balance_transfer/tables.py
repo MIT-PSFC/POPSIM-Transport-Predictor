@@ -1,7 +1,8 @@
 """Per-axis comparison tables for power balance transfer study results.
 
 For every case axis (model type, training dataset, feature set, stat stage, domain
-adaptation, frozen submodules, multiobjective, dedicated P_rad, number of target shots, target shot order, model size)
+adaptation, frozen submodules, multiobjective, dedicated P_rad, the horizon axes,
+number of target shots, target shot order, and model size)
 and every combination of the remaining axes,
 one markdown table comparing the cases that differ only along that axis.
 Columns combine the stage-resolved TIME-AVERAGED errors from
