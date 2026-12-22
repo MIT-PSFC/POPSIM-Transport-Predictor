@@ -180,7 +180,7 @@ def test_zero_target_shots_train_on_sources_alone(synthetic_device_stores, make_
         domain_adaptation,
         segment_length=20,
         segment_overlap=10,
-        data_normalization_methods=("normalized-fgw",),
+        data_normalization_methods=("dimensionless-fgw",),
     )
     case = next(case for case in study.cases if case.domain_adaptation == domain_adaptation)
     train_config = study.make_train_config(case)

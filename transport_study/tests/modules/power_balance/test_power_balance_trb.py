@@ -213,7 +213,7 @@ def test_structured_outputs_carry_submodule_predictions():
     expected_p_oh = p_oh(inputs, state.energy_mhd_MJ).power_ohm_MW_pred
     expected_p_rad = p_rad(inputs, state.energy_mhd_MJ).power_radiated_MW_pred
 
-    normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0)
+    normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     sciml = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     scalinglaw = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     for module in (sciml, scalinglaw):
@@ -239,7 +239,7 @@ def test_structured_outputs_carry_submodule_predictions():
 
 def test_mlp_feeds_back_its_predicted_wtot():
     """The mlp's dW/dt depends on its own state, without that feedback a rollout is an open-loop integrator."""
-    normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0)
+    normalizer = make_normalizer("engineering", "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     mlp_untrained = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, normalizer, None)
     # A random last layer in place of the zero init, as training leaves it
     last_layer_random = random_linear(mlp_untrained.nn.layers[-1])
@@ -252,10 +252,10 @@ def test_mlp_feeds_back_its_predicted_wtot():
     assert float(state_dot_low.energy_mhd_MJ) != float(state_dot_high.energy_mhd_MJ)
 
 
-@pytest.mark.parametrize("feature_set", ["engineering", "normalized-fgw"])
+@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-fgw"])
 def test_untrained_data_driven_models_hold_stored_energy(feature_set):
     """Last layer of the mlp and of the transformer head starts at zero, so dW/dt is 0 before any training step"""
-    normalizer = make_normalizer(feature_set, "none", None, DEVICE_NAMES, target_idx=0)
+    normalizer = make_normalizer(feature_set, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     inputs = scalar_inputs()
     mlp = PowerBalanceMLP.init("dd-mlp", SMALL_NN_CONFIG, normalizer, None)
     mlp_state_dot, _ = mlp(PowerBalance.State(energy_mhd_MJ=jnp.asarray(0.3)), inputs)
@@ -361,7 +361,7 @@ def test_grouped_adamw_labels_transfer_partition():
 def test_scaling_law_coefficients_skip_weight_decay():
     """With zero gradients the AdamW step is pure weight decay, which the NNs take and the coefficients of the scaling laws do not."""
     p_oh, p_rad = make_submodules()
-    normalizer = make_normalizer("normalized-fgw-metal", "none", None, DEVICE_NAMES, target_idx=0)
+    normalizer = make_normalizer("dimensionless-fgw", "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     model = PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     trainable, _ = make_partition_by_members(lambda m: m)(model)
     optimizer = PowerBalanceTRB.get_optimizer({**OPTIMIZER_CONFIG, "weight_decay": 0.1})

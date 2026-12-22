@@ -244,7 +244,7 @@ def collected_datasets() -> tuple[xr.Dataset, xr.Dataset]:
     """Synthetic collected_results.nc / collected_stage_metrics.nc pair sharing
     case_idx, with a p_oh submodule case and one case missing from metrics."""
     model_types = ["sciml-taue-nn", "dd-transformer", "p_oh"]
-    normalizations = ["engineering", "normalized-fgw"]
+    normalizations = ["engineering", "dimensionless-fgw"]
     shots_options = [0, 3, 10]
 
     rows = [(mt, "cmod_tcv", dn, "addition", True, n) for mt, dn, n in product(model_types, normalizations, shots_options)]

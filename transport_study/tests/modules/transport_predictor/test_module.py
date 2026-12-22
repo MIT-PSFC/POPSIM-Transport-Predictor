@@ -19,7 +19,7 @@ from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
     CoralFeatureNormalizer,
-    ZScoreFeatureNormalizer,
+    ShiftScaleFeatureNormalizer,
     feature_fit_arrays,
 )
 from transport_study.modules.power_balance.module import (
@@ -180,14 +180,14 @@ def test_env_get_trainable_selections(transformer_module, sciml_module, torax_mo
     # Sciml, da=none: both submodule subtrees present, frozen ones keep the tau_E network but drop p_oh / p_rad
     sel_sciml = TransportPredictorEnv(module=sciml_module, domain_adaptation=None).get_trainable()
     assert sorted(sel_sciml.keys()) == ["power_balance", "profile_predictor"]
-    assert sorted(sel_sciml["power_balance"].keys()) == ["p_oh_predictor", "p_rad_predictor", "taue_predictor"]
+    assert sorted(sel_sciml["power_balance"].keys()) == ["normalizer", "p_oh_predictor", "p_rad_predictor", "taue_predictor"]
     sel_sciml_frozen = TransportPredictorEnv(
         module=sciml_module,
         domain_adaptation=None,
         freeze_submodules=list(FREEZABLE_SUBMODULES),
     ).get_trainable()
     assert sorted(sel_sciml_frozen.keys()) == ["power_balance", "profile_predictor"]
-    assert sorted(sel_sciml_frozen["power_balance"].keys()) == ["taue_predictor"]
+    assert sorted(sel_sciml_frozen["power_balance"].keys()) == ["normalizer", "taue_predictor"]
 
     # Sciml, transfer: taue / p_oh / p_rad / profile last layers only
     sel_sciml_transfer = TransportPredictorEnv(module=sciml_module, domain_adaptation="transfer").get_trainable()
@@ -362,10 +362,10 @@ def test_normalizer_fit_features():
 
     # physics-zscore: fitted for present devices, identity for the absent one
     zscore = make_transport_nn_input_normalizer("physics-zscore", ds, n_devices, target_idx=1)
-    assert isinstance(zscore, ZScoreFeatureNormalizer)
-    assert not np.allclose(np.asarray(zscore.means[0]), 0.0)
-    np.testing.assert_array_equal(np.asarray(zscore.means[2]), 0.0)
-    np.testing.assert_array_equal(np.asarray(zscore.stds[2]), 1.0)
+    assert isinstance(zscore, ShiftScaleFeatureNormalizer)
+    assert not np.allclose(np.asarray(zscore.offsets[0]), 0.0)
+    np.testing.assert_array_equal(np.asarray(zscore.offsets[2]), 0.0)
+    np.testing.assert_array_equal(np.asarray(zscore.scales[2]), 1.0)
 
     # physics keeps identity buffers, and fit_ds None yields identity stats
     # with the checkpoint's pytree structure
@@ -378,4 +378,4 @@ def test_normalizer_fit_features():
             np.asarray(identity_normalizer.transforms),
             np.tile(eye, (n_devices, 1, 1)),
         )
-    assert isinstance(make_transport_nn_input_normalizer("physics-zscore", None, n_devices, target_idx=1), ZScoreFeatureNormalizer)
+    assert isinstance(make_transport_nn_input_normalizer("physics-zscore", None, n_devices, target_idx=1), ShiftScaleFeatureNormalizer)

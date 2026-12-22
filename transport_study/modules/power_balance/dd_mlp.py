@@ -6,9 +6,9 @@ import jax.numpy as jnp
 
 from transport_study.modules.model_types import mlp_parameter_count, zeroed_linear
 from transport_study.modules.normalization import (
-    FEATURE_SET_SLOTS,
     MAX_FEATURE_COUNT,
     InputNormalizer,
+    network_input_count,
 )
 from transport_study.modules.power_balance.module import (
     PowerBalance,
@@ -57,7 +57,7 @@ class PowerBalanceMLP(PowerBalance):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
-        n_features = len(FEATURE_SET_SLOTS[model_init_config["data_normalization"]])
+        n_features = network_input_count(model_init_config["data_normalization"])
         return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod
@@ -76,4 +76,4 @@ class PowerBalanceMLP(PowerBalance):
     def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
         if transfer:
             return [self.nn.layers[-1].weight, self.nn.layers[-1].bias]
-        return {"nn": eqx.filter(self.nn, eqx.is_inexact_array)}
+        return {"nn": eqx.filter(self.nn, eqx.is_inexact_array), "normalizer": self.normalizer.trainable_leaves()}

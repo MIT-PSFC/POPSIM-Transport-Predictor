@@ -57,6 +57,8 @@ class ScalarPowerTRB(TrainRunBuilder):
             normalizer_fit_dataset(train_dl, build_config),
             device_names_by_idx(),
             target_device_idx(),
+            model_init_config["prng_seed"],
+            model_init_config.get("stat_device_weights"),
         )
         module = cls.MODULE_CLS.init(model_init_config["model_type"], model_init_config, normalizer)
         transfer_checkpoint = transfer_checkpoint_to_restore(model_init_config)
@@ -129,10 +131,12 @@ class ScalarPowerTRB(TrainRunBuilder):
 
     @staticmethod
     def get_trainable_getter(model_init_config: dict) -> Callable[[Any], Any] | None:
-        """The NN, or only its last layer for a transfer case. The normalizer statistics are frozen buffers.
+        """Return the selection of the NN and the device embedding of the normalizer, or of the last layer alone in a transfer case
+
+        The normalizer statistics are frozen buffers.
 
         Returning None here would let the trainer train every array leaf.
         """
         if model_init_config["domain_adaptation"] == "transfer":
             return lambda module: module.nn.layers[-1]
-        return lambda module: module.nn
+        return lambda module: (module.nn, module.normalizer.trainable_leaves())

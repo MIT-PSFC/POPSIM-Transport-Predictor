@@ -29,7 +29,7 @@ def _case(**overrides):
     kwargs = {
         "model_type": "sciml-taue-nn",
         "training_data": "cmod-low1",
-        "data_normalization": "normalized-fgw",
+        "data_normalization": "dimensionless-fgw",
         "stat_normalization": "coral",
         "domain_adaptation": None,
         "freeze_submodules": True,
@@ -40,7 +40,7 @@ def _case(**overrides):
 
 
 def test_source_trained_case_name(loaded_config):
-    assert str(_case()) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.freeze_True"
+    assert str(_case()) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.freeze_True"
 
 
 def test_exnihilo_case_name(loaded_config):
@@ -58,13 +58,13 @@ def test_exnihilo_case_name(loaded_config):
 
 def test_domain_adaptation_case_name(loaded_config):
     case = _case(domain_adaptation="transfer", num_target_shots=3)
-    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.freeze_True.targ_3.da_transfer"
+    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.freeze_True.targ_3.da_transfer"
 
 
 def test_target_shot_order_case_name(loaded_config):
     # The base (ascending) order leaves no token, every other order follows targ_
     case = _case(domain_adaptation="transfer", num_target_shots=3, target_shot_order="spanning")
-    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.freeze_True.targ_3.order_spanning.da_transfer"
+    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.freeze_True.targ_3.order_spanning.da_transfer"
 
 
 def test_cases_are_hashable_and_set_stable(loaded_config):
@@ -82,8 +82,8 @@ def test_multiobjective_case_name_and_shared_sweep(loaded_config):
         num_target_shots=3,
         multiobjective=True,
     )
-    assert str(case) == "case.dd-transformer.td_cmod-low1.norm_normalized-fgw.mo_True.targ_3.da_weighted"
-    assert str(case.prereqs[0]) == "case.dd-transformer.td_cmod-low1.norm_normalized-fgw"
+    assert str(case) == "case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw.mo_True.targ_3.da_weighted"
+    assert str(case.prereqs[0]) == "case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw"
 
 
 def test_sciml_rejects_multiobjective(loaded_config):
@@ -95,13 +95,13 @@ def test_sciml_rejects_multiobjective(loaded_config):
 def test_no_dedicated_p_rad_case_name_shared_sweep_and_prereqs(loaded_config):
     """A case without a dedicated P_rad carries prad_False, tunes on the sweep of the case with one, and restores no p_rad"""
     case = _case(freeze_submodules=False, domain_adaptation="weighted", num_target_shots=3, dedicated_p_rad=False)
-    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.prad_False.targ_3.da_weighted"
+    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.prad_False.targ_3.da_weighted"
     dedicated_case = case.replace(dedicated_p_rad=True)
-    assert str(dedicated_case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.targ_3.da_weighted"
+    assert str(dedicated_case) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.targ_3.da_weighted"
     assert case.get_hyperparam_prereq() == dedicated_case.get_hyperparam_prereq()
     # The p_oh prereq is the one the case with a dedicated P_rad restores, so a child study borrows it
     assert [str(prereq) for prereq in case.submodule_prereqs()] == [
-        "case.p_oh.td_cmod-low1.norm_normalized-fgw.stat_coral.targ_3.da_weighted"
+        "case.p_oh.td_cmod-low1.norm_dimensionless-fgw.stat_coral.targ_3.da_weighted"
     ]
     assert case.submodule_prereqs()[0] == dedicated_case.submodule_prereqs()[0]
     assert [prereq.model_type for prereq in dedicated_case.submodule_prereqs()] == ["p_oh", "p_rad"]
@@ -109,7 +109,7 @@ def test_no_dedicated_p_rad_case_name_shared_sweep_and_prereqs(loaded_config):
     transfer_case = case.replace(domain_adaptation="transfer")
     assert (
         str(transfer_case.transfer_pretrain_case())
-        == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.prad_False.targ_3.da_transfer_pretrain"
+        == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.prad_False.targ_3.da_transfer_pretrain"
     )
 
 
@@ -118,21 +118,20 @@ def test_model_size_case_name_shared_sweep_and_prereq_sizes(loaded_config):
     Its p_oh / p_rad prereqs and its pretrain twin take its size, so the whole model is sized.
     """
     case = _case(freeze_submodules=False, domain_adaptation="transfer", num_target_shots=3, model_size="max")
-    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.size_max.targ_3.da_transfer"
+    assert str(case) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.size_max.targ_3.da_transfer"
     plain_case = case.replace(model_size="default")
     assert case.get_hyperparam_prereq() == plain_case.get_hyperparam_prereq()
     submodule_prereqs = [prereq for prereq in case.prereqs if prereq.model_type in ("p_oh", "p_rad")]
     assert [str(prereq) for prereq in submodule_prereqs] == [
-        "case.p_oh.td_cmod-low1.norm_normalized-fgw.stat_coral.size_max.targ_3.da_transfer",
-        "case.p_rad.td_cmod-low1.norm_normalized-fgw.stat_coral.size_max.targ_3.da_transfer",
+        "case.p_oh.td_cmod-low1.norm_dimensionless-fgw.stat_coral.size_max.targ_3.da_transfer",
+        "case.p_rad.td_cmod-low1.norm_dimensionless-fgw.stat_coral.size_max.targ_3.da_transfer",
     ]
     assert case.transfer_pretrain_case().model_size == "max"
 
 
-def test_metal_feature_set_case_name(loaded_config):
-    # A wall-flag set is one data_normalization value, and no stat stage leaves no token
-    case = _case(model_type="dd-mlp", data_normalization="normalized-debye-metal", stat_normalization="none", freeze_submodules=False)
-    assert str(case) == "case.dd-mlp.td_cmod-low1.norm_normalized-debye-metal"
+def test_no_stat_stage_leaves_no_token(loaded_config):
+    case = _case(model_type="dd-mlp", data_normalization="dimensionless-debye", stat_normalization="none", freeze_submodules=False)
+    assert str(case) == "case.dd-mlp.td_cmod-low1.norm_dimensionless-debye"
 
 
 def test_horizon_method_case_names_and_shared_sweep(loaded_config):
@@ -143,22 +142,22 @@ def test_horizon_method_case_names_and_shared_sweep(loaded_config):
     data_case = _case(
         model_type="dd-transformer", training_data="exnihilo", stat_normalization="none", freeze_submodules=False, num_target_shots=5
     )
-    assert str(data_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.targ_5"
+    assert str(data_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.targ_5"
     long_case = data_case.replace(horizon_method="long")
-    assert str(long_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_long.targ_5"
+    assert str(long_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_long.targ_5"
     noise_case = data_case.replace(horizon_method="noise")
-    assert str(noise_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_noise.targ_5"
+    assert str(noise_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_noise.targ_5"
     wide_noise_case = noise_case.replace(start_noise_width=0.3)
-    assert str(wide_noise_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_noise.nw_0.3.targ_5"
+    assert str(wide_noise_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_noise.nw_0.3.targ_5"
     blend_case = data_case.replace(horizon_method="gtf", gtf_alpha_blend=0.25)
-    assert str(blend_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_gtf.blend_0.25.targ_5"
+    assert str(blend_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_gtf.blend_0.25.targ_5"
     coin_blend_case = blend_case.replace(gtf_alpha_coin=0.25)
-    assert str(coin_blend_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_gtf.blend_0.25.coin_0.25.targ_5"
+    assert str(coin_blend_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_gtf.blend_0.25.coin_0.25.targ_5"
     coin_case = coin_blend_case.replace(gtf_alpha_blend=0.0)
-    assert str(coin_case) == "case.dd-transformer.td_exnihilo.norm_normalized-fgw.hz_gtf.blend_0.0.coin_0.25.targ_5"
+    assert str(coin_case) == "case.dd-transformer.td_exnihilo.norm_dimensionless-fgw.hz_gtf.blend_0.0.coin_0.25.targ_5"
     for horizon_case in (long_case, noise_case, wide_noise_case, blend_case, coin_blend_case, coin_case):
         assert horizon_case.get_hyperparam_prereq() == data_case.get_hyperparam_prereq()
-    assert str(data_case.get_hyperparam_prereq()) == "case.dd-transformer.td_cmod-low1.norm_normalized-fgw"
+    assert str(data_case.get_hyperparam_prereq()) == "case.dd-transformer.td_cmod-low1.norm_dimensionless-fgw"
 
 
 def test_gtf_axes_pinned_outside_gtf_method(loaded_config):
@@ -198,10 +197,10 @@ def test_gtf_axes_pinned_outside_gtf_method(loaded_config):
 def test_submodule_prereqs_keep_measured_start(loaded_config):
     # p_oh and p_rad train on single timeslices, so a gtf case restores the submodule cases of the data method
     gtf_case = _case(freeze_submodules=False, horizon_method="gtf", gtf_alpha_blend=0.25, gtf_alpha_coin=0.25)
-    assert str(gtf_case) == "case.sciml-taue-nn.td_cmod-low1.norm_normalized-fgw.stat_coral.hz_gtf.blend_0.25.coin_0.25"
+    assert str(gtf_case) == "case.sciml-taue-nn.td_cmod-low1.norm_dimensionless-fgw.stat_coral.hz_gtf.blend_0.25.coin_0.25"
     data_case = gtf_case.replace(horizon_method="data", gtf_alpha_blend=1.0, gtf_alpha_coin=0.0)
     assert gtf_case.submodule_prereqs() == data_case.submodule_prereqs()
     assert [str(prereq) for prereq in gtf_case.submodule_prereqs()] == [
-        "case.p_oh.td_cmod-low1.norm_normalized-fgw.stat_coral",
-        "case.p_rad.td_cmod-low1.norm_normalized-fgw.stat_coral",
+        "case.p_oh.td_cmod-low1.norm_dimensionless-fgw.stat_coral",
+        "case.p_rad.td_cmod-low1.norm_dimensionless-fgw.stat_coral",
     ]

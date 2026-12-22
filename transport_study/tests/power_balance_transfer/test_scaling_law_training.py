@@ -6,7 +6,6 @@ import xarray as xr
 
 from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     SCALING_LAW_FIELDS,
-    WALL_EXPONENT,
     TaueScalingLaw,
 )
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
@@ -16,9 +15,9 @@ MODEL_TYPE = "sciml-taue-scalinglaw"
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("feature_set", ["engineering", "normalized-fgw", "dimensionless", "normalized-fgw-metal"])
+@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-fgw", "dimensionless-zero", "dimensionless-embedding"])
 def test_scaling_law_trains_from_published_start(make_synthetic_study, synthetic_device_stores, feature_set):
-    """Training on C-Mod gives finite test errors and moves the coefficients, the wall exponents of a -metal set included"""
+    """Training on C-Mod gives finite test errors and moves the coefficients, and the device embedding where the set has one"""
     study = make_synthetic_study(
         PowerBalanceStudy,
         synthetic_device_stores,
@@ -48,6 +47,12 @@ def test_scaling_law_trains_from_published_start(make_synthetic_study, synthetic
         mask_finite_change = np.isfinite(change_values)
         assert mask_finite_change.all()
         assert changes["log_coeff"] != 0.0
-        assert changes.get(WALL_EXPONENT, 1.0) != 0.0
     blend_bias_trained = trained.blend_nn.layers[-1].bias
     assert float(blend_bias_trained[0]) != 0.0
+    trainer_start, _ = study.restore_trainer(case, seed=0, restore_best_checkpoint=False)
+    normalizer_start = trainer_start.eval_model.module.normalizer
+    normalizer_trained = trainer.eval_model.module.normalizer
+    embedding_leaves = zip(normalizer_start.trainable_leaves(), normalizer_trained.trainable_leaves(), strict=True)
+    embedding_leaf_trained = [bool(np.any(leaf_start != leaf_trained)) for leaf_start, leaf_trained in embedding_leaves]
+    assert all(embedding_leaf_trained)
+    assert bool(embedding_leaf_trained) == (feature_set == "dimensionless-embedding")

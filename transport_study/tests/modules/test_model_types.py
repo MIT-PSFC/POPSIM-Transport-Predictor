@@ -27,7 +27,7 @@ from transport_study.modules.transport_predictor.dd_transformer import (
 
 def test_instance_refuses_model_type_its_class_does_not_declare():
     model_init_config = {"nn_width": 4, "nn_depth": 1, "prng_seed": 0}
-    normalizer = make_normalizer("engineering", "none", None, ("cmod",), target_idx=0)
+    normalizer = make_normalizer("engineering", "none", None, ("cmod",), target_idx=0, prng_seed=0)
     module = PowerBalanceMLP.init("dd-mlp", model_init_config, normalizer, None)
     assert module.model_type == "dd-mlp"
     with pytest.raises(ValueError, match="not model type 'dd-transformer'"):
@@ -66,7 +66,7 @@ def test_sized_transformer_ignores_multiobjective_heads_and_keeps_d_model_on_mul
     plain_config = {
         **PowerBalanceTransformer.model_init_defaults("dd-transformer"),
         "multiobjective": False,
-        "data_normalization": "normalized-fgw",
+        "data_normalization": "dimensionless-fgw",
     }
     multiobjective_config = {**plain_config, "multiobjective": True}
     # The first target is below the count at the width floors
@@ -101,7 +101,7 @@ def test_head_width_closes_gap_left_by_d_model_step():
     model_init_config = {
         **PowerBalanceTransformer.model_init_defaults("dd-transformer"),
         "multiobjective": False,
-        "data_normalization": "normalized-fgw",
+        "data_normalization": "dimensionless-fgw",
     }
     parameter_count_target = 16_000
 
@@ -134,7 +134,7 @@ def test_fitted_head_width_not_below_its_share_of_d_model_at_any_target():
     model_init_config = {
         **PowerBalanceTransformer.model_init_defaults("dd-transformer"),
         "multiobjective": False,
-        "data_normalization": "normalized-fgw",
+        "data_normalization": "dimensionless-fgw",
     }
     head_width_per_d_model = model_init_config["nn_width"] / model_init_config["d_model"]
     for parameter_count_target in range(1_500, 40_000, 37):
@@ -147,7 +147,7 @@ def test_fitted_head_width_not_below_its_share_of_d_model_at_any_target():
 
 def test_count_that_ignores_its_width_raises():
     """An MLP without a hidden layer has one count at every width, which no size can be searched on"""
-    model_init_config = {"nn_width": 16, "nn_depth": 0, "prng_seed": 0, "data_normalization": "normalized-fgw"}
+    model_init_config = {"nn_width": 16, "nn_depth": 0, "prng_seed": 0, "data_normalization": "dimensionless-fgw"}
     with pytest.raises(ValueError, match="does not grow with its widths"):
         sized_width_updates(PowerBalanceMLP, "dd-mlp", model_init_config, 4650)
 

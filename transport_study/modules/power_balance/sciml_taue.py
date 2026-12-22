@@ -52,6 +52,7 @@ class PowerBalanceSciMLTaue(PowerBalance):
     p_oh_predictor: eqx.AbstractVar[OhmicPower]
     # None in a case without a dedicated P_rad
     p_rad_predictor: eqx.AbstractVar[RadiatedPower | None]
+    normalizer: eqx.AbstractVar[InputNormalizer]
 
     @abc.abstractmethod
     def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike, energy_mhd_MJ: ArrayLike) -> TauePredictorOutputs:
@@ -67,12 +68,16 @@ class PowerBalanceSciMLTaue(PowerBalance):
             name: getattr(self, name) for name in FREEZABLE_SUBMODULES if name not in freeze_submodules and getattr(self, name) is not None
         }
         if transfer:
-            last_layer_leaves = self.taue_trainable_leaves(transfer)
+            last_layer_leaves = list(self.taue_trainable_leaves(transfer))
             for submodule in trained_submodules.values():
                 last_layer_leaves += [submodule.nn.layers[-1].weight, submodule.nn.layers[-1].bias]
             return last_layer_leaves
-        trainable_leaves = {name: eqx.filter(submodule.nn, eqx.is_inexact_array) for name, submodule in trained_submodules.items()}
+        trainable_leaves = {
+            name: [eqx.filter(submodule.nn, eqx.is_inexact_array), submodule.normalizer.trainable_leaves()]
+            for name, submodule in trained_submodules.items()
+        }
         trainable_leaves["taue_predictor"] = self.taue_trainable_leaves(transfer)
+        trainable_leaves["normalizer"] = self.normalizer.trainable_leaves()
         return trainable_leaves
 
     def __call__(self, state: PowerBalance.State, inputs: InputNormalizer.Inputs) -> tuple[PowerBalance.State, PowerBalance.Output]:

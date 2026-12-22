@@ -15,8 +15,8 @@ from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
 from transport_study.modules.normalization import (
+    EMBEDDING_FEATURE_SET,
     FEATURE_SETS,
-    METAL_SUFFIX,
     NORM_INPUT_VARS,
     STAT_STAGES,
 )
@@ -278,7 +278,7 @@ class PowerBalanceStudy(Study):
         gtf_ramp_epochs: int = Field(default=20, ge=1)
         # Hyperparameter tuning case configuration
         # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
-        hyperparam_data_normalization: str = "normalized-fgw"
+        hyperparam_data_normalization: str = "dimensionless-fgw"
         hyperparam_stat_normalization: str = "none"
         hyperparam_freeze_submodules: bool = False
         hyperparam_multiobjective: bool = False
@@ -331,11 +331,12 @@ class PowerBalanceStudy(Study):
         data_normalization: the feature set the networks of the model read and the tau_e scaling laws are written in
         (normalization.FEATURE_SETS), which also sets the unit of what they predict
         - engineering: Ip, the stored energy, and the rest in their working units, predictions in physical units
-        - dimensionless: q_star, epsilon, the elongation, rho*, nu*, beta_t, and the heating rate per Bohm time,
-          predictions in units of the Bohm time
-        - normalized-fgw / normalized-debye / normalized-atomic: the dimensionless slots and one dimensional slot,
-          the Greenwald fraction, lambda_D / a, or T / E_R
-        - <set>-metal: the set and a wall flag, 1 on a metal-wall device
+        - dimensionless-<eighth input>: q_star, epsilon, the elongation, rho*, nu*, beta_t, the heating rate per Bohm time,
+          and one more input, predictions in units of the Bohm time
+            - dimensionless-fgw / dimensionless-debye / dimensionless-atomic: a dimensional parameter,
+              the Greenwald fraction, lambda_D / a, or T / E_R
+            - dimensionless-zero: always 0, so its networks have the size of those of the other sets
+            - dimensionless-embedding: a number a small trained network gives each device, which has no transfer cases
 
         stat_normalization: the stage applied to the feature vector of every network (normalization.STAT_STAGES),
         fitted on the training data only.
@@ -343,6 +344,9 @@ class PowerBalanceStudy(Study):
         Named stat_<stage> unless none
         - none: the features as they are
         - zscore-local: per-device zero mean and unit variance
+        - zscore-global: zero mean and unit variance over every training device together
+        - impute-local: per-device shift by the 10th percentile and scale by the median standard deviation within a shot
+        - impute-global: the same two statistics over every training device together
         - coral: per-device covariance alignment to the target device (https://arxiv.org/abs/1612.01939)
 
         freeze_submodules: whether the sciml-taue-* types keep their p_oh / p_rad submodules fixed in joint training,
@@ -479,17 +483,20 @@ class PowerBalanceStudy(Study):
             }
 
         def is_impossible(self) -> bool:
-            # The wall flag is constant inside a device, so a per-device z-score sets it to 0 on every device,
-            # a duplicate of the set without the flag.
-            # CORAL passes the flag through unaligned, so its cases stay
-            duplicates_plain_set = self.data_normalization.endswith(METAL_SUFFIX) and self.stat_normalization == "zscore-local"
             # CORAL is the identity without target shots to align to,
             # so a case trained on the sources alone is a duplicate of the one without a stat stage
             source_only = self.domain_adaptation is None and not self.training_data.exnihilo
             duplicates_no_stat_stage = source_only and self.stat_normalization == "coral"
             # The hyperparam case stays, every other case is built on it
-            if (duplicates_plain_set or duplicates_no_stat_stage) and not self.is_hyperparam_case():
+            if duplicates_no_stat_stage and not self.is_hyperparam_case():
                 return True
+            # The embedding of a target device in no training sample keeps its random start:
+            # at 0 target shots, and in a pretrain twin, which hands that number to its finetune
+            if self.data_normalization == EMBEDDING_FEATURE_SET:
+                pretrains_without_target = self.domain_adaptation in ("transfer", "transfer_pretrain")
+                scores_unseen_target = self.domain_adaptation is not None and self.num_target_shots == 0
+                if pretrains_without_target or scores_unseen_target:
+                    return True
             return super().is_impossible()
 
         @classmethod

@@ -40,7 +40,7 @@ def transformer_module() -> TransportPredictorTransformer:
 @pytest.fixture(scope="module")
 def sciml_module() -> TransportPredictorSciMLTaueShape:
     small_nn_config = {"nn_width": 4, "nn_depth": 1}
-    normalizer = make_normalizer("normalized-fgw", "none", None, ("cmod", "mast"), target_idx=1)
+    normalizer = make_normalizer("dimensionless-fgw", "none", None, ("cmod", "mast"), target_idx=1, prng_seed=0)
     p_oh = OhmicPower.init("p_oh", {**small_nn_config, "prng_seed": 0}, normalizer)
     p_rad = RadiatedPower.init("p_rad", {**small_nn_config, "prng_seed": 1}, normalizer)
     power_balance = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", {**small_nn_config, "prng_seed": 42}, normalizer, (p_oh, p_rad))

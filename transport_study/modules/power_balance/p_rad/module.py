@@ -11,9 +11,9 @@ from transport_study.modules.model_types import (
     mlp_parameter_count,
 )
 from transport_study.modules.normalization import (
-    FEATURE_SET_SLOTS,
     MAX_FEATURE_COUNT,
     InputNormalizer,
+    network_input_count,
     variable_arrays,
 )
 from transport_study.modules.power_balance.module import PowerBalance
@@ -43,7 +43,7 @@ class RadiatedPower(TimeIndepModule, DeclaresModelTypes):
     nn: eqx.Module
     normalizer: InputNormalizer
 
-    # Physical inputs plus the device index, which selects the wall flag and the normalization statistics
+    # Physical inputs plus the device index, which selects the normalization statistics and the number of the device embedding
     Inputs = InputNormalizer.Inputs
 
     @chex.dataclass
@@ -74,7 +74,7 @@ class RadiatedPower(TimeIndepModule, DeclaresModelTypes):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
-        n_features = len(FEATURE_SET_SLOTS[model_init_config["data_normalization"]])
+        n_features = network_input_count(model_init_config["data_normalization"])
         return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod

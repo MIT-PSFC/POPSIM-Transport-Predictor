@@ -22,12 +22,7 @@ from transport_study.modules.normalization import (
     FEATURE_SET_SLOTS,
     LOGGED_SLOTS,
     NORM_INPUT_VARS,
-    apply_coral,
-    apply_z_score,
-    device_wall_flags,
-    fit_coral_stats,
-    fit_z_score_stats,
-    identity_coral_stats,
+    make_feature_normalizer,
     measured_feature_matrix,
 )
 from transport_study.modules.profile_predictor.module import (
@@ -423,6 +418,16 @@ def add_volumetric_elongation(ds: xr.Dataset) -> xr.Dataset:
     return ds_out
 
 
+# Suffix normalize_domain gives the name of a feature after each stat stage
+STAT_STAGE_SUFFIXES = {
+    "zscore-local": "_z",
+    "zscore-global": "_z_global",
+    "impute-local": "_impute",
+    "impute-global": "_impute_global",
+    "coral": "_coral",
+}
+
+
 def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_space: str) -> xr.Dataset:
     """Add the network features of a model family to a dataset holding every device, for data visualization only
 
@@ -437,10 +442,9 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
         - "transport": "physics", those slots with the beta-derived ones from the measured energy_mhd_MJ, plus paux_norm
     A feature is a variable named for its slot, log_<slot> where a power balance network reads the slot through a logarithm.
 
-    stat_stage (normalization.STAT_STAGES):
-        - "none": the features as they are, a slot that already is a variable of the dataset is left alone
-        - "zscore-local": per-device zero mean and unit variance of each feature, `_z` suffix
-        - "coral": CORAL alignment of the covariance of every device to that of the target device, `_coral` suffix
+    stat_stage: a stage of normalization.STAT_STAGES, whose features are written with its suffix of STAT_STAGE_SUFFIXES.
+    "none" writes the features as they are, a slot that already is a variable of the dataset is left alone.
+    A global stage weighs every timeslice alike.
     """
     if feature_set == "raw":
         if stat_stage != "none":
@@ -448,7 +452,7 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
         return ds
     # Broadcast template carrying the full per-sample dims
     reference = ds[NORM_INPUT_VARS[0]]
-    # Per-device statistics and wall flags key on an integer index built locally from the ds_source coordinate.
+    # Per-device statistics key on an integer index built locally from the ds_source coordinate.
     # The modules use the global config.ds_source_to_idx, any consistent indexing gives the same statistics.
     registry = {str(device): idx for idx, device in enumerate(dict.fromkeys(np.atleast_1d(ds.coords["ds_source"].values)))}
     source_idx_da = xr.apply_ufunc(np.vectorize(lambda d: registry[str(d)]), ds.coords["ds_source"])
@@ -459,9 +463,7 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
         if feature_set not in FEATURE_SET_SLOTS:
             raise ValueError(f"Unknown feature set: {feature_set}")
         feature_names = tuple(f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[feature_set])
-        wall_flags = np.asarray(device_wall_flags(registry))
-        wall_flag = wall_flags[source_idx]
-        feature_matrix = measured_feature_matrix(feature_set, ds, wall_flag)
+        feature_matrix = measured_feature_matrix(feature_set, ds)
     elif feature_set != "physics":
         raise ValueError(f"The {feature_space} feature space holds the physics features alone, got {feature_set}")
     elif feature_space == "profile":
@@ -492,28 +494,20 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
                 column = np.asarray(feature_matrix[:, column_idx], dtype=float)
                 ds[name] = (reference.dims, column.reshape(reference.shape))
         return ds
-    if stat_stage == "zscore-local":
-        means, stds = fit_z_score_stats(feature_matrix, source_idx, len(registry))
-        feature_array = jnp.asarray(feature_matrix)
-        zscore_matrix = apply_z_score(feature_array, source_idx, means, stds)
-        _write_features(np.asarray(zscore_matrix), "_z")
-        return ds
-    if stat_stage != "coral":
-        raise ValueError(f"Unknown stat stage: {stat_stage}")
-
-    # Every device aligns to the covariance of the target device, all keep the identity transform without the target.
-    # Source devices below MIN_CORAL_SHOTS keep the identity transform, so their features pass through unchanged.
-    # Rows with any NaN feature come out all-NaN (the joint transform needs complete rows).
-    stats = None
-    if config.target_device in registry:
-        shot_idx = np.asarray(ds.coords["shot"].broadcast_like(reference).values).ravel()
-        stats = fit_coral_stats(feature_matrix, source_idx, len(registry), shot_idx, registry[config.target_device])
-    means, transforms = identity_coral_stats(len(registry), len(feature_names)) if stats is None else stats
-    batched_apply = jax.vmap(apply_coral, in_axes=(0, 0, None, None))
+    # Without the target device CORAL has no reference and every device keeps the identity transform.
+    # Source devices below MIN_CORAL_SHOTS keep it too, so their features pass through unchanged.
+    # A row with any NaN feature comes out all-NaN under CORAL (the joint transform needs complete rows).
+    shot_idx = np.asarray(ds.coords["shot"].broadcast_like(reference).values).ravel()
+    lacks_reference = stat_stage == "coral" and config.target_device not in registry
+    fit_data = None if lacks_reference else (feature_matrix, source_idx, shot_idx)
+    # Read by CORAL alone
+    target_idx = registry[str(config.target_device)] if stat_stage == "coral" and not lacks_reference else 0
+    stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(registry), len(feature_names), target_idx)
     feature_array = jnp.asarray(feature_matrix)
     source_idx_array = jnp.asarray(source_idx)
-    coral_matrix = batched_apply(feature_array, source_idx_array, means, transforms)
-    _write_features(np.asarray(coral_matrix), "_coral")
+    normalized_array = jax.vmap(stat_normalizer)(feature_array, source_idx_array)
+    normalized_matrix = np.asarray(normalized_array)
+    _write_features(normalized_matrix, STAT_STAGE_SUFFIXES[stat_stage])
     return ds
 
 

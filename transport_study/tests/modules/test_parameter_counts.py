@@ -52,8 +52,9 @@ NETWORK_SIZES = {
     "n_shapes": 9,
 }
 TORAX_CLASSES = (ProfilePredictorSciMLTorax, TransportPredictorSciMLTorax)
-# Feature sets of 7, 8, and 9 network inputs
-FEATURE_SETS_BY_COUNT = ("dimensionless", "engineering", "normalized-fgw-metal")
+# A feature set of each kind: the published scaling laws, converted laws of 8 factors, and converted laws of 7 factors
+# The last one also trains a device embedding, which no count holds
+COUNTED_FEATURE_SETS = ("engineering", "dimensionless-fgw", "dimensionless-embedding")
 
 
 def _leaf_count(leaves) -> int:
@@ -67,7 +68,7 @@ def _sized_model_init_config(model_class, model_type: str, case_axes: dict) -> d
     return {**defaults, **sizes, "in_size": N_NN_INPUTS, **case_axes}
 
 
-@pytest.mark.parametrize("feature_set", FEATURE_SETS_BY_COUNT)
+@pytest.mark.parametrize("feature_set", COUNTED_FEATURE_SETS)
 @pytest.mark.parametrize("multiobjective", [False, True])
 @pytest.mark.parametrize("model_class", POWER_BALANCE_CLASSES)
 def test_power_balance_count_equals_trained_leaves_of_built_model(model_class, multiobjective, feature_set):
@@ -75,7 +76,7 @@ def test_power_balance_count_equals_trained_leaves_of_built_model(model_class, m
     if multiobjective and not model_class.MULTIOBJECTIVE_SIGNALS:
         pytest.skip("no multiobjective case of this class")
     small_config = {"nn_width": 2, "nn_depth": 1, "prng_seed": 0}
-    normalizer = make_normalizer(feature_set, "none", None, ("cmod",), target_idx=0)
+    normalizer = make_normalizer(feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
     submodules = None
     if model_class.TAKES_SUBMODULES:
         p_oh = OhmicPower.init("p_oh", small_config, normalizer)
@@ -86,12 +87,14 @@ def test_power_balance_count_equals_trained_leaves_of_built_model(model_class, m
         model_init_config = _sized_model_init_config(model_class, model_type, case_axes)
         module = model_class.init(model_type, model_init_config, normalizer, submodules)
         trained_leaves = module.trainable_leaves(False, list(FREEZABLE_SUBMODULES))
+        embedding_count = _leaf_count(normalizer.trainable_leaves())
+        assert (embedding_count > 0) == (feature_set == "dimensionless-embedding")
         trainable_count = model_class.trainable_parameter_count(model_type, model_init_config)
         leaf_count = _leaf_count(trained_leaves)
-        assert trainable_count == leaf_count
+        assert trainable_count == leaf_count - embedding_count
 
 
-@pytest.mark.parametrize("feature_set", FEATURE_SETS_BY_COUNT)
+@pytest.mark.parametrize("feature_set", COUNTED_FEATURE_SETS)
 @pytest.mark.parametrize("component_class", COMPONENT_CLASSES)
 def test_component_count_equals_network_of_built_model(component_class, feature_set):
     (model_type,) = component_class.MODEL_TYPES
@@ -101,7 +104,7 @@ def test_component_count_equals_network_of_built_model(component_class, feature_
         "prng_seed": 0,
         "data_normalization": feature_set,
     }
-    normalizer = make_normalizer(feature_set, "none", None, ("cmod",), target_idx=0)
+    normalizer = make_normalizer(feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
     module = component_class.init(model_type, model_init_config, normalizer)
     trainable_count = component_class.trainable_parameter_count(model_type, model_init_config)
     leaf_count = _leaf_count(module.nn)

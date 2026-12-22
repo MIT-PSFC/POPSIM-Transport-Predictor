@@ -21,7 +21,7 @@ def results_ds() -> xr.Dataset:
     one row per case along case_idx with the case-grid coords and err_E_D_S vars."""
     model_types = ["sciml-taue-scalinglaw", "sciml-taue-nn", "dd-mlp", "dd-transformer", "p_oh"]
     training_datasets = ["cmod", "exnihilo"]
-    normalizations = ["engineering", "normalized-fgw"]
+    normalizations = ["engineering", "dimensionless-fgw"]
     adaptations = ["none", "weighted", "addition", "transfer"]
     shots_options = [0, 1, 10]
 

@@ -58,23 +58,18 @@ DA_LABELS = {
 
 # The data_normalization values of every study: the methods of the profile study (normalization.FEATURE_NORMALIZATIONS)
 # and the feature sets of the power balance study (normalization.FEATURE_SETS), never drawn in one figure.
-# A -metal set is a lighter color of the hue of its plain set,
-# and any two of the 10 feature sets are at least 10 apart in OKLab x 100 under protanopia and deuteranopia,
+# Any two of the 6 feature sets are at least 10 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009),
 # and at least 17 apart under normal vision
 NORM_COLORS = {
     "physics": "#8dff36",
     "physics-coral": "#ffb52e",
     "physics-zscore": "#40e0d0",
     "engineering": "#e60000",
-    "normalized-fgw": "#608062",
-    "normalized-debye": "#cc913d",
-    "normalized-atomic": "#b21ba6",
-    "dimensionless": "#0039e6",
-    "engineering-metal": "#ff73a2",
-    "normalized-fgw-metal": "#88e645",
-    "normalized-debye-metal": "#f6ff99",
-    "normalized-atomic-metal": "#c573ff",
-    "dimensionless-metal": "#73f3ff",
+    "dimensionless-fgw": "#608062",
+    "dimensionless-debye": "#cc913d",
+    "dimensionless-atomic": "#b21ba6",
+    "dimensionless-zero": "#0039e6",
+    "dimensionless-embedding": "#73f3ff",
 }
 
 NORM_LABELS = {
@@ -82,28 +77,30 @@ NORM_LABELS = {
     "physics-coral": "Physics CORAL",
     "physics-zscore": "Physics z-score",
     "engineering": "Engineering",
-    "normalized-fgw": "Normalized, f_GW",
-    "normalized-debye": "Normalized, lambda_D / a",
-    "normalized-atomic": "Normalized, T / E_R",
-    "dimensionless": "Dimensionless",
-    "engineering-metal": "Engineering, wall flag",
-    "normalized-fgw-metal": "Normalized, f_GW, wall flag",
-    "normalized-debye-metal": "Normalized, lambda_D / a, wall flag",
-    "normalized-atomic-metal": "Normalized, T / E_R, wall flag",
-    "dimensionless-metal": "Dimensionless, wall flag",
+    "dimensionless-fgw": "Dimensionless, f_GW",
+    "dimensionless-debye": "Dimensionless, lambda_D / a",
+    "dimensionless-atomic": "Dimensionless, T / E_R",
+    "dimensionless-zero": "Dimensionless, 0",
+    "dimensionless-embedding": "Dimensionless, device embedding",
 }
 
 # The stat stages of the power balance study (normalization.STAT_STAGES),
-# any two at least 16 apart in OKLab x 100 under protanopia and deuteranopia
+# any two at least 16 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009)
 STAT_COLORS = {
     "none": "#c0c0c0",
     "zscore-local": "#0095ff",
+    "zscore-global": "#694c99",
+    "impute-local": "#ffff00",
+    "impute-global": "#b21600",
     "coral": "#ff8c1a",
 }
 
 STAT_LABELS = {
     "none": "No stat stage",
     "zscore-local": "Per-device z-score",
+    "zscore-global": "Global z-score",
+    "impute-local": "Per-device impute",
+    "impute-global": "Global impute",
     "coral": "CORAL",
 }
 

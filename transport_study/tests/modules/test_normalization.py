@@ -9,6 +9,7 @@ from scipy.constants import epsilon_0, eV, m_p
 from transport_study.modules.normalization import (
     CORAL_DEGENERATE_STD_FRAC,
     CORAL_EIGVAL_FLOOR,
+    EMBEDDING_FEATURE_SET,
     ENGINEERING_SLOTS,
     FEATURE_SET_SLOTS,
     FEATURE_SETS,
@@ -18,22 +19,24 @@ from transport_study.modules.normalization import (
     NORM_INPUT_VARS,
     STAT_STAGES,
     InputNormalizer,
-    ZScoreFeatureNormalizer,
     energy_rate_MW,
     feature_fit_arrays,
     feature_values,
     fit_coral_stats,
-    fit_z_score_stats,
+    fit_offsets_and_scales,
     flat_columns,
     logged_feature_vector,
     make_feature_normalizer,
     make_normalizer,
     stored_energy_bohm_time_s,
 )
-from transport_study.orchestration.organize_data import normalize_domain
+from transport_study.orchestration.organize_data import (
+    STAT_STAGE_SUFFIXES,
+    normalize_domain,
+)
 
 RNG = np.random.default_rng(7)
-# Global device registry in index order: device 1 has the metal wall and device 2 is never fitted
+# Global device registry in index order, device 2 is never fitted
 DEVICE_NAMES = ("mast", "cmod", "tcv")
 N_DEVICES = len(DEVICE_NAMES)
 TARGET_IDX = 1  # the device CORAL aligns the others to
@@ -80,7 +83,7 @@ def _toy_dataset(n_shots: int = 6, n_time: int = 40) -> xr.Dataset:
 def _timeslice_features(norm: InputNormalizer, ds: xr.Dataset, shots_of_device: int, as_device: int) -> np.ndarray:
     """(N, F) outputs of a normalizer over every timeslice of the shots of one device, at the measured stored energy
 
-    as_device is the device index the normalizer is told, which selects the statistics and the wall flag.
+    as_device is the device index the normalizer is told, which selects the statistics and the number of the device embedding.
     """
     ds_device = ds.isel(shot=np.flatnonzero(ds["ds_source_idx"].values == shots_of_device))
     measured_vars = (*NORM_INPUT_VARS, "energy_mhd_MJ")
@@ -92,11 +95,11 @@ def _timeslice_features(norm: InputNormalizer, ds: xr.Dataset, shots_of_device: 
     return np.asarray(features)
 
 
-@pytest.mark.parametrize("feature_set", ["engineering", "normalized-fgw"])
+@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-fgw"])
 def test_z_score_standardizes_per_device(feature_set):
     """Each fitted device comes out at zero mean and unit std in every slot: the fit sees the vector the network reads"""
     ds = _toy_dataset()
-    norm = make_normalizer(feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX)
+    norm = make_normalizer(feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     for device in (0, 1):
         features = _timeslice_features(norm, ds, device, device)
@@ -104,12 +107,12 @@ def test_z_score_standardizes_per_device(feature_set):
         np.testing.assert_allclose(np.nanstd(features, axis=0), 1.0, atol=1e-6)
 
 
-@pytest.mark.parametrize("feature_set", ["engineering", "normalized-fgw"])
+@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-fgw"])
 def test_z_score_unfitted_device_passthrough(feature_set):
     """A device absent from the fit keeps the identity statistics, so it gets the plain features of its set"""
     ds = _toy_dataset()
-    norm = make_normalizer(feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX)
-    norm_plain = make_normalizer(feature_set, "none", ds, DEVICE_NAMES, TARGET_IDX)
+    norm = make_normalizer(feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_plain = make_normalizer(feature_set, "none", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     features = _timeslice_features(norm, ds, 0, 2)
     features_plain = _timeslice_features(norm_plain, ds, 0, 2)
@@ -119,11 +122,105 @@ def test_z_score_unfitted_device_passthrough(feature_set):
     np.testing.assert_allclose(features[mask_complete], features_plain[mask_complete], rtol=1e-6)
 
 
+def test_impute_statistics_against_hand_count():
+    """Offset at the 10th percentile and scale at the median standard deviation within a shot, on 2 devices whose shot numbers overlap
+
+    Device 0 has 3 shots of 10 rows, 0 to 9 times the step 1, 2, and 4 of the shot, device 1 one shot at step 3.
+    The median shot of device 0 is that of step 2, and with every row alike the median of the 4 shots is the lower middle one, step 2 again.
+    A weight of 10 on device 1 gives it more than half of the shot weight, so its step sets the pooled scale.
+    """
+    ramp = np.arange(10.0)
+    features = np.concatenate([ramp, 2.0 * ramp, 4.0 * ramp, 3.0 * ramp])[:, np.newaxis]
+    source_idx = np.repeat([0, 0, 0, 1], 10)
+    shot_idx = np.repeat([7, 8, 9, 7], 10)
+    equal_weights = np.ones(3)
+    ramp_std = ramp.std()
+
+    offsets, scales = fit_offsets_and_scales("impute-local", features, source_idx, shot_idx, equal_weights)
+    # The third smallest of the 30 rows of device 0 (0, 0, 0, 1, 2, 2, ...), and the smallest of the 10 rows of device 1
+    np.testing.assert_allclose(offsets[:, 0], [0.0, 0.0, 0.0])
+    np.testing.assert_allclose(scales[:, 0], [2.0 * ramp_std, 3.0 * ramp_std, 1.0])
+
+    shifted_features = features + 5.0
+    offsets, scales = fit_offsets_and_scales("impute-global", shifted_features, source_idx, shot_idx, equal_weights)
+    np.testing.assert_allclose(offsets[:, 0], 5.0)
+    np.testing.assert_allclose(scales[:, 0], 2.0 * ramp_std)
+    device_weights = np.array([1.0, 10.0, 1.0])
+    offsets, scales = fit_offsets_and_scales("impute-global", shifted_features, source_idx, shot_idx, device_weights)
+    np.testing.assert_allclose(scales[:, 0], 3.0 * ramp_std)
+    # A tenth of the total weight 130 is 13: the 0 rows hold 3 + 10
+    np.testing.assert_allclose(offsets[:, 0], 5.0)
+
+
+def test_impute_offset_tenth_percentile():
+    features = np.arange(1.0, 101.0)[:, np.newaxis]
+    offsets, _ = fit_offsets_and_scales("impute-local", features, np.zeros(100, dtype=int), np.zeros(100), np.ones(1))
+    np.testing.assert_allclose(offsets, 10.0)
+
+
+def test_constant_slots_keep_finite_scale():
+    """A slot that is constant in most shots takes the standard deviation of all its rows, and a constant slot the scale 1
+
+    The second slot repeats a value whose mean is off by rounding, so its standard deviation is not exactly 0.
+    """
+    mostly_ohmic = np.zeros((5, 20))
+    mostly_ohmic[4, 10:] = 3.0
+    features = np.column_stack([mostly_ohmic.ravel(), np.full(100, 0.1 + 0.2)])
+    source_idx = np.zeros(100, dtype=int)
+    shot_idx = np.repeat(np.arange(5), 20)
+    for stat_stage in STAT_STAGES[1:-1]:
+        _, scales = fit_offsets_and_scales(stat_stage, features, source_idx, shot_idx, np.ones(1))
+        np.testing.assert_allclose(scales[0], [mostly_ohmic.std(), 1.0], err_msg=stat_stage)
+
+
+def test_global_z_score_weighs_devices_and_reaches_unfitted_device():
+    """One mean and standard deviation for every device, the weighted ones of the rows of both fitted devices"""
+    rng = np.random.default_rng(23)
+    rows_0 = rng.normal(1.0, 0.5, 200)
+    rows_1 = rng.normal(4.0, 2.0, 50)
+    features = np.concatenate([rows_0, rows_1])[:, np.newaxis]
+    features[3] = np.nan
+    source_idx = np.repeat([0, 1], [200, 50])
+    shot_idx = np.arange(250)
+    rows_0 = np.delete(rows_0, 3)
+
+    offsets, scales = fit_offsets_and_scales("zscore-global", features, source_idx, shot_idx, np.array([1.0, 8.0, 1.0]))
+
+    # A weight of 8 counts every row of device 1 eight times
+    rows_repeated = np.concatenate([rows_0, np.repeat(rows_1, 8)])
+    np.testing.assert_allclose(offsets[:, 0], rows_repeated.mean())
+    np.testing.assert_allclose(scales[:, 0], rows_repeated.std())
+
+
+def test_device_embedding_one_number_per_device():
+    """The last input of the embedding set is a number of the device alone, the others are the dimensionless slots after the stat stage
+
+    The embedding is the one trained part of the normalizer, and no other feature set holds one.
+    """
+    ds = _toy_dataset()
+    norm = make_normalizer(EMBEDDING_FEATURE_SET, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_zero = make_normalizer("dimensionless-zero", "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    device_numbers = []
+    for device in range(N_DEVICES):
+        features = _timeslice_features(norm, ds, 1, device)
+        features_zero = _timeslice_features(norm_zero, ds, 1, device)
+        assert features.shape[1] == norm.n_features == features_zero.shape[1]
+        np.testing.assert_allclose(features[:, :-1], features_zero[:, :-1], rtol=1e-12)
+        np.testing.assert_array_equal(features[:, -1], features[0, -1])
+        device_numbers.append(features[0, -1])
+    assert len(set(device_numbers)) == N_DEVICES
+
+    embedding_arrays = eqx.filter(norm.device_embedding, eqx.is_inexact_array)
+    trained_ids = {id(leaf) for leaf in norm.trainable_leaves()}
+    assert trained_ids == {id(leaf) for leaf in jax.tree.leaves(embedding_arrays)}
+    assert norm_zero.trainable_leaves() == []
+
+
 def test_coral_aligns_source_covariance_to_target():
     """Device 0 is recolored to the covariance of the target device, the target and the unfitted device pass through"""
     ds = _toy_dataset(n_shots=16, n_time=400)
-    norm = make_normalizer("engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX)
-    norm_plain = make_normalizer("engineering", "none", ds, DEVICE_NAMES, TARGET_IDX)
+    norm = make_normalizer("engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_plain = make_normalizer("engineering", "none", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     features_source = _timeslice_features(norm_plain, ds, 0, 0)
     features_target = _timeslice_features(norm_plain, ds, TARGET_IDX, TARGET_IDX)
@@ -139,19 +236,6 @@ def test_coral_aligns_source_covariance_to_target():
     np.testing.assert_allclose(_timeslice_features(norm, ds, TARGET_IDX, 2), features_target, rtol=1e-9)
 
 
-def test_wall_flag_slot_follows_device():
-    """Last slot of a -metal set is 1 on the metal-wall device and 0 on the others, the slots before it those of the plain set"""
-    ds = _toy_dataset()
-    norm_metal = make_normalizer("normalized-fgw-metal", "none", None, DEVICE_NAMES, TARGET_IDX)
-    norm_plain = make_normalizer("normalized-fgw", "none", None, DEVICE_NAMES, TARGET_IDX)
-    features_plain = _timeslice_features(norm_plain, ds, 1, 1)
-
-    for device_idx, device in enumerate(DEVICE_NAMES):
-        features_metal = _timeslice_features(norm_metal, ds, 1, device_idx)
-        np.testing.assert_array_equal(features_metal[:, -1], float(device == "cmod"))
-        np.testing.assert_allclose(features_metal[:, :-1], features_plain, rtol=1e-12)
-
-
 @pytest.mark.parametrize("stat_stage", ["none", "zscore-local"])
 def test_network_energy_rate_closes_energy_balance(stat_stage):
     """A Bohm network output of the heating slot less tau_B / tau_E is dW/dt = P_aux - W / tau_E, whatever the stat stage,
@@ -159,8 +243,8 @@ def test_network_energy_rate_closes_energy_balance(stat_stage):
     and an engineering network output is dW/dt [MW] itself.
     """
     ds = _toy_dataset()
-    norm = make_normalizer("normalized-fgw", stat_stage, ds, DEVICE_NAMES, TARGET_IDX)
-    norm_engineering = make_normalizer("engineering", stat_stage, ds, DEVICE_NAMES, TARGET_IDX)
+    norm = make_normalizer("dimensionless-fgw", stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_engineering = make_normalizer("engineering", stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
     inputs = InputNormalizer.Inputs(**{var: float(ds[var][1, 3]) for var in NORM_INPUT_VARS}, ds_source_idx=0.0)
     energy_mhd_MJ = float(ds["energy_mhd_MJ"][1, 3])
     confinement_time_s = 0.04
@@ -185,12 +269,14 @@ def test_normalize_domain_matches_normalizer():
     ds = _toy_dataset()
     device_of_shot = ds["ds_source_idx"].values.astype(int)
     ds = ds.assign_coords(ds_source=("shot", np.array(DEVICE_NAMES)[device_of_shot]))
-    feature_set = "normalized-debye-metal"
+    feature_set = "dimensionless-debye"
     slot_names = [f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[feature_set]]
 
-    for stat_stage, suffix in (("none", ""), ("zscore-local", "_z")):
+    # CORAL needs the target device of a study config
+    for stat_stage in STAT_STAGES[:-1]:
+        suffix = STAT_STAGE_SUFFIXES.get(stat_stage, "")
         ds_visualized = normalize_domain(ds.copy(deep=True), feature_set, stat_stage, "power_balance")
-        norm = make_normalizer(feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX)
+        norm = make_normalizer(feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
         for device in (0, 1):
             features = _timeslice_features(norm, ds, device, device)
             ds_device = ds_visualized.isel(shot=np.flatnonzero(device_of_shot == device))
@@ -210,10 +296,10 @@ def test_stat_fits_ignore_entries_not_finite():
     features_with_infinity[3, 1] = -np.inf
     mask_finite_rows = np.arange(len(features)) != 3
 
-    means, stds = fit_z_score_stats(features_with_infinity, source_idx, 2)
-    np.testing.assert_allclose(means[0, 1], features[mask_finite_rows & (source_idx == 0), 1].mean(), rtol=1e-6)
-    np.testing.assert_allclose(means[0, 0], features[source_idx == 0, 0].mean(), rtol=1e-6)
-    assert np.isfinite(stds).all()
+    offsets, scales = fit_offsets_and_scales("zscore-local", features_with_infinity, source_idx, shot_idx, np.ones(2))
+    np.testing.assert_allclose(offsets[0, 1], features[mask_finite_rows & (source_idx == 0), 1].mean(), rtol=1e-6)
+    np.testing.assert_allclose(offsets[0, 0], features[source_idx == 0, 0].mean(), rtol=1e-6)
+    assert np.isfinite(scales).all()
 
     stats = fit_coral_stats(features_with_infinity, source_idx, 2, shot_idx, target_idx=1)
     stats_finite_rows = fit_coral_stats(
@@ -364,16 +450,15 @@ def _assert_same_layout(identity, fitted):
 
 
 @pytest.mark.parametrize("stat_stage", STAT_STAGES)
-@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-metal"])
+@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-zero", "dimensionless-embedding"])
 def test_normalizer_without_data_matches_fitted_layout(feature_set, stat_stage):
     """A transfer case builds its normalizer without data and restores the pretrain statistics into it."""
     ds = _toy_dataset(n_shots=2 * MIN_CORAL_SHOTS)
 
-    identity = make_normalizer(feature_set, stat_stage, None, DEVICE_NAMES, TARGET_IDX)
-    fitted = make_normalizer(feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX)
+    identity = make_normalizer(feature_set, stat_stage, None, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    fitted = make_normalizer(feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     _assert_same_layout(identity, fitted)
-    assert identity.n_features == len(FEATURE_SET_SLOTS[feature_set])
 
 
 @pytest.mark.parametrize("stat_stage", STAT_STAGES)
@@ -396,26 +481,11 @@ def test_stats_are_arrays_not_trainable_by_selectors():
     array leaves, so any selector using a broad eqx.filter WOULD pick them up.
     """
     ds = _toy_dataset(n_shots=2 * MIN_CORAL_SHOTS)
-    norm = make_normalizer("engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX)
+    norm = make_normalizer("engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
     leaves = eqx.filter(norm, eqx.is_inexact_array)
     # Both stats arrays are pytree leaves (they checkpoint/restore with the model)
     assert leaves.stat_normalizer.means is not None
     assert leaves.stat_normalizer.transforms is not None
-
-
-def test_zscore_feature_normalizer_standardizes_per_device():
-    """Each fitted device comes out at zero mean and unit std per feature, an unfitted device passes through."""
-    rng = np.random.default_rng(3)
-    features = np.concatenate([rng.normal([1.0, -2.0], [0.5, 3.0], (200, 2)), rng.normal([4.0, 0.0], [2.0, 0.1], (100, 2))])
-    source_idx = np.repeat([0, 1], [200, 100])
-    norm = ZScoreFeatureNormalizer.fit_from_features(features, source_idx, n_devices=N_DEVICES)
-
-    normalized = np.asarray(jax.vmap(norm)(jnp.asarray(features), jnp.asarray(source_idx)))
-    for device in (0, 1):
-        device_rows = normalized[source_idx == device]
-        np.testing.assert_allclose(device_rows.mean(axis=0), 0.0, atol=1e-5)
-        np.testing.assert_allclose(device_rows.std(axis=0), 1.0, atol=1e-5)
-    np.testing.assert_allclose(norm(jnp.asarray(features[0]), 2), features[0], rtol=1e-6)
 
 
 def test_feature_fit_arrays_drops_unattributed_rows():
@@ -446,9 +516,9 @@ def _random_plasmas() -> jnp.ndarray:
 
 
 def _logged_features(engineering_inputs: jnp.ndarray, feature_set: str) -> jnp.ndarray:
-    """Return the vector a network reads at one row of the 8 engineering inputs, the wall flag at 1"""
+    """Return the vector a network reads at one row of the 8 engineering inputs"""
     inputs = dict(zip(ENGINEERING_SLOTS, engineering_inputs, strict=True))
-    slot_values = feature_values(feature_set, **inputs, wall_flag=1.0)
+    slot_values = feature_values(feature_set, **inputs)
     return logged_feature_vector(slot_values)
 
 
@@ -472,8 +542,8 @@ def test_bohm_slots_at_iter_baseline():
 
     inputs = (ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric, n_e_1e20, power_MW, energy_mhd_MJ)
     slot_values = {}
-    for feature_set in ("normalized-fgw", "normalized-debye", "normalized-atomic-metal"):
-        set_values = feature_values(feature_set, *inputs, wall_flag=1.0)
+    for feature_set in ("dimensionless-fgw", "dimensionless-debye", "dimensionless-atomic"):
+        set_values = feature_values(feature_set, *inputs)
         assert tuple(set_values) == FEATURE_SET_SLOTS[feature_set]
         slot_values.update(set_values)
 
@@ -488,7 +558,6 @@ def test_bohm_slots_at_iter_baseline():
         "greenwald_fraction": (n_e_1e20 * np.pi * minor_radius**2 / ip_MA, 1e-6),
         "debye_length_over_minor_radius": (np.sqrt(epsilon_0 * temperature_keV * 1e3 / (n_e_1e20 * 1e20 * eV)) / minor_radius, 1e-6),
         "temperature_over_rydberg": (temperature_keV * 1e3 / 13.6057, 1e-5),
-        "wall_flag": (1.0, 0.0),
     }
     assert set(slot_values) == set(expected)
     for slot, (expected_value, rtol) in expected.items():
@@ -505,10 +574,16 @@ def test_bohm_slots_at_iter_baseline():
 
 @pytest.mark.parametrize(
     ("feature_set", "expected_rank"),
-    [("engineering", 8), ("normalized-fgw", 8), ("normalized-debye", 8), ("normalized-atomic", 8), ("dimensionless", 7)],
+    [
+        ("engineering", 8),
+        ("dimensionless-fgw", 8),
+        ("dimensionless-debye", 8),
+        ("dimensionless-atomic", 8),
+        ("dimensionless-zero", 7),
+    ],
 )
 def test_feature_set_spans_input_directions(feature_set, expected_rank):
-    """The 7 dimensionless slots leave one direction of the 8 inputs out, and each eighth slot restores it"""
+    """The 7 dimensionless slots leave one direction of the 8 inputs out, and each eighth slot but the constant one restores it"""
 
     def _features_of_log_inputs(log_inputs):
         engineering_inputs = jnp.exp(log_inputs)
@@ -532,7 +607,7 @@ def test_ohmic_plasma_features_and_gradients_finite(feature_set):
     jacobians = jax.vmap(jacobian_fn, in_axes=(0, None))(ohmic_plasmas, feature_set)
     assert np.isfinite(features).all()
     assert np.isfinite(jacobians).all()
-    # The batched call with a scalar wall flag gives the rows of the per-plasma calls
-    slot_values = feature_values(feature_set, *ohmic_plasmas.T, wall_flag=1.0)
+    # The batched call gives the rows of the per-plasma calls, the scalar zero slot included
+    slot_values = feature_values(feature_set, *ohmic_plasmas.T)
     features_batched = logged_feature_vector(slot_values)
     np.testing.assert_allclose(features_batched, features, rtol=1e-6)

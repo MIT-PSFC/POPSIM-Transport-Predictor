@@ -13,7 +13,12 @@ from popsim.ml.launch import resolve_transition_frac
 
 from transport_study import EPISODE_DIM
 from transport_study.config import config
-from transport_study.modules.normalization import FITTED_STAT_STAGES, STAT_STAGES
+from transport_study.modules.normalization import (
+    EMBEDDING_FEATURE_SET,
+    FITTED_STAT_STAGES,
+    GLOBAL_STAT_STAGES,
+    STAT_STAGES,
+)
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.orchestration.organize_data import (
     TrainingData,
@@ -39,7 +44,7 @@ def _study(store_paths: dict, working_dir_base, num_target_shots_options: tuple[
             training_datasets=("cmod",),
             domain_adaptation_methods=("none", "transfer"),
             model_types=("dd-mlp", "sciml-taue-nn"),
-            data_normalization_methods=("normalized-fgw",),
+            data_normalization_methods=("dimensionless-fgw",),
             stat_normalization_methods=("none", "coral"),
             num_target_shots_options=num_target_shots_options,
             **config_overrides,
@@ -57,7 +62,7 @@ def _case(**overrides) -> PowerBalanceStudy.Case:
     kwargs: dict[str, Any] = {
         "model_type": "dd-mlp",
         "training_data": "cmod",
-        "data_normalization": "normalized-fgw",
+        "data_normalization": "dimensionless-fgw",
         "stat_normalization": "none",
         "domain_adaptation": "transfer",
         # The mlp has no submodules, its freeze axis is pinned to the hyperparam value
@@ -102,7 +107,11 @@ def test_case_grid_holds_one_twin_without_stat_stage_per_combination(study):
         # A fitted stat stage needs at least one target shot
         ("weighted", "zscore-local", True),
         ("addition", "zscore-local", True),
+        ("weighted", "impute-local", True),
         ("weighted", "coral", True),
+        # A global stage gives the target the statistics of the sources
+        ("weighted", "zscore-global", False),
+        ("addition", "impute-global", False),
         # Without a stat stage a case works with zero target shots
         ("weighted", "none", False),
         ("addition", "none", False),
@@ -131,13 +140,39 @@ def test_grid_keeps_coral_hyperparam_case(synthetic_device_stores, tmp_path):
     [
         # CORAL on the target alone is the identity, the case without a stat stage
         ("coral", True),
-        # A z-score of the target alone is well-posed
+        # A z-score of the target alone is well-posed, and the global one is the same
         ("zscore-local", False),
+        ("zscore-global", True),
+        ("impute-local", False),
+        ("impute-global", True),
         ("none", False),
     ],
 )
-def test_exnihilo_coral_impossibility(study, stat_normalization, impossible):
+def test_exnihilo_impossibility(study, stat_normalization, impossible):
     case = _case(training_data="exnihilo", domain_adaptation=None, stat_normalization=stat_normalization, num_target_shots=1)
+    assert case.is_impossible() == impossible
+
+
+@pytest.mark.parametrize("domain_adaptation", ["transfer", "transfer_pretrain", "weighted", "addition"])
+def test_global_stage_drops_transfer_and_its_twin_alone(study, domain_adaptation):
+    for stat_normalization in GLOBAL_STAT_STAGES:
+        case = _case(domain_adaptation=domain_adaptation, stat_normalization=stat_normalization)
+        assert case.is_impossible() == domain_adaptation.startswith("transfer")
+
+
+@pytest.mark.parametrize(
+    ("domain_adaptation", "num_target_shots", "impossible"),
+    [
+        ("weighted", 0, True),
+        ("addition", 0, True),
+        ("addition", 1, False),
+        ("transfer_pretrain", 1, True),
+        ("transfer", 1, True),
+        (None, 0, False),
+    ],
+)
+def test_embedding_case_needs_target_shots_from_start_of_training(study, domain_adaptation, num_target_shots, impossible):
+    case = _case(data_normalization=EMBEDDING_FEATURE_SET, domain_adaptation=domain_adaptation, num_target_shots=num_target_shots)
     assert case.is_impossible() == impossible
 
 

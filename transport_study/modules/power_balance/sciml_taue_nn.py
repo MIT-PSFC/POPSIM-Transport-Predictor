@@ -8,9 +8,9 @@ from popsim.math_utils import identity_clamp
 from transport_study.modules.model_types import mlp_parameter_count
 from transport_study.modules.normalization import (
     BOHM_FEATURE_SETS,
-    FEATURE_SET_SLOTS,
     MAX_FEATURE_COUNT,
     InputNormalizer,
+    network_input_count,
     stored_energy_bohm_time_s,
 )
 from transport_study.modules.power_balance.module import (
@@ -35,7 +35,7 @@ BOHM_MULTIPLE_START = 10.0
 class TaueNN(eqx.Module):
     """tau_e from an NN over the network input features, bounded to [MIN_TAUE, MAX_TAUE]
 
-    Under an engineering feature set the network output is tau_e itself [s] between the knees of identity_clamp,
+    Under the engineering feature set the network output is tau_e itself [s] between the knees of identity_clamp,
     BOUND_CLAMP_WIDTH_FRAC of the range inside each bound, and approaches the bound exponentially beyond.
     Under a Bohm feature set (predicts_bohm_multiple) the output is the logarithm of tau_e over BOHM_MULTIPLE_START Bohm times,
     so a zero output gives tau_e = BOHM_MULTIPLE_START tau_B, and the product goes through bound_taue.
@@ -78,7 +78,7 @@ class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         """Count the parameters of the tau_e network"""
-        n_features = len(FEATURE_SET_SLOTS[model_init_config["data_normalization"]])
+        n_features = network_input_count(model_init_config["data_normalization"])
         return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod

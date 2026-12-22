@@ -28,7 +28,7 @@ def study(synthetic_device_stores, tmp_path, monkeypatch) -> PowerBalanceStudy:
             **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=("dd-mlp",),
-            data_normalization_methods=("normalized-fgw",),
+            data_normalization_methods=("dimensionless-fgw",),
             domain_adaptation_methods=("none", "addition"),
             num_target_shots_options=(0, 1),
         )

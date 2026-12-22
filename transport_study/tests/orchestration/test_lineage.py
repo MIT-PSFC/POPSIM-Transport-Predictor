@@ -27,7 +27,7 @@ def make_config(tmp_path, study_name, parent_study=None, **overrides):
         training_datasets=("cmod-low",),
         domain_adaptation_methods=("none", "weighted"),
         model_types=("dd-mlp",),
-        data_normalization_methods=("normalized-fgw",),
+        data_normalization_methods=("dimensionless-fgw",),
         num_target_shots_options=(0, 1),
         target_pivot_shot=1,
         # One seed, so each case the child trains is one launch

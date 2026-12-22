@@ -100,6 +100,8 @@ class PowerBalanceTRB(TrainRunBuilder):
             normalizer_fit_dataset(train_dl, build_config),
             device_names_by_idx(),
             target_device_idx(),
+            build_config["prng_seed"],
+            build_config.get("stat_device_weights"),
         )
         submodules = _prereq_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         return model_class.init(model_type, build_config, normalizer, submodules)

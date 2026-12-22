@@ -55,7 +55,7 @@ def _collected_lead_time_metrics() -> xr.Dataset:
         "training_data": [row[1] for row in CASE_ROWS],
         "domain_adaptation": [row[2] for row in CASE_ROWS],
         "num_target_shots": [row[3] for row in CASE_ROWS],
-        "data_normalization": ["normalized-fgw"] * n_cases,
+        "data_normalization": ["dimensionless-fgw"] * n_cases,
         "stat_normalization": ["none"] * n_cases,
         "freeze_submodules": [False] * n_cases,
         "multiobjective": [False] * n_cases,
@@ -86,8 +86,8 @@ def test_lead_time_figure_per_target_shots_and_combination_of_other_fields():
     figure_names = sorted(path.name for path in figure_dir.glob("*.png"))
     fixed_tokens = "freeze_False.mo_False.prad_True.hz_data.nw_0.1.blend_1.0.coin_0.0.order_ascending.size_default"
     assert figure_names == [
-        f"td_cmod.norm_normalized-fgw.stat_none.da_none.{fixed_tokens}.targ_0.png",
-        f"td_cmod.norm_normalized-fgw.stat_none.da_weighted.{fixed_tokens}.targ_10.png",
-        f"td_cmod.norm_normalized-fgw.stat_none.da_weighted.{fixed_tokens}.targ_100.png",
-        f"td_exnihilo.norm_normalized-fgw.stat_none.da_none.{fixed_tokens}.targ_10.png",
+        f"td_cmod.norm_dimensionless-fgw.stat_none.da_none.{fixed_tokens}.targ_0.png",
+        f"td_cmod.norm_dimensionless-fgw.stat_none.da_weighted.{fixed_tokens}.targ_10.png",
+        f"td_cmod.norm_dimensionless-fgw.stat_none.da_weighted.{fixed_tokens}.targ_100.png",
+        f"td_exnihilo.norm_dimensionless-fgw.stat_none.da_none.{fixed_tokens}.targ_10.png",
     ]

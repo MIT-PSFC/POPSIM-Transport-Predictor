@@ -45,7 +45,7 @@ SEGMENT_STRIDE = 5
 HISTORY_STRIDE = 2
 BUFFER_NAMES = ("feature_history", "history_valid")
 # Feature set of the study case, and the slot of it drawn in the buffer plot
-FEATURE_SET = "normalized-fgw"
+FEATURE_SET = "dimensionless-fgw"
 PLOTTED_SLOT = "beta_t_percent"
 # Step of the hand-stepped rollout [s], short enough that the random head keeps Wtot off its floor, where dW/dt is cut to 0
 STEP_S = 1e-4

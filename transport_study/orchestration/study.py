@@ -56,7 +56,10 @@ from transport_study.modules.model_types import (
     config_with_width_fit,
     sized_width_updates,
 )
-from transport_study.modules.normalization import FITTED_STAT_STAGES
+from transport_study.modules.normalization import (
+    FITTED_STAT_STAGES,
+    GLOBAL_STAT_STAGES,
+)
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
     CHECKPOINT_FORMAT,
@@ -854,17 +857,24 @@ class Study:
             if self.training_data.exnihilo and self.domain_adaptation is not None:
                 return True
 
-            # CORAL aligns every other device to the target, which keeps the identity,
-            # so on the target alone it is a duplicate of the case without a stat stage
-            if self.training_data.exnihilo and self.stat_stage() == "coral":
+            # On the target alone CORAL is a duplicate of the case without a stat stage,
+            # since it aligns every other device to the target, which keeps the identity,
+            # and a global stage is a duplicate of its local one
+            if self.training_data.exnihilo and self.stat_stage() in (*GLOBAL_STAT_STAGES, "coral"):
                 return True
 
-            # A fitted stat stage fits nothing of a target it never saw:
-            # a z-score leaves the target unstandardized beside standardized sources,
+            # No transfer case runs under a global stage, so neither does its pretrain twin
+            if self.domain_adaptation in ("transfer", "transfer_pretrain") and self.stat_stage() in GLOBAL_STAT_STAGES:
+                return True
+
+            # A stage fitted per device fits nothing of a target it never saw:
+            # a local shift and scale leaves the target as it is beside normalized sources,
             # and CORAL falls back to the identity on every device, a duplicate of the case without a stat stage.
             # That covers the pretrain twins of a fitted stage too, a twin without one runs at HYPERPARAM_TARGET_SHOTS (see transfer_pretrain_case).
-            # The da None cases train and score on the sources alone, so their z-scores are well-posed and they stay
-            if self.domain_adaptation is not None and self.num_target_shots == 0 and self.stat_stage() in FITTED_STAT_STAGES:
+            # The da None cases train and score on the sources alone, so their local stages are well-posed and they stay,
+            # and a global stage applies the statistics of the sources to a target it never saw
+            stage_fits_each_device = self.stat_stage() in FITTED_STAT_STAGES and self.stat_stage() not in GLOBAL_STAT_STAGES
+            if self.domain_adaptation is not None and self.num_target_shots == 0 and stage_fits_each_device:
                 return True
 
             # A case built on an impossible prereq can never run either
@@ -1404,7 +1414,11 @@ class Study:
             # "addition" adds the same target shots but as normal samples,
             # so it deliberately gets no device_weights entry
             data_trb = get_data_train_run_builder_class(spec.train_run_builder, spec.dataloader_config)
-            loss_config["device_weights"] = self.make_weighted_device_weights(case, data_trb.STUDY_TYPE)
+            device_weights = self.make_weighted_device_weights(case, data_trb.STUDY_TYPE)
+            loss_config["device_weights"] = device_weights
+            if case.stat_stage() in GLOBAL_STAT_STAGES:
+                # The statistics of a global stage weigh each timeslice as the loss does
+                spec.model_init_config["stat_device_weights"] = dict(device_weights)
         if self.CHI_VALIDATION_LOSS:
             # Read by the chi validation loss, which val_eval_suite_config shares
             loss_config["chi_sigma_floors"] = self.chi_sigma_floors_by_device

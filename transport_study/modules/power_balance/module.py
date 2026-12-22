@@ -75,7 +75,7 @@ class PowerBalance(TimeDepModule, DeclaresModelTypes):
     class State:
         energy_mhd_MJ: float
 
-    # The 7 physical inputs plus the device index, which selects the wall flag and the normalization statistics
+    # The 7 physical inputs plus the device index, which selects the normalization statistics and the number of the device embedding
     Inputs = InputNormalizer.Inputs
 
     @chex.dataclass

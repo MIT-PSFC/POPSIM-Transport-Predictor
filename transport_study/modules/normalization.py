@@ -3,10 +3,11 @@
 The power balance family reads its network inputs through an InputNormalizer:
 the slots of a feature set (FEATURE_SETS, feature_values, logged_feature_vector),
 computed in-graph from the 7 measured inputs (NORM_INPUT_VARS) and the stored energy,
-then a per-device stat stage over that vector (STAT_STAGES).
-The feature sets are the engineering inputs, their dimensionless combinations, and three sets between the two,
-each with an optional wall flag.
-Under every set but the engineering ones a network predicts in units of the Bohm time (energy_rate_MW).
+then a stat stage over that vector (STAT_STAGES).
+The feature sets are the engineering inputs and five sets that share 7 dimensionless slots and differ in the eighth network input:
+a dimensional parameter (dimensionless-fgw, dimensionless-debye, and dimensionless-atomic), a 0 (dimensionless-zero),
+or a number a small trained network gives each device (dimensionless-embedding).
+Under every set but the engineering one a network predicts in units of the Bohm time (energy_rate_MW).
 
 The profile and transport predictors build their dimensionless feature vector themselves
 and hold the stat stage alone (make_feature_normalizer, FEATURE_STAT_STAGES).
@@ -14,7 +15,10 @@ and hold the stat stage alone (make_feature_normalizer, FEATURE_STAT_STAGES).
 Stat stages:
 - none: the features unchanged
 - zscore-local: per-device zero mean and unit variance
-- zscore-global: global zero mean and unit variance
+- zscore-global: zero mean and unit variance over the timeslices of every device together
+- impute-local: per-device shift by the 10th percentile and scale by the median standard deviation within a shot,
+  the per-device normalization of Zheng et al. 2026
+- impute-global: the same two statistics over every device together
 - coral: per-device covariance alignment to the target device covariance (https://arxiv.org/abs/1612.01939)
 
 The statistics are fitted from TRAINING data only, at model_init time, and stored as frozen buffers on the module.
@@ -32,13 +36,14 @@ from typing import TYPE_CHECKING
 
 import chex
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from loguru import logger
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Mapping
 
     from jaxtyping import ArrayLike
 from popsim.module_base import TimeIndepModule
@@ -61,7 +66,6 @@ MIN_WTOT_MJ = 0.001
 # A feature whose within-device spread is below this fraction of the target spread
 # is treated as constant for that device.
 # Whitening it would amplify measurement noise by more than 1/frac, so it keeps the identity slot.
-# TODO(ZanderKeith): This treatment sometimes fails for W on TCV, for some reason. MUST revisit handling!
 CORAL_DEGENERATE_STD_FRAC = 0.05
 # Eigenvalue floor for the device and target covariances in target-std units.
 # On the device side it guards non-axis-aligned degeneracy (collinear features) the same way,
@@ -75,13 +79,21 @@ CORAL_EIGVAL_FLOOR = CORAL_DEGENERATE_STD_FRAC**2
 # The target is exempt: its few-shot statistics are poor but still the alignment reference.
 MIN_CORAL_SHOTS = 8
 
-# Per-device stages applied to a feature vector, see make_feature_normalizer
-STAT_STAGES = ("none", "zscore-local", "zscore-global", "coral")
-# Stat stages whose per-device statistics are fitted from data.
+# Stages that shift and scale each slot by statistics of the device the sample comes from
+LOCAL_SCALE_STAGES = ("zscore-local", "impute-local")
+# Stages that shift and scale each slot by one pair of statistics, fitted on every device together
+GLOBAL_STAT_STAGES = ("zscore-global", "impute-global")
+# Stat stages whose statistics are fitted from data.
 # Their transfer cases pretrain through a dedicated transfer_pretrain prereq case,
 # whose statistics are fitted on the historic and target data together
 # and inherited through the checkpoint restore (see Study.Case.transfer_pretrain_case)
-FITTED_STAT_STAGES = ("zscore-local", "zscore-global", "coral")
+FITTED_STAT_STAGES = ("zscore-local", "zscore-global", "impute-local", "impute-global", "coral")
+# Stages applied to a feature vector, see make_feature_normalizer
+STAT_STAGES = ("none", *FITTED_STAT_STAGES)
+# Percentile of a slot the impute stages shift to 0
+IMPUTE_OFFSET_QUANTILE = 0.1
+# A slot whose standard deviation is below this fraction of its mean is constant up to rounding
+CONSTANT_SPREAD_FRAC = 1e-9
 # Stat stage of each method of the profile and transport studies,
 # whose models normalize their dimensionless feature vector themselves and hold the stat stage alone
 FEATURE_STAT_STAGES = {"physics": "none", "physics-coral": "coral", "physics-zscore": "zscore-local"}
@@ -111,37 +123,45 @@ DIMENSIONLESS_SLOTS = (
     "beta_t_percent",
     "bohm_heating_rate",
 )
-# The one remaining direction the 7 dimensionless slots leave out of the 8 engineering ones, in three forms
-NORMALIZED_SLOTS = {
-    "normalized-fgw": "greenwald_fraction",
-    "normalized-debye": "debye_length_over_minor_radius",
-    "normalized-atomic": "temperature_over_rydberg",
+# The one remaining direction the 7 dimensionless slots leave out of the 8 engineering ones, in three forms, by feature set
+DIMENSIONAL_SLOTS = {
+    "dimensionless-fgw": "greenwald_fraction",
+    "dimensionless-debye": "debye_length_over_minor_radius",
+    "dimensionless-atomic": "temperature_over_rydberg",
 }
-WALL_FLAG_SLOT = "wall_flag"
-METAL_SUFFIX = "-metal"
-_PLAIN_FEATURE_SET_SLOTS = {
-    "engineering": ENGINEERING_SLOTS,
-    **{feature_set: (*DIMENSIONLESS_SLOTS, eighth_slot) for feature_set, eighth_slot in NORMALIZED_SLOTS.items()},
-    "dimensionless": DIMENSIONLESS_SLOTS,
-}
-# Slots of every feature set in order, a -metal set holds the wall flag last
+# Slot that is always 0.
+# Its network has the size of those of the other sets and reads the 7 dimensionless slots alone
+ZERO_SLOT = "zero"
+# The dimensionless slots, and as the last network input a number the device embedding gives the device (InputNormalizer)
+EMBEDDING_FEATURE_SET = "dimensionless-embedding"
+# Slots of every feature set in order
 FEATURE_SET_SLOTS = {
-    **_PLAIN_FEATURE_SET_SLOTS,
-    **{feature_set + METAL_SUFFIX: (*slots, WALL_FLAG_SLOT) for feature_set, slots in _PLAIN_FEATURE_SET_SLOTS.items()},
+    "engineering": ENGINEERING_SLOTS,
+    **{feature_set: (*DIMENSIONLESS_SLOTS, eighth_slot) for feature_set, eighth_slot in DIMENSIONAL_SLOTS.items()},
+    "dimensionless-zero": (*DIMENSIONLESS_SLOTS, ZERO_SLOT),
+    EMBEDDING_FEATURE_SET: DIMENSIONLESS_SLOTS,
 }
 FEATURE_SETS = tuple(FEATURE_SET_SLOTS)
+
+
+def network_input_count(feature_set: str) -> int:
+    """Count the inputs of a network under a feature set, its slots and the output of the device embedding where it has one"""
+    embedding_count = 1 if feature_set == EMBEDDING_FEATURE_SET else 0
+    return len(FEATURE_SET_SLOTS[feature_set]) + embedding_count
+
+
 # Longest feature vector, the narrowest hidden layer a sized network of the family takes
-MAX_FEATURE_COUNT = max(len(slots) for slots in FEATURE_SET_SLOTS.values())
-# Sets whose networks predict in units of the Bohm time, every set but the two engineering ones
-BOHM_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if not feature_set.startswith("engineering"))
+MAX_FEATURE_COUNT = max(network_input_count(feature_set) for feature_set in FEATURE_SETS)
+# Sets whose networks predict in units of the Bohm time
+BOHM_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if feature_set != "engineering")
 # Slots a network reads through a logarithm.
 # The stored energy [MJ], lambda_D / a, and T / E_R have a device whose median is below 0.03 or above 30,
 # and the collisionality spans more than two decades over the devices
 LOGGED_SLOTS = ("energy_mhd_MJ", "nu_star", "debye_length_over_minor_radius", "temperature_over_rydberg")
-# Devices with a metal wall, wall flag 1.
-# Every other device has a carbon wall, wall flag 0
-METAL_WALL_DEVICES = ("cmod",)
 DEUTERIUM_MASS_NUMBER = 2.0
+# Hidden layers of the device embedding and their width
+EMBEDDING_DEPTH = 2
+EMBEDDING_WIDTH = 8
 
 
 def stored_energy_bohm_time_s(
@@ -168,7 +188,6 @@ def feature_values(
     n_e_line_average_1e20: ArrayLike,
     power_MW: ArrayLike,
     energy_mhd_MJ: ArrayLike,
-    wall_flag: ArrayLike,
 ) -> dict[str, ArrayLike]:
     """Return the slots of a feature set by name, in the order of FEATURE_SET_SLOTS, none logged
 
@@ -176,7 +195,6 @@ def feature_values(
     energy_mhd_MJ is W_MHD, fast ions included,
     so the temperature T = W / (3 n V) and every slot built on it are not the thermal ones of the ITPA databases.
     energy_mhd_MJ has to be positive: the temperature slots divide by it.
-    wall_flag is read by the -metal sets alone.
     """
     slots = FEATURE_SET_SLOTS[feature_set]
     if feature_set not in BOHM_FEATURE_SETS:
@@ -189,7 +207,6 @@ def feature_values(
             "n_e_line_average_1e20": n_e_line_average_1e20,
             "power_MW": power_MW,
             "energy_mhd_MJ": energy_mhd_MJ,
-            WALL_FLAG_SLOT: wall_flag,
         }
         return {slot: engineering_values[slot] for slot in slots}
     volume_m3 = plasma_parameters.volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric)
@@ -218,7 +235,7 @@ def feature_values(
         "greenwald_fraction": greenwald_fraction,
         "debye_length_over_minor_radius": debye_length_over_minor_radius,
         "temperature_over_rydberg": temperature_over_rydberg,
-        WALL_FLAG_SLOT: wall_flag,
+        ZERO_SLOT: 0.0,
     }
     return {slot: bohm_values[slot] for slot in slots}
 
@@ -226,7 +243,7 @@ def feature_values(
 def logged_feature_vector(slot_values: dict[str, ArrayLike]) -> jnp.ndarray:
     """Stack the slots of feature_values on a last axis into the vector a network reads, the LOGGED_SLOTS through a logarithm
 
-    The slots are broadcast against each other, so a scalar wall flag goes with batched inputs.
+    The slots are broadcast against each other, so the scalar zero slot goes with batched inputs.
     A logged slot that is not positive gives a NaN or an infinity, never a finite stand-in.
     """
     features = [jnp.log(value) if slot in LOGGED_SLOTS else value for slot, value in slot_values.items()]
@@ -244,36 +261,75 @@ def energy_rate_MW(bohm_rate: ArrayLike, energy_mhd_MJ: ArrayLike, bohm_time_s: 
     return energy_mhd_MJ / bohm_time_s * bohm_rate
 
 
-def fit_z_score_stats(features: np.ndarray, source_idx: np.ndarray, n_devices: int) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Per-device mean/std from an (N, F) feature matrix.
+def _median_shot_spread(values: np.ndarray, shot_key: np.ndarray, weights: np.ndarray) -> float:
+    """Median over the shots of the standard deviation of one slot within a shot, each shot at the weight of its rows"""
+    _, shot_positions = np.unique(shot_key, return_inverse=True)
+    row_counts = np.bincount(shot_positions)
+    shot_means = np.bincount(shot_positions, weights=values) / row_counts
+    squared_deviations = (values - shot_means[shot_positions]) ** 2
+    shot_variances = np.bincount(shot_positions, weights=squared_deviations) / row_counts
+    shot_stds = np.sqrt(shot_variances)
+    shot_weights = np.bincount(shot_positions, weights=weights) / row_counts
+    return np.quantile(shot_stds, 0.5, weights=shot_weights, method="inverted_cdf")
 
-    Per-feature statistics ignore the entries that are not finite independently
-    (z-scoring is elementwise, so incomplete rows still contribute their valid entries).
-    Devices absent from the data keep the identity row (mean 0, std 1), as do
-    features with zero or undefined spread.
+
+def _slot_offset_and_scale(stat_stage: str, values: np.ndarray, shot_key: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
+    """Offset and scale of one slot from its finite rows, (0, 1) without a row
+
+    The impute scale falls back to the standard deviation of the rows where the slot is constant within the median shot,
+    as the heating power of a device that is mostly ohmic,
+    and every scale falls back to 1 for a constant slot.
     """
+    if len(values) == 0:
+        return 0.0, 1.0
+    mean = np.average(values, weights=weights)
+    variance = np.average((values - mean) ** 2, weights=weights)
+    std = np.sqrt(variance)
+    offset, spread = mean, std
+    if stat_stage.startswith("impute"):
+        offset = np.quantile(values, IMPUTE_OFFSET_QUANTILE, weights=weights, method="inverted_cdf")
+        spread = _median_shot_spread(values, shot_key, weights)
+    rounding_spread = CONSTANT_SPREAD_FRAC * abs(mean)
+    for scale in (spread, std):
+        if scale > rounding_spread:
+            return offset, scale
+    return offset, 1.0
+
+
+def fit_offsets_and_scales(
+    stat_stage: str, features: np.ndarray, source_idx: np.ndarray, shot_idx: np.ndarray, device_weights: np.ndarray
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Offset and scale of every slot for each device from an (N, F) feature matrix, both of shape (n_devices, F)
+
+    A stage of LOCAL_SCALE_STAGES fits each device on its rows,
+    and a device absent from the data keeps the identity row (offset 0, scale 1).
+    A stage of GLOBAL_STAT_STAGES fits one row on every device together and gives it to all of them, the absent ones included.
+    The statistics of a slot ignore its entries that are not finite,
+    so an incomplete row still contributes its finite slots.
+    device_weights: (n_devices,) positive weight of a timeslice of each device, which matters to a global stage alone
+    """
+    n_devices = len(device_weights)
     n_features = features.shape[1]
-    means = np.zeros((n_devices, n_features))
-    stds = np.ones((n_devices, n_features))
+    offsets = np.zeros((n_devices, n_features))
+    scales = np.ones((n_devices, n_features))
+    # A shot number may occur on two devices
+    _, shot_positions = np.unique(shot_idx, return_inverse=True)
+    shot_key = shot_positions * n_devices + source_idx
+    row_weights = device_weights[source_idx]
     mask_finite = np.isfinite(features)
-    features_finite = np.where(mask_finite, features, np.nan)
-    for device_val in np.unique(source_idx):
-        device = int(device_val)
-        rows = features_finite[source_idx == device]
-        with np.errstate(all="ignore"):
-            mean = np.nanmean(rows, axis=0)
-            std = np.nanstd(rows, axis=0)
-        means[device] = np.where(np.isfinite(mean), mean, 0.0)
-        stds[device] = np.where(np.isfinite(std) & (std != 0), std, 1.0)
-    return jnp.asarray(means), jnp.asarray(stds)
-
-
-def apply_z_score(vec: jnp.ndarray, ds_source_idx: ArrayLike, means: jnp.ndarray, stds: jnp.ndarray) -> jnp.ndarray:
-    """Apply the device's z-score to a feature vector (batched inputs broadcast)."""
-    idx = jnp.asarray(ds_source_idx).astype(jnp.int32)
-    mean = jnp.take(means, idx, axis=0)
-    std = jnp.take(stds, idx, axis=0)
-    return (vec - mean) / std
+    if stat_stage in GLOBAL_STAT_STAGES:
+        all_devices = np.arange(n_devices)
+        mask_all_rows = np.ones(len(features), dtype=bool)
+        fit_groups = [(all_devices, mask_all_rows)]
+    else:
+        fit_groups = [(np.array([device]), source_idx == device) for device in np.unique(source_idx)]
+    for group_devices, mask_group in fit_groups:
+        for slot_idx in range(n_features):
+            mask_rows = mask_group & mask_finite[:, slot_idx]
+            offset, scale = _slot_offset_and_scale(stat_stage, features[mask_rows, slot_idx], shot_key[mask_rows], row_weights[mask_rows])
+            offsets[group_devices, slot_idx] = offset
+            scales[group_devices, slot_idx] = scale
+    return jnp.asarray(offsets), jnp.asarray(scales)
 
 
 def identity_coral_stats(n_devices: int, n_features: int) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -398,35 +454,28 @@ class CoralFeatureNormalizer(TimeIndepModule):
         return cls(means=means, transforms=transforms)
 
 
-class ZScoreFeatureNormalizer(TimeIndepModule):
-    """Per-device z-score stage over a feature vector
+class ShiftScaleFeatureNormalizer(TimeIndepModule):
+    """Shift and scale of every slot of a feature vector, the stage of the z-score and impute stat stages
 
-    Per-feature mean and std only, no covariance alignment,
-    and the features come out centered (a z-score does not add the device mean back the way CORAL does).
-    means and stds have shape (n_devices, F), rows in the order of the global config.ds_source_to_idx.
-    A device absent from the fit data keeps the identity row (mean 0, std 1), so its features pass through unchanged.
+    No covariance alignment, and the features come out shifted (CORAL adds the device mean back, this stage does not).
+    offsets and scales have shape (n_devices, F), rows in the order of the global config.ds_source_to_idx.
+    See fit_offsets_and_scales for the statistics of each stage.
     The same frozen buffers as CoralFeatureNormalizer.
     """
 
-    means: jnp.ndarray
-    stds: jnp.ndarray
+    offsets: jnp.ndarray
+    scales: jnp.ndarray
 
     def __call__(self, vec: jnp.ndarray, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        return apply_z_score(vec, ds_source_idx, self.means, self.stds)
-
-    @classmethod
-    def identity(cls, n_devices: int, n_features: int) -> ZScoreFeatureNormalizer:
-        return cls(means=jnp.zeros((n_devices, n_features)), stds=jnp.ones((n_devices, n_features)))
-
-    @classmethod
-    def fit_from_features(cls, features: np.ndarray, source_idx: np.ndarray, n_devices: int) -> ZScoreFeatureNormalizer:
-        means, stds = fit_z_score_stats(features, source_idx, n_devices)
-        return cls(means=means, stds=stds)
+        idx = jnp.asarray(ds_source_idx).astype(jnp.int32)
+        offset = jnp.take(self.offsets, idx, axis=0)
+        scale = jnp.take(self.scales, idx, axis=0)
+        return (vec - offset) / scale
 
 
 # Either stat stage a module can hold.
 # The two classes have different pytree structures, so a restore needs the stat stage its checkpoint was written with
-FeatureNormalizer = CoralFeatureNormalizer | ZScoreFeatureNormalizer
+FeatureNormalizer = CoralFeatureNormalizer | ShiftScaleFeatureNormalizer
 
 
 def flat_columns(ds: xr.Dataset, variables: tuple[str, ...] | list[str]) -> np.ndarray:
@@ -455,8 +504,9 @@ def make_feature_normalizer(
     n_devices: int,
     n_features: int,
     target_idx: int,
+    device_weights: np.ndarray | None = None,
 ) -> FeatureNormalizer:
-    """Build the per-device stat stage over a feature vector
+    """Build the stat stage over a feature vector
 
     fit_data is the (features, source_idx, shot_idx) triple from feature_fit_arrays.
     None gives identity statistics with the pytree structure of the fitted ones,
@@ -464,6 +514,7 @@ def make_feature_normalizer(
     The stage none feeds the features to the network unchanged and holds the CORAL identity buffers:
     the class is arbitrary for an identity transform, and fixed here because it names the checkpointed pytree.
     target_idx is the device the coral stage aligns every other device to.
+    device_weights: (n_devices,) weight of a timeslice of each device in the statistics of a global stage, None for equal weights
     """
     if stat_stage == "none":
         return CoralFeatureNormalizer.identity(n_devices, n_features)
@@ -472,20 +523,17 @@ def make_feature_normalizer(
             return CoralFeatureNormalizer.identity(n_devices, n_features)
         features, source_idx, shot_idx = fit_data
         return CoralFeatureNormalizer.fit_from_features(features, source_idx, n_devices, shot_idx, target_idx)
-    if stat_stage == "zscore-local":
+    if stat_stage in (*LOCAL_SCALE_STAGES, *GLOBAL_STAT_STAGES):
         if fit_data is None:
-            return ZScoreFeatureNormalizer.identity(n_devices, n_features)
-        features, source_idx, _ = fit_data
-        return ZScoreFeatureNormalizer.fit_from_features(features, source_idx, n_devices)
-    if stat_stage == "zscore-global":
-        # TODO(ZanderKeith): Implement this
-        raise NotImplementedError("Global z-score is not implemented yet.")
+            identity_offsets = jnp.zeros((n_devices, n_features))
+            identity_scales = jnp.ones((n_devices, n_features))
+            return ShiftScaleFeatureNormalizer(offsets=identity_offsets, scales=identity_scales)
+        features, source_idx, shot_idx = fit_data
+        if device_weights is None:
+            device_weights = np.ones(n_devices)
+        offsets, scales = fit_offsets_and_scales(stat_stage, features, source_idx, shot_idx, device_weights)
+        return ShiftScaleFeatureNormalizer(offsets=offsets, scales=scales)
     raise ValueError(f"Unknown stat stage: {stat_stage}. Must be one of {STAT_STAGES}.")
-
-
-def device_wall_flags(device_names: Iterable[str]) -> tuple[float, ...]:
-    """Wall flag of each named device, 1 with a metal wall and 0 with a carbon wall"""
-    return tuple(float(device in METAL_WALL_DEVICES) for device in device_names)
 
 
 def variable_arrays(data: dict[str, ArrayLike] | xr.Dataset) -> dict[str, ArrayLike]:
@@ -495,12 +543,11 @@ def variable_arrays(data: dict[str, ArrayLike] | xr.Dataset) -> dict[str, ArrayL
     return data
 
 
-def measured_feature_matrix(feature_set: str, ds: xr.Dataset, wall_flag: np.ndarray) -> np.ndarray:
+def measured_feature_matrix(feature_set: str, ds: xr.Dataset) -> np.ndarray:
     """(N, F) logged feature matrix of every timeslice of a dataset, flattened as flat_columns does
 
     The stored energy is the measured one, floored at MIN_WTOT_MJ as the models floor their state,
     and the power is the auxiliary power, so a row is what a network reads at that timeslice before the stat stage.
-    wall_flag: (N,) wall flag of the device of each timeslice
     """
     measured_vars = (*NORM_INPUT_VARS, "energy_mhd_MJ")
     columns = flat_columns(ds, measured_vars)
@@ -516,26 +563,30 @@ def measured_feature_matrix(feature_set: str, ds: xr.Dataset, wall_flag: np.ndar
         measured["n_e_line_average_1e20"],
         measured["power_additional_MW"],
         energy_mhd_MJ,
-        wall_flag,
     )
     features = logged_feature_vector(slot_values)
     return np.asarray(features)
 
 
 class InputNormalizer(TimeIndepModule):
-    """Network inputs of the power balance family: the logged slots of a feature set, then a per-device stat stage
+    """Network inputs of the power balance family: the logged slots of a feature set, then a stat stage, then the device embedding
 
     Every network, those of the p_oh and p_rad components included, reads the same vector:
     the slots of its feature set at the measured inputs, the auxiliary power, and the stored energy.
     The scaling laws of tau_E build their factors themselves, from the same feature set at the heating power and without the stat stage.
-    The feature set and the wall flags are static and the statistics of the stat stage are frozen buffers,
+    The feature set is static and the statistics of the stat stage are frozen buffers,
     so a checkpoint carries the statistics and a restore needs a skeleton of the same feature set and stat stage.
+
+    Under EMBEDDING_FEATURE_SET the last input is the output of the device embedding,
+    a network of EMBEDDING_DEPTH hidden layers that reads which device the sample comes from as a one-hot vector.
+    A device index as one number would order the devices and put some closer together than others.
+    The embedding is trained and never goes through the stat stage.
     """
 
     stat_normalizer: FeatureNormalizer
+    # None under every feature set but EMBEDDING_FEATURE_SET
+    device_embedding: eqx.nn.MLP | None
     feature_set: str = eqx.field(static=True)
-    # Wall flag of every device, in the order of the global config.ds_source_to_idx
-    wall_flags: tuple[float, ...] = eqx.field(static=True)
 
     @chex.dataclass
     class Inputs:
@@ -546,7 +597,7 @@ class InputNormalizer(TimeIndepModule):
         elongation_volumetric: float  # V / (2 pi^2 R_geo a^2)
         n_e_line_average_1e20: float  # Line-averaged electron density [10^20 m^-3]
         power_additional_MW: float  # Auxiliary heating power [MW]
-        ds_source_idx: float  # Device index, which selects the wall flag and the statistics of the stat stage
+        ds_source_idx: float  # Device index, which selects the statistics of the stat stage and the number of the device embedding
 
     @classmethod
     def inputs_from_dict(cls, data: dict[str, ArrayLike] | xr.Dataset) -> InputNormalizer.Inputs:
@@ -566,17 +617,18 @@ class InputNormalizer(TimeIndepModule):
     @property
     def n_features(self) -> int:
         """Length of the feature vector"""
-        return len(FEATURE_SET_SLOTS[self.feature_set])
+        return network_input_count(self.feature_set)
 
-    def device_wall_flag(self, ds_source_idx: ArrayLike) -> jnp.ndarray:
-        """Wall flag of the device of a sample"""
-        device_idx = jnp.asarray(ds_source_idx).astype(jnp.int32)
-        device_wall_flags = jnp.asarray(self.wall_flags)
-        return jnp.take(device_wall_flags, device_idx)
+    def trainable_leaves(self) -> list:
+        """Arrays of the device embedding, the one trained part of a normalizer, an empty list without an embedding
+
+        No transfer selection holds them, the embedding set has no transfer case (PowerBalanceStudy.Case.is_impossible)
+        """
+        embedding_arrays = eqx.filter(self.device_embedding, eqx.is_inexact_array)
+        return jax.tree.leaves(embedding_arrays)
 
     def __call__(self, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
         """Feature vector of one plasma at a positive stored energy, the auxiliary power in the power slot"""
-        wall_flag = self.device_wall_flag(inputs.ds_source_idx)
         slot_values = feature_values(
             self.feature_set,
             inputs.ip_MA,
@@ -587,13 +639,18 @@ class InputNormalizer(TimeIndepModule):
             inputs.n_e_line_average_1e20,
             inputs.power_additional_MW,
             energy_mhd_MJ,
-            wall_flag,
         )
         features = logged_feature_vector(slot_values)
-        return self.stat_normalizer(features, inputs.ds_source_idx)
+        features_normalized = self.stat_normalizer(features, inputs.ds_source_idx)
+        if self.device_embedding is None:
+            return features_normalized
+        device_idx = jnp.asarray(inputs.ds_source_idx).astype(jnp.int32)
+        device_one_hot = jax.nn.one_hot(device_idx, self.device_embedding.in_size)
+        device_number = self.device_embedding(device_one_hot)
+        return jnp.concatenate([features_normalized, device_number])
 
     def network_energy_rate_MW(self, network_output: ArrayLike, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> ArrayLike:
-        """dW/dt [MW] of a network output predicting it: the output itself under an engineering set, tau_B dln(W)/dt under a Bohm set
+        """dW/dt [MW] of a network output predicting it: the output itself under the engineering set, tau_B dln(W)/dt under a Bohm set
 
         Set by the feature set alone, the stat stage never touches an output.
         """
@@ -616,28 +673,39 @@ def make_normalizer(
     fit_ds: xr.Dataset | None,
     device_names: tuple[str, ...],
     target_idx: int,
+    prng_seed: int,
+    device_weights: Mapping[str, float] | None = None,
 ) -> InputNormalizer:
     """Build the InputNormalizer of a case
 
-    device_names: every device of the global registry in index order, which sets the wall flags and the rows of the statistics
+    device_names: every device of the global registry in index order, which sets the rows of the statistics and the inputs of the device embedding
     fit_ds: training data the stat stage is fitted on, at the measured stored energy.
     None gives identity statistics with the pytree structure of the fitted ones,
     for a caller about to overwrite the module from a checkpoint (transfer restore).
     target_idx: the device the coral stage aligns every other device to
+    prng_seed: seed of the initial device embedding
+    device_weights: weight of a timeslice of each named device in the statistics of a global stat stage, 1 for a device not named
     """
     if feature_set not in FEATURE_SET_SLOTS:
         raise ValueError(f"Unknown feature set: {feature_set}. Must be one of {FEATURE_SETS}.")
-    wall_flags = device_wall_flags(device_names)
     fit_data = None
     if fit_ds is not None and stat_stage in FITTED_STAT_STAGES:
-        source_idx = flat_columns(fit_ds, ["ds_source_idx"])[:, 0]
-        # A NaN device index marks NaN padding, whose rows feature_fit_arrays drops
-        mask_padding = np.isnan(source_idx)
-        device_idx = np.where(mask_padding, 0, source_idx).astype(int)
-        wall_flag_by_device = np.asarray(wall_flags)
-        wall_flag = wall_flag_by_device[device_idx]
-        features = measured_feature_matrix(feature_set, fit_ds, wall_flag)
+        features = measured_feature_matrix(feature_set, fit_ds)
         fit_data = feature_fit_arrays(fit_ds, features)
     n_features = len(FEATURE_SET_SLOTS[feature_set])
-    stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(device_names), n_features, target_idx)
-    return InputNormalizer(stat_normalizer=stat_normalizer, feature_set=feature_set, wall_flags=wall_flags)
+    named_weights = device_weights or {}
+    weight_by_device = np.array([named_weights.get(device, 1.0) for device in device_names])
+    stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(device_names), n_features, target_idx, weight_by_device)
+    device_embedding = None
+    if feature_set == EMBEDDING_FEATURE_SET:
+        embedding_key = jax.random.PRNGKey(prng_seed)
+        # A tanh never turns off, where every ReLU of a layer could for one device, which would then learn no number
+        device_embedding = eqx.nn.MLP(
+            in_size=len(device_names),
+            out_size=1,
+            width_size=EMBEDDING_WIDTH,
+            depth=EMBEDDING_DEPTH,
+            activation=jax.nn.tanh,
+            key=embedding_key,
+        )
+    return InputNormalizer(stat_normalizer=stat_normalizer, device_embedding=device_embedding, feature_set=feature_set)

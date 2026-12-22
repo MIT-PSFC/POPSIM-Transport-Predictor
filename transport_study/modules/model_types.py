@@ -95,7 +95,9 @@ class DeclaresModelTypes(eqx.Module):
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         """Count the parameters the class builds from model_init_config and trains in a case that is no transfer finetune
 
-        Without the submodules a model restores from other cases, each of which is sized as its case.
+        Without the submodules a model restores from other cases, each of which is sized as its case,
+        and without the device embedding of its normalizer,
+        so a model reads every feature set of one length with networks of one size.
         """
         raise NotImplementedError
 

@@ -24,9 +24,9 @@ from transport_study.modules.model_types import (
     zeroed_linear,
 )
 from transport_study.modules.normalization import (
-    FEATURE_SET_SLOTS,
     NORM_INPUT_VARS,
     InputNormalizer,
+    network_input_count,
 )
 from transport_study.modules.power_balance.module import (
     PowerBalance,
@@ -149,7 +149,7 @@ class PowerBalanceTransformer(PowerBalance):
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         d_model = model_init_config["d_model"]
-        n_features = len(FEATURE_SET_SLOTS[model_init_config["data_normalization"]])
+        n_features = network_input_count(model_init_config["data_normalization"])
         feature_embed = linear_parameter_count(n_features, d_model)
         pos_embed = model_init_config["history_len"] * d_model
         block = AttentionBlock.parameter_count(d_model)
@@ -211,7 +211,7 @@ class PowerBalanceTransformer(PowerBalance):
         if transfer:
             return [self.head.layers[-1].weight, self.head.layers[-1].bias]
         trained_parts = ("feature_embed", "pos_embed", "block", "head")
-        trainable = {}
+        trainable = {"normalizer": self.normalizer.trainable_leaves()}
         for name in trained_parts:
             part = getattr(self, name)
             trainable[name] = eqx.filter(part, eqx.is_inexact_array)

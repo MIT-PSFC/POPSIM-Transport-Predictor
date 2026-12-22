@@ -50,7 +50,7 @@ def _horizon_study(
         SEGMENT_LENGTH,
         SEGMENT_OVERLAP,
         debug=True,
-        data_normalization_methods=("normalized-fgw",),
+        data_normalization_methods=("dimensionless-fgw",),
         horizon_methods=(horizon_method,),
         gtf_alpha_blends=(gtf_alpha_blend,),
         gtf_alpha_coins=(gtf_alpha_coin,),

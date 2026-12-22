@@ -11,10 +11,10 @@ from pydantic import Field
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
 from transport_study.modules.normalization import (
+    EMBEDDING_FEATURE_SET,
     FEATURE_NORMALIZATIONS,
     FEATURE_SETS,
     FEATURE_STAT_STAGES,
-    METAL_SUFFIX,
     STAT_STAGES,
 )
 from transport_study.modules.power_balance import models as power_balance_models
@@ -113,9 +113,8 @@ STUDY_MODEL_TYPES = (*MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
 # The submodule cases that train with power_balance_data_normalization instead of the study-wide data_normalization
 POWER_BALANCE_SUBMODULE_TYPES = ("power_balance", "p_oh", "p_rad")
 # Feature sets of the power balance prereq cases.
-# The wall flag sets are left to the power balance study,
-# whose case grid drops them under a per-device z-score, which sets the flag to 0 on every device
-POWER_BALANCE_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if not feature_set.endswith(METAL_SUFFIX))
+# The embedding set has no transfer case, and the transfer cases of this study restore a transfer finetune of the power balance
+POWER_BALANCE_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if feature_set != EMBEDDING_FEATURE_SET)
 
 # Power balance variants allowed as the sciml-taue-shape stored-energy submodule (the
 # structured ones, so profile-loss gradients flow into physical parameters)
@@ -176,7 +175,7 @@ class TransportStudy(Study):
         # They change model semantics under unchanged case names, so they are locked.
         power_balance_model_type: str = "sciml-taue-nn"
         # Feature set and stat stage of the power balance prereq and its p_oh / p_rad
-        power_balance_data_normalization: str = "normalized-fgw"
+        power_balance_data_normalization: str = "dimensionless-fgw"
         power_balance_stat_normalization: str = "none"
         # Whether the power balance prereq case freezes ITS p_oh/p_rad
         # submodules during training (the power balance study default)

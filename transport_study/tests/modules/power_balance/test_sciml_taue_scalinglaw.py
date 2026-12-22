@@ -1,4 +1,4 @@
-"""TaueScalingLaw: published units of its laws, their conversion to the factors of the Bohm feature sets, the wall factor, and the blend"""
+"""TaueScalingLaw: published units of its laws, their conversion to the factors of the Bohm feature sets, and the blend"""
 
 from pathlib import Path
 
@@ -13,15 +13,15 @@ from matplotlib.ticker import NullFormatter
 from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
     BOHM_FEATURE_SETS,
+    DIMENSIONAL_SLOTS,
+    EMBEDDING_FEATURE_SET,
     FEATURE_SET_SLOTS,
-    FEATURE_SETS,
-    METAL_SUFFIX,
     InputNormalizer,
+    network_input_count,
 )
 from transport_study.modules.power_balance.module import TauePredictorOutputs
 from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     REFERENCE_PLASMA,
-    SCALING_LAW_FIELDS,
     TaueScalingLaw,
 )
 from transport_study.plot_style import BACKGROUND_COLOR, LEGEND_STYLE, TEXT_COLOR, style_axis
@@ -84,7 +84,9 @@ DEVICE_RANGES = {
     },
 }
 N_PLASMAS_PER_DEVICE = 200
-NORMALIZED_FEATURE_SETS = [feature_set for feature_set in BOHM_FEATURE_SETS if feature_set.startswith("normalized")]
+# The sets whose laws hold the 7 dimensionless factors alone.
+# The 8 factors of a set of DIMENSIONAL_SLOTS span the 8 engineering variables
+SEVEN_FACTOR_SETS = ("dimensionless-zero", EMBEDDING_FEATURE_SET)
 
 
 def _law_inputs(plasma: dict) -> InputNormalizer.Inputs:
@@ -105,12 +107,12 @@ def _untrained_predictor(feature_set: str) -> TaueScalingLaw:
     return TaueScalingLaw(feature_set, nn_width=8, nn_depth=2, prng_seed=0)
 
 
-def _predict(feature_set: str, plasma: dict, wall_flag: float = 0.0) -> TauePredictorOutputs:
+def _predict(feature_set: str, plasma: dict) -> TauePredictorOutputs:
     """Untrained prediction at one plasma, whose blend network reads zero features"""
     predictor = _untrained_predictor(feature_set)
     inputs = _law_inputs(plasma)
-    no_features = jnp.zeros(len(FEATURE_SET_SLOTS[feature_set]))
-    return predictor(inputs, 0.0, plasma["energy_mhd_MJ"], wall_flag, no_features)
+    no_features = jnp.zeros(network_input_count(feature_set))
+    return predictor(inputs, 0.0, plasma["energy_mhd_MJ"], no_features)
 
 
 def _predict_laws(feature_set: str, plasmas: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -168,7 +170,7 @@ def test_confinement_laws_match_published_units():
         power_additional_MW=P_AUX_MW,
         ds_source_idx=0,
     )
-    output = predictor(inputs, P_OH_MW, ENERGY_MJ, 0.0, no_features)
+    output = predictor(inputs, P_OH_MW, ENERGY_MJ, no_features)
 
     assert ipb98_s == pytest.approx(0.0541, rel=1e-2)
     assert float(output.debug_info["taue_hmode"]) == pytest.approx(ipb98_s, rel=1e-6)
@@ -177,8 +179,8 @@ def test_confinement_laws_match_published_units():
 
 
 @pytest.mark.parametrize("device", DEVICE_RANGES)
-@pytest.mark.parametrize("feature_set", NORMALIZED_FEATURE_SETS)
-def test_normalized_laws_equal_published_laws_up_to_coulomb_logarithm(feature_set, device):
+@pytest.mark.parametrize("feature_set", DIMENSIONAL_SLOTS)
+def test_eight_factor_laws_equal_published_laws_up_to_coulomb_logarithm(feature_set, device):
     """The converted laws differ from the published ones by (ln Lambda / ln Lambda_ref)^alpha_nu alone, at most 3 percent"""
     plasmas = _random_plasmas(device)
     published = _predict_laws("engineering", plasmas)
@@ -194,35 +196,13 @@ def test_normalized_laws_equal_published_laws_up_to_coulomb_logarithm(feature_se
         np.testing.assert_allclose(coulomb_ratio, 1.0, atol=0.03)
 
 
-def test_dimensionless_laws_equal_published_laws_at_reference_plasma():
+@pytest.mark.parametrize("feature_set", SEVEN_FACTOR_SETS)
+def test_seven_factor_laws_equal_published_laws_at_reference_plasma(feature_set):
     published = _predict("engineering", REFERENCE_PLASMA)
-    converted = _predict("dimensionless", REFERENCE_PLASMA)
+    converted = _predict(feature_set, REFERENCE_PLASMA)
     for output_name in ("taue_lmode", "taue_hmode"):
         np.testing.assert_allclose(converted.debug_info[output_name], published.debug_info[output_name], rtol=1e-6)
     np.testing.assert_allclose(converted.taue_pred, published.taue_pred, rtol=1e-6)
-
-
-@pytest.mark.parametrize("feature_set", [feature_set for feature_set in FEATURE_SETS if feature_set.endswith(METAL_SUFFIX)])
-def test_wall_exponents_start_without_effect_and_train_on_metal_wall_alone(feature_set):
-    """At the start a metal and a carbon wall give the tau_E of the plain set, and only a metal wall sends the exponents a gradient"""
-
-    @eqx.filter_grad
-    def _taue_grad(predictor: TaueScalingLaw, wall_flag: float):
-        output = predictor(inputs, 0.0, REFERENCE_PLASMA["energy_mhd_MJ"], wall_flag, no_features)
-        return output.taue_pred
-
-    plain_set = feature_set.removesuffix(METAL_SUFFIX)
-    taue_plain = _predict(plain_set, REFERENCE_PLASMA).taue_pred
-    inputs = _law_inputs(REFERENCE_PLASMA)
-    no_features = jnp.zeros(len(FEATURE_SET_SLOTS[feature_set]))
-    predictor = _untrained_predictor(feature_set)
-    for wall_flag in (0.0, 1.0):
-        taue_walled = _predict(feature_set, REFERENCE_PLASMA, wall_flag).taue_pred
-        np.testing.assert_allclose(taue_walled, taue_plain, rtol=1e-12)
-        gradients = _taue_grad(predictor, jnp.asarray(wall_flag))
-        for law_field in SCALING_LAW_FIELDS:
-            wall_gradient = float(getattr(gradients, law_field)["alpha_wall"])
-            assert (wall_gradient != 0.0) == (wall_flag == 1.0), law_field
 
 
 def test_blend_network_starts_at_equal_weights_and_learns_from_every_device():
@@ -230,15 +210,15 @@ def test_blend_network_starts_at_equal_weights_and_learns_from_every_device():
 
     @eqx.filter_grad
     def _taue_grad(predictor: TaueScalingLaw):
-        output = predictor(inputs, 0.0, plasma["energy_mhd_MJ"], 0.0, no_features)
+        output = predictor(inputs, 0.0, plasma["energy_mhd_MJ"], no_features)
         return output.taue_pred
 
-    no_features = jnp.zeros(len(FEATURE_SET_SLOTS["normalized-fgw"]))
-    predictor = _untrained_predictor("normalized-fgw")
+    no_features = jnp.zeros(len(FEATURE_SET_SLOTS["dimensionless-fgw"]))
+    predictor = _untrained_predictor("dimensionless-fgw")
     for device, ranges in DEVICE_RANGES.items():
         plasma = {slot: (low * high) ** 0.5 for slot, (low, high) in ranges.items()}
         inputs = _law_inputs(plasma)
-        output = _predict("normalized-fgw", plasma)
+        output = _predict("dimensionless-fgw", plasma)
         taue_mean = 0.5 * (output.debug_info["taue_lmode"] + output.debug_info["taue_hmode"])
         np.testing.assert_allclose(output.taue_pred, taue_mean, rtol=1e-6, err_msg=device)
         gradients = _taue_grad(predictor)
@@ -252,14 +232,15 @@ def test_blend_network_starts_at_equal_weights_and_learns_from_every_device():
 def test_converted_laws_against_published_laws_figure():
     """Plot the untrained tau_E of each Bohm set over that of the published laws, for random plasmas of every device
 
-    The normalized sets stay within the Coulomb logarithm of 1.
-    The dimensionless set leaves out the exponent of R_geo, so a device sits off 1 by its size.
+    The sets with a dimensional slot stay within the Coulomb logarithm of 1.
+    The sets of the 7 dimensionless factors leave out the exponent of R_geo, so a device sits off 1 by its size.
     """
-    plain_sets = [feature_set for feature_set in BOHM_FEATURE_SETS if not feature_set.endswith(METAL_SUFFIX)]
     laws = {"taue_lmode": "ITER89-P", "taue_hmode": "IPB98(y,2)"}
-    fig, axes = plt.subplots(len(laws), len(plain_sets), figsize=(4 * len(plain_sets), 3.2 * len(laws)), sharex="row", sharey=True)
+    fig, axes = plt.subplots(
+        len(laws), len(BOHM_FEATURE_SETS), figsize=(4 * len(BOHM_FEATURE_SETS), 3.2 * len(laws)), sharex="row", sharey=True
+    )
     fig.patch.set_facecolor(BACKGROUND_COLOR)
-    for col, feature_set in enumerate(plain_sets):
+    for col, feature_set in enumerate(BOHM_FEATURE_SETS):
         for device in DEVICE_RANGES:
             plasmas = _random_plasmas(device)
             published = _predict_laws("engineering", plasmas)

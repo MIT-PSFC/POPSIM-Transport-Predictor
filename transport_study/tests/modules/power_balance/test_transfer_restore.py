@@ -52,7 +52,7 @@ def test_transfer_restores_pretrain_then_its_own_submodules(dedicated_p_rad, syn
             **ONE_TEST_SHOT_SPLIT,
             training_datasets=("cmod",),
             model_types=("sciml-taue-nn",),
-            data_normalization_methods=("normalized-fgw",),
+            data_normalization_methods=("dimensionless-fgw",),
             domain_adaptation_methods=("none", "transfer"),
             num_target_shots_options=(1,),
             dedicated_p_rad_options=(dedicated_p_rad,),

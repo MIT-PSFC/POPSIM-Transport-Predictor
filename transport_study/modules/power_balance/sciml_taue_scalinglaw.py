@@ -1,6 +1,6 @@
 """Scaling-law tau_E model of the power balance family, an L-mode and an H-mode power law blended by a network
 
-Under an engineering feature set the two laws are the published ones, tau_E [s] in the engineering variables.
+Under the engineering feature set the two laws are the published ones, tau_E [s] in the engineering variables.
 Under a Bohm feature set they are power laws in the dimensionless factors of the set for Theta = tau_E / tau_B,
 and their starting exponents are those of the published laws converted to these factors (_bohm_start_scaling).
 
@@ -26,10 +26,9 @@ from transport_study.modules.normalization import (
     ENGINEERING_SLOTS,
     FEATURE_SET_SLOTS,
     MAX_FEATURE_COUNT,
-    METAL_SUFFIX,
-    WALL_FLAG_SLOT,
     InputNormalizer,
     feature_values,
+    network_input_count,
     stored_energy_bohm_time_s,
 )
 from transport_study.modules.power_balance.module import TauePredictorOutputs
@@ -74,8 +73,6 @@ IPB98Y2_HMODE = {
 # They train but take no weight decay, a pull toward zero is no prior for a physics exponent
 SCALING_LAW_FIELDS = ("scaling_lmode", "scaling_hmode")
 
-# Exponent of 1 + wall flag, 2 on a metal wall and 1 on a carbon one
-WALL_EXPONENT = "alpha_wall"
 # Exponent of the factor in each slot of a Bohm feature set.
 # The safety factor is q_cyl where the networks read q_star, in the q slot and inside nu*:
 # q_cyl is a power law in the engineering variables and q_star, with its aspect ratio term, is not,
@@ -91,12 +88,11 @@ EXPONENT_BY_BOHM_SLOT = {
     "greenwald_fraction": "alpha_greenwald",
     "debye_length_over_minor_radius": "alpha_debye",
     "temperature_over_rydberg": "alpha_rydberg",
-    WALL_FLAG_SLOT: WALL_EXPONENT,
 }
 # A beam-heated DIII-D plasma, the operating point the published laws are converted at.
 # The exponents do not depend on it.
 # It sets the Coulomb logarithm the conversion holds constant,
-# and the plasma at which the laws of the dimensionless set equal the published ones
+# and the plasma at which the laws of a set without a dimensional slot equal the published ones
 REFERENCE_PLASMA = {
     "ip_MA": 0.8,
     "b_geo": 2.0,
@@ -107,6 +103,11 @@ REFERENCE_PLASMA = {
     "power_MW": 7.5,
     "energy_mhd_MJ": 0.6,
 }
+
+
+def _law_slots(feature_set: str) -> tuple[str, ...]:
+    """Slots of a Bohm feature set that are a factor of the laws, every slot but the constant one of dimensionless-zero"""
+    return tuple(slot for slot in FEATURE_SET_SLOTS[feature_set] if slot in EXPONENT_BY_BOHM_SLOT)
 
 
 def trainable_scaling(scaling: Mapping[str, ArrayLike]) -> dict[str, Array]:
@@ -127,24 +128,21 @@ def power_law(scaling: Mapping[str, ArrayLike], factors: Mapping[str, ArrayLike]
     return jnp.exp(scaling["log_coeff"] + sum(log_terms))
 
 
-def scaling_law_factors(feature_set: str, plasma: Mapping[str, ArrayLike], wall_flag: ArrayLike) -> dict[str, ArrayLike]:
+def scaling_law_factors(feature_set: str, plasma: Mapping[str, ArrayLike]) -> dict[str, ArrayLike]:
     """Factors of the two laws under a feature set, keyed by the name of their exponent
 
     plasma: the ENGINEERING_SLOTS by name, every one positive, with the heating power P_aux + P_oh as power_MW
     """
-    wall_factor = 1.0 + wall_flag
     if feature_set in BOHM_FEATURE_SETS:
-        slot_values = feature_values(feature_set, **plasma, wall_flag=wall_flag)
+        slot_values = feature_values(feature_set, **plasma)
         q_cyl = plasma_parameters.q_cylindrical(
             plasma["ip_MA"], plasma["b_geo"], plasma["geometric_axis_r"], plasma["minor_radius"], plasma["elongation_volumetric"]
         )
         # nu* is linear in its safety factor
         nu_star_cylindrical = slot_values["nu_star"] * q_cyl / slot_values["q_star"]
         factor_values = slot_values | {"q_star": q_cyl, "nu_star": nu_star_cylindrical}
-        if WALL_FLAG_SLOT in slot_values:
-            factor_values[WALL_FLAG_SLOT] = wall_factor
-        return {EXPONENT_BY_BOHM_SLOT[slot]: value for slot, value in factor_values.items()}
-    factors = {
+        return {EXPONENT_BY_BOHM_SLOT[slot]: factor_values[slot] for slot in _law_slots(feature_set)}
+    return {
         "alpha_I": plasma["ip_MA"],
         "alpha_B": plasma["b_geo"],
         "alpha_n19": plasma["n_e_line_average_1e20"] * 10,
@@ -155,9 +153,6 @@ def scaling_law_factors(feature_set: str, plasma: Mapping[str, ArrayLike], wall_
         # Deuterium plasmas alone, the source devices carry no isotope signal per shot
         "alpha_mass": DEUTERIUM_MASS_NUMBER,
     }
-    if feature_set.endswith(METAL_SUFFIX):
-        factors[WALL_EXPONENT] = wall_factor
-    return factors
 
 
 def _bohm_time_of_plasma(plasma: Mapping[str, ArrayLike]) -> ArrayLike:
@@ -166,25 +161,25 @@ def _bohm_time_of_plasma(plasma: Mapping[str, ArrayLike]) -> ArrayLike:
     return stored_energy_bohm_time_s(**state)
 
 
-def _bohm_start_scaling(plain_set: str, published_scaling: Mapping[str, float]) -> dict[str, float]:
+def _bohm_start_scaling(feature_set: str, published_scaling: Mapping[str, float]) -> dict[str, float]:
     """Convert a published engineering law to the factors of a Bohm set, a prefactor and an exponent for each factor
 
     The published tau_E becomes Theta = tau_E / tau_B.
     With the Coulomb logarithm of nu* held at its value in REFERENCE_PLASMA
     every factor is a power law in the 8 engineering variables, log(factor) = J log(variables) + const,
     so the exponents alpha solve J^T alpha = g, with g the engineering exponents of Theta.
-    The 8 factors of a normalized set span the 8 variables and the conversion is exact.
-    The dimensionless set holds 7, so R_geo is the eighth factor of the solve and its exponent is dropped,
-    as in Verdoolaege et al. 2021 eq. 4.
+    The 8 factors of a set with a dimensional slot (DIMENSIONAL_SLOTS) span the 8 variables and the conversion is exact.
+    A set without one (dimensionless-zero and dimensionless-embedding) holds 7,
+    so R_geo is the eighth factor of the solve and its exponent is dropped, as in Verdoolaege et al. 2021 eq. 4.
     The prefactor gives the published value at REFERENCE_PLASMA.
     """
     published_leaves = trainable_scaling(published_scaling)
-    solved_exponents = [EXPONENT_BY_BOHM_SLOT[slot] for slot in FEATURE_SET_SLOTS[plain_set]]
+    solved_exponents = [EXPONENT_BY_BOHM_SLOT[slot] for slot in _law_slots(feature_set)]
 
     def _log_factors(log_plasma: Array) -> Array:
         plasma_values = jnp.exp(log_plasma)
         plasma = dict(zip(ENGINEERING_SLOTS, plasma_values, strict=True))
-        factors = scaling_law_factors(plain_set, plasma, 0.0)
+        factors = scaling_law_factors(feature_set, plasma)
         volume_m3 = plasma_parameters.volume_elliptic_torus(
             plasma["geometric_axis_r"], plasma["minor_radius"], plasma["elongation_volumetric"]
         )
@@ -195,7 +190,7 @@ def _bohm_start_scaling(plain_set: str, published_scaling: Mapping[str, float]) 
         # The gradient of nu* without that of its Coulomb logarithm, at the same value
         factors["alpha_nu_star"] = factors["alpha_nu_star"] / ln_lambda * jax.lax.stop_gradient(ln_lambda)
         factor_values = [factors[name] for name in solved_exponents]
-        if plain_set == "dimensionless":
+        if len(solved_exponents) < len(ENGINEERING_SLOTS):
             factor_values.append(plasma["geometric_axis_r"])
         factor_vector = jnp.stack(factor_values)
         return jnp.log(factor_vector)
@@ -203,7 +198,7 @@ def _bohm_start_scaling(plain_set: str, published_scaling: Mapping[str, float]) 
     def _log_law(log_plasma: Array) -> Array:
         plasma_values = jnp.exp(log_plasma)
         plasma = dict(zip(ENGINEERING_SLOTS, plasma_values, strict=True))
-        factors = scaling_law_factors("engineering", plasma, 0.0)
+        factors = scaling_law_factors("engineering", plasma)
         taue_s = power_law(published_leaves, factors)
         bohm_time_s = _bohm_time_of_plasma(plasma)
         theta = taue_s / bohm_time_s
@@ -214,7 +209,7 @@ def _bohm_start_scaling(plain_set: str, published_scaling: Mapping[str, float]) 
     factor_exponents = jax.jacfwd(_log_factors)(log_reference)
     law_exponents = jax.grad(_log_law)(log_reference)
     solution = jnp.linalg.solve(factor_exponents.T, law_exponents)
-    # The R_geo exponent of the dimensionless set is the last of the solution and has no name to go with
+    # The R_geo exponent of a set of 7 factors is the last of the solution and has no name to go with
     exponents = {name: float(alpha) for name, alpha in zip(solved_exponents, solution, strict=False)}
     log_factors_reference = _log_factors(log_reference)
     log_factor_by_name = dict(zip(solved_exponents, log_factors_reference, strict=False))
@@ -227,23 +222,17 @@ def _bohm_start_scaling(plain_set: str, published_scaling: Mapping[str, float]) 
 def start_scalings(feature_set: str) -> dict[str, dict[str, float]]:
     """Starting coefficients of the two laws under a feature set, by TaueScalingLaw field
 
-    ITER89-P and IPB98(y,2) as published under an engineering set, converted under a Bohm set.
-    A -metal set starts with the exponent of its wall factor at 0, a carbon and a metal wall alike.
+    ITER89-P and IPB98(y,2) as published under the engineering set, converted under a Bohm set
     """
     published = {"scaling_lmode": ITER89P_LMODE, "scaling_hmode": IPB98Y2_HMODE}
-    scalings = {field: dict(scaling) for field, scaling in published.items()}
     if feature_set in BOHM_FEATURE_SETS:
-        plain_set = feature_set.removesuffix(METAL_SUFFIX)
-        scalings = {field: _bohm_start_scaling(plain_set, scaling) for field, scaling in published.items()}
-    if feature_set.endswith(METAL_SUFFIX):
-        for scaling in scalings.values():
-            scaling[WALL_EXPONENT] = 0.0
-    return scalings
+        return {field: _bohm_start_scaling(feature_set, scaling) for field, scaling in published.items()}
+    return published
 
 
 def blend_input_count(feature_set: str) -> int:
     """Inputs of the blend network, the features of the set and the logarithm of the heating power over the L-H threshold"""
-    return len(FEATURE_SET_SLOTS[feature_set]) + 1
+    return network_input_count(feature_set) + 1
 
 
 class TaueScalingLaw(eqx.Module):
@@ -283,7 +272,6 @@ class TaueScalingLaw(eqx.Module):
         inputs: InputNormalizer.Inputs,
         power_ohm_MW: ArrayLike,
         energy_mhd_MJ: ArrayLike,
-        wall_flag: ArrayLike,
         feature_vec: Array,
     ) -> TauePredictorOutputs:
         """Predict tau_e of one plasma from the physical inputs and a positive stored energy
@@ -304,7 +292,7 @@ class TaueScalingLaw(eqx.Module):
         }
         plasma: dict[str, ArrayLike] = {slot: jnp.maximum(value, MIN_LAW_INPUT) for slot, value in law_inputs.items()}
         plasma["energy_mhd_MJ"] = energy_mhd_MJ
-        factors = scaling_law_factors(self.feature_set, plasma, wall_flag)
+        factors = scaling_law_factors(self.feature_set, plasma)
         # Theta to tau_E under a Bohm set
         time_unit_s = _bohm_time_of_plasma(plasma) if self.feature_set in BOHM_FEATURE_SETS else 1.0
         taue_lmode = time_unit_s * power_law(self.scaling_lmode, factors)
@@ -356,12 +344,9 @@ class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
         """Count the coefficients of the two laws, a prefactor and its exponents each, and the parameters of the blend network"""
         feature_set = model_init_config["data_normalization"]
         if feature_set in BOHM_FEATURE_SETS:
-            # An exponent for each slot, the wall flag included
-            coefficient_count = len(SCALING_LAW_FIELDS) * (1 + len(FEATURE_SET_SLOTS[feature_set]))
+            coefficient_count = len(SCALING_LAW_FIELDS) * (1 + len(_law_slots(feature_set)))
         else:
             coefficient_count = len(ITER89P_LMODE) + len(IPB98Y2_HMODE)
-            if feature_set.endswith(METAL_SUFFIX):
-                coefficient_count += len(SCALING_LAW_FIELDS)
         in_size = blend_input_count(feature_set)
         network_count = mlp_parameter_count(in_size, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
         return coefficient_count + network_count
@@ -394,6 +379,5 @@ class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
         return eqx.filter(self.taue_predictor, eqx.is_inexact_array)
 
     def predict_taue(self, inputs: InputNormalizer.Inputs, power_ohm_MW: ArrayLike, energy_mhd_MJ: ArrayLike) -> TauePredictorOutputs:
-        wall_flag = self.normalizer.device_wall_flag(inputs.ds_source_idx)
         feature_vec = self.normalizer(inputs, energy_mhd_MJ)
-        return self.taue_predictor(inputs, power_ohm_MW, energy_mhd_MJ, wall_flag, feature_vec)
+        return self.taue_predictor(inputs, power_ohm_MW, energy_mhd_MJ, feature_vec)
