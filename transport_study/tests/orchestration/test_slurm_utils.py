@@ -166,6 +166,24 @@ def test_gpu_buffers_share_one_primary_count_read_once_per_pass(monkeypatch):
     assert len(slurm_commands) == n_commands_first_read
 
 
+def test_partition_that_refused_job_closed_for_pass(monkeypatch):
+    """A CPU-capable case goes to the CPU partition once the GPU partition refused a job, and nowhere once both did"""
+    _fake_config(partition="fake_gpu", cpu_partition="fake_cpu", cpu_train_cpus=4, buffer_gpus=0, cpu_capable_buffer_gpus=0)
+    monkeypatch.setattr(slurm_utils, "count_available_gpus", lambda partition_name: 3)
+    monkeypatch.setattr(slurm_utils, "count_pending_jobs", lambda partition_name=None: 0)
+    monkeypatch.setattr(slurm_utils, "cpu_partition_room", lambda partition_name: CpuPartitionRoom([[40, 491520]], 0, {}))
+    monkeypatch.setattr(slurm_utils, "user_job_budget", lambda: 100)
+    slots = LaunchSlots()
+
+    picked_partitions = [slots.pick(TrainingDevices.CPU_CAPABLE, "48G")]
+    for refusing_partition in ("fake_gpu", "fake_cpu"):
+        slots.close(refusing_partition)
+        picked_partition = slots.pick(TrainingDevices.CPU_CAPABLE, "48G")
+        picked_partitions.append(picked_partition)
+
+    assert picked_partitions == ["fake_gpu", "fake_cpu", None]
+
+
 @pytest.mark.parametrize(
     ("buffer_gpus", "gpu_pending_jobs", "gpu_only_slots"),
     [(0, 0, 3), (1, 0, 2), (0, 2, 5), (5, 2, 2)],

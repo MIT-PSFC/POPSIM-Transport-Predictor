@@ -6,6 +6,7 @@ energy_mhd_MJ_targ over dims shot, time_idx), no training needed.
 The merge tests save real checkpoints in the study's CHECKPOINT_FORMAT on tmp_path.
 """
 
+import json
 import os
 import shutil
 import time
@@ -27,11 +28,14 @@ from popsim.ml.checkpointing import (
 
 import transport_study.orchestration.study as study_module
 from transport_study.modules.trb_utils import CHECKPOINT_FORMAT, restore_from_checkpoint
+from transport_study.orchestration import seed_results
 from transport_study.orchestration.seed_results import (
     BEST_SEED_ATTR,
     EPOCH_DIM,
     SEED_BEST_EPOCH_VAR,
     SEED_DIM,
+    SEED_TEST_CODE_VAR,
+    SEED_TRAINING_CODE_VAR,
     SEED_VAL_LOSS_VAR,
     SeedHistoryLogger,
     _seed_history,
@@ -169,6 +173,62 @@ def test_seed_result_reads_the_best_checkpoint(tmp_path):
     np.testing.assert_allclose(aggregated[SEED_VAL_LOSS_VAR].values, [0.1])
     np.testing.assert_allclose(aggregated["val_loss_history"].sel({SEED_DIM: 4}).values, [0.1, 0.5])
     np.testing.assert_allclose(aggregated["error_abs_ts"].sel({SEED_DIM: 4}).values, best_ds["error_abs_ts"].values)
+
+
+def test_case_result_names_code_of_every_seed(tmp_path, monkeypatch):
+    """Seed 0 trains 2 epochs on commit a, resumes for epoch 3 on commit b, and is tested again on commit c, seed 1 only knows commit a"""
+    code = {name: {"transport_study": name} for name in ("a", "b", "c")}
+    seed_epochs = {0: (("a", (1, 2)), ("b", (3,))), 1: (("a", (1,)),)}
+    seed_test_code = {0: "c", 1: "a"}
+    per_seed = {}
+    for seed, runs in seed_epochs.items():
+        seed_dir = tmp_path / f"seed_{seed}"
+        for run_code, epochs in runs:
+            monkeypatch.setattr(seed_results, "code_commits", lambda run_code=run_code: code[run_code])
+            history_logger = SeedHistoryLogger(seed_dir)
+            # The checkout changes while the run goes on
+            monkeypatch.setattr(seed_results, "code_commits", lambda: {"transport_study": "later"})
+            for epoch in epochs:
+                _log_validated_epoch(history_logger, epoch, 0.5)
+        monkeypatch.setattr(seed_results, "code_commits", lambda seed=seed: code[seed_test_code[seed]])
+        manager = SimpleNamespace(metrics=lambda step: {"loss": 0.5}, best_step=lambda: 1, directory=seed_dir)
+        trainer = SimpleNamespace(checkpoint_manager=manager)
+        per_seed[seed] = seed_result(trainer, {"test/study_results": _result_ds(0.0, 7.0)})
+
+    result_path = tmp_path / "result.nc"
+    case_ds = aggregate_seed_results(per_seed)
+    write_netcdf_atomic(case_ds, result_path)
+    case_ds_read = xr.load_dataset(result_path)
+
+    training_code = [json.loads(text) for text in case_ds_read[SEED_TRAINING_CODE_VAR].values]
+    test_code = [json.loads(text) for text in case_ds_read[SEED_TEST_CODE_VAR].values]
+    assert training_code == [[code["a"], code["b"]], [code["a"]]]
+    assert test_code == [code["c"], code["a"]]
+
+
+def test_result_file_compressed_without_loss(tmp_path):
+    """Every value, type, and attr of a result comes back from the file, NaN and text included, and the file is smaller than its arrays"""
+    errors = np.random.default_rng(0).normal(size=(200, 300)).astype(np.float32)
+    errors[50:] = np.nan
+    ds = xr.Dataset(
+        {
+            "error_abs_ts": (("shot", "time_idx"), errors),
+            "error_diverged_ts": (("shot", "time_idx"), np.isnan(errors)),
+            "ds_source": ("shot", ["cmod"] * 200),
+            "n_shots": 200,
+        },
+        coords={"shot": np.arange(200)},
+        attrs={BEST_SEED_ATTR: 1},
+    )
+    result_path = tmp_path / "result.nc"
+
+    write_netcdf_atomic(ds, result_path)
+    ds_read = xr.load_dataset(result_path)
+
+    xr.testing.assert_identical(ds_read, ds)
+    assert {name: da.dtype for name, da in ds_read.items()} == {name: da.dtype for name, da in ds.items()}
+    file_stat = result_path.stat()
+    assert file_stat.st_size < 0.5 * errors.nbytes
 
 
 def _stub_train_config(**updates) -> TrainConfig:

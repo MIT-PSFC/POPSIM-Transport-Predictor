@@ -967,7 +967,8 @@ class LaunchSlots:
     and the user-wide job budget, read once, bounds them all.
     A CPU partition is packed by each job's own memory (Study.training_mem) on its nodes (CpuPartitionRoom),
     the GPU partitions count GPUs alone, since their memory does not bind.
-    A failed query gives no slots, so nothing launches there this pass.
+    A failed query gives no slots, so nothing launches there this pass,
+    and neither does anything after SLURM refused a job there (close).
     """
 
     def __init__(self):
@@ -981,6 +982,7 @@ class LaunchSlots:
         self._user_job_budget: int | None = None
         # Jobs SLURM accepted this pass, per partition
         self._taken: Counter[str] = Counter()
+        self._closed_partitions: set[str] = set()
 
     def _primary_gpu_counts(self) -> tuple[int, int] | None:
         if not self._primary_read:
@@ -998,6 +1000,8 @@ class LaunchSlots:
 
     def available(self, partition: str, devices: TrainingDevices, mem: str) -> int:
         """Training or agent jobs of a model type running on devices, each asking mem, worth submitting to this partition now."""
+        if partition in self._closed_partitions:
+            return 0
         if partition == config.partition:
             if devices is TrainingDevices.CPU_ONLY:
                 return 0
@@ -1049,6 +1053,15 @@ class LaunchSlots:
         cpu_room = self._cpu_rooms.get(partition)
         if cpu_room is not None:
             cpu_room.take(config.cpu_train_cpus, slurm_mem_MB(mem))
+
+    def close(self, partition: str) -> None:
+        """Launch nothing more on a partition this pass, after SLURM refused a job there
+
+        The next refusal would cost another wait on a scheduler that does not answer.
+        The other partitions stay open.
+        """
+        logger.warning(f"SLURM refused a job on {partition}, launching nothing more there until the next pass")
+        self._closed_partitions.add(partition)
 
 
 @_cache_resolved

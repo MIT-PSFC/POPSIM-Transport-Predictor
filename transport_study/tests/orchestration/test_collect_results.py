@@ -68,6 +68,18 @@ def test_collection_job_writing_its_file_is_not_repeated_here(make_stub_study, m
     assert study.collected_results_path().exists()
 
 
+def test_collected_results_of_earlier_grid_deleted_before_job(make_stub_study, monkeypatch, fake_clock):
+    """The wait for the job ends once the file exists, so a file of an earlier run would be taken for that of the job"""
+    study, _ = _collection_study(make_stub_study, monkeypatch)
+    write_netcdf_atomic(xr.Dataset({"err_abs_ts_mean": ("case_idx", [9.0, 9.0])}), study.collected_results_path())
+    monkeypatch.setattr(slurm_utils, "job_end_states", lambda job_ids: {7: JobEnd("FAILED", 0.0)})
+
+    study.write_collected_results(enable_parallelism=True)
+
+    collected = xr.load_dataset(study.collected_results_path())
+    assert collected["err_abs_ts_mean"].values.tolist() == [1.0]
+
+
 def test_collection_job_ending_without_its_file_falls_back_after_the_grace(make_stub_study, monkeypatch, fake_clock):
     study, in_process_collections = _collection_study(make_stub_study, monkeypatch)
     monkeypatch.setattr(slurm_utils, "job_end_states", lambda job_ids: {7: JobEnd("FAILED", 0.0)})

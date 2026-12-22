@@ -169,6 +169,10 @@ MODEL_SIZES = tuple(PARAMETER_COUNT_MULTIPLES)
 # guards against deterministically failing jobs being resubmitted forever
 MAX_TRAIN_ATTEMPTS = 3
 
+# A case SLURM refused this many times in a row launches after every other case.
+# A refusal closes the partition for the pass, so a case whose request is always refused would keep the others off it
+MAX_REFUSALS_IN_FRONT = 3
+
 # A sweep is done once the trial target is met AND this fraction of it trained to completion,
 # since the tuned config is picked from those runs only (see wandb_utils.is_trained_to_completion)
 # Hyperband (eta 2) lets only a few percent of trials run to completion, so demanding much more than that forces extra trials far past the count target
@@ -387,11 +391,14 @@ def write_netcdf_atomic(ds: xr.Dataset, path: Path | str) -> None:
     """Write ds to path through a temporary file, so a partial file is never visible at path.
 
     Result and metric files mark work as done by existing, and other processes poll for them.
+    Every numeric array is compressed without loss, which takes a case result to about a quarter of its size.
+    A higher level saves a few percent more and takes longer.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(path.name + ".tmp")
-    ds.to_netcdf(tmp_path)
+    encoding = {name: {"zlib": True, "complevel": 1} for name, da in ds.variables.items() if da.ndim > 0 and da.dtype.kind in "fiub"}
+    ds.to_netcdf(tmp_path, encoding=encoding)
     tmp_path.replace(path)
 
 
@@ -1972,10 +1979,14 @@ class Study:
                 if not self.run_case(case, seed, skip_tuning=skip_tuning, enable_parallelism=True, partition=partition):
                     break
 
-    def _launch_rank(self, case: Case) -> tuple[bool, int]:
-        """Where a ready case goes in a pass's launch order, the cases still tuning first, each kind in DEVICE_LAUNCH_ORDER."""
+    def _launch_rank(self, case: Case) -> tuple[bool, bool, int]:
+        """Where a ready case goes in a pass's launch order, the cases still tuning first, each kind in DEVICE_LAUNCH_ORDER.
+
+        A case SLURM refused MAX_REFUSALS_IN_FRONT times in a row goes behind all of them.
+        """
         devices = self.training_devices(case)
-        return not self._reads_sweep(case), DEVICE_LAUNCH_ORDER.index(devices)
+        often_refused = self.refusals_in_a_row[str(case)] >= MAX_REFUSALS_IN_FRONT
+        return often_refused, not self._reads_sweep(case), DEVICE_LAUNCH_ORDER.index(devices)
 
     def _reads_sweep(self, case: Case) -> bool:
         """Whether the case is a hyperparam case without its tuned config yet
@@ -2196,9 +2207,9 @@ class Study:
                     partition=partition,
                     mem=mem,
                 )
+                self._record_submission(case, partition, mem, job_id)
                 if job_id is None:
                     break
-                self.launch_slots.take(partition, mem)
                 submit_time = time.time()
                 submit_times.append(submit_time)
         else:
@@ -2207,6 +2218,15 @@ class Study:
             submit_time = time.time()
             submit_times.append(submit_time)
             launch_agent(train_config, sweep_id, kwargs_agent=kwargs_agent)
+
+    def _record_submission(self, case: Case, partition: str, mem: str, job_id: int | None):
+        """Debit the launch slots of the pass by an accepted job of the case, or close the partition and count the refusal without a job_id"""
+        if job_id is None:
+            self.launch_slots.close(partition)
+            self.refusals_in_a_row[str(case)] += 1
+        else:
+            self.launch_slots.take(partition, mem)
+            self.refusals_in_a_row[str(case)] = 0
 
     def _check_failed_agents(self, case: Case, n_running_agents: int, last_progress_at: float):
         """Raise once more agents of the case failed since its last trial that made progress than one outage can end at once
@@ -2285,6 +2305,8 @@ class Study:
         train_config = self._seeded_train_config(case_train_config, case, seed)
         seed_result_path = self.seed_result_path(case, seed)
         if enable_parallelism:
+            if partition is None:
+                partition = config.partition
             logger.info(f"Launching job {train_job_name} for case\n{case}")
             mem = self.training_mem(case)
             job_id = launch_train_parallel(
@@ -2302,7 +2324,7 @@ class Study:
                 self.train_attempts[train_job_name] = attempts
             else:
                 self.submitted_train_jobs[train_job_name] = SubmittedJob(job_id)
-                self.launch_slots.take(partition, mem)
+            self._record_submission(case, partition, mem, job_id)
         elif test_only:
             seed_ds = tested_seed_result(train_config)
             write_netcdf_atomic(seed_ds, seed_result_path)
@@ -2458,7 +2480,9 @@ class Study:
         With parallelism the collection runs as a CPU job of its own (slurm_utils.launch_collect_results_job),
         its COLLECT_PROCESSES processes reading the result files while the orchestrator waits for the file.
         A job SLURM refuses, or one that ends without writing the file, falls back to collecting here.
+        The file of an earlier run goes first: it may cover another grid, and the wait for the job ends once a file exists.
         """
+        self.collected_results_path().unlink(missing_ok=True)
         if enable_parallelism and self._collect_results_in_job():
             return
         ds_final = self.collect_results()
@@ -2790,6 +2814,8 @@ class Study:
         # Latest-checkpoint epoch per seed (train job name) as of its last launch.
         # A relaunch whose checkpoint advanced past this is a resume making progress, not a failure
         self.train_attempt_epochs: dict[str, int | None] = {}
+        # Submissions of each case (str(case)) SLURM refused since it last accepted one (_launch_rank)
+        self.refusals_in_a_row: Counter[str] = Counter()
         # Submission times of the sweep agents of each case (agent job name) since its last finished or preempted trial (_check_failed_agents)
         self.agent_submit_times: dict[str, list[float]] = {}
         # Measured batches per epoch per loader config,
@@ -2906,6 +2932,7 @@ class Study:
 
         A lock records the code its study was created on, not the code that trained each case,
         so the warning says only that the code changed since then.
+        The result file of a case names the code that trained and tested each seed (SEED_TRAINING_CODE_VAR, SEED_TEST_CODE_VAR).
         Nothing is refused: a fix that does not change what a case produces is no reason to retrain.
         Only run_study and run_metrics call this, a job of the study never warns.
         """

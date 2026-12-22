@@ -18,6 +18,8 @@ import xarray as xr
 from transport_study.config import CaseAxis, StudyConfig
 from transport_study.orchestration.seed_results import (
     SEED_BEST_EPOCH_ATTR,
+    SEED_TEST_CODE_ATTR,
+    SEED_TRAINING_CODE_ATTR,
     SEED_VAL_LOSS_ATTR,
 )
 from transport_study.orchestration.study import (
@@ -111,14 +113,19 @@ def open_launch_slots(partition: str) -> type:
         def take(self, partition_name: str, mem: str) -> None:
             pass
 
+        def close(self, partition_name: str) -> None:
+            pass
+
     return OpenLaunchSlots
 
 
 def with_seed_attrs(seed_ds: xr.Dataset, val_loss: float, best_epoch: int = 1) -> xr.Dataset:
-    """seed_ds as seed_results.seed_result writes it, with its best epoch and that epoch's validation loss."""
+    """seed_ds as seed_results.seed_result writes it, with its best epoch, that epoch's validation loss, and no recorded code."""
     seed_ds = seed_ds.copy()
     seed_ds.attrs[SEED_BEST_EPOCH_ATTR] = best_epoch
     seed_ds.attrs[SEED_VAL_LOSS_ATTR] = val_loss
+    seed_ds.attrs[SEED_TRAINING_CODE_ATTR] = "[]"
+    seed_ds.attrs[SEED_TEST_CODE_ATTR] = "{}"
     return seed_ds
 
 

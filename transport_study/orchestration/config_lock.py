@@ -74,16 +74,18 @@ def _git_output(directory: Path, *args: str) -> str | None:
 
 
 def _uncommitted_digest(package_dir: Path) -> str | None:
-    """Digest of the uncommitted code under package_dir, None when there is none
+    """Digest of the uncommitted code under package_dir, None when there is none, and "unknown" when git does not answer
 
     Covers the changes to tracked files against HEAD, and the name and content of every file git neither tracks nor ignores.
     """
     tracked_changes = _git_output(package_dir, "diff", "HEAD", "--", ".")
     untracked_listing = _git_output(package_dir, "ls-files", "--others", "--exclude-standard", "-z", "--", ".")
-    untracked_names = sorted(name for name in (untracked_listing or "").split("\0") if name)
+    if tracked_changes is None or untracked_listing is None:
+        return "unknown"
+    untracked_names = sorted(name for name in untracked_listing.split("\0") if name)
     if not tracked_changes and not untracked_names:
         return None
-    digest = hashlib.sha1((tracked_changes or "").encode())
+    digest = hashlib.sha1(tracked_changes.encode())
     for name in untracked_names:
         digest.update(name.encode())
         untracked_path = package_dir / name

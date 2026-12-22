@@ -287,18 +287,69 @@ def test_scheduler_failure_launches_nothing(make_stub_study, monkeypatch, quiet_
 
 @pytest.mark.parametrize(("job_id", "expected_attempts"), [(None, 0), (7, 1)])
 def test_rejected_submission_refunds_train_attempt(make_stub_study, monkeypatch, job_id, expected_attempts):
-    """A training job SLURM never accepted must not count toward MAX_TRAIN_ATTEMPTS, an accepted one is recorded for the hold."""
+    """A training job SLURM never accepted must not count toward MAX_TRAIN_ATTEMPTS and closes its partition for the pass,
+    an accepted one is recorded for the hold."""
     case = StubCase("case.a")
     study = make_stub_study([case])
     monkeypatch.setattr(study, "make_train_config", lambda _case: STUB_TRAIN_CONFIG)
     monkeypatch.setattr(study_module, "launch_train_parallel", lambda *args, **kwargs: job_id)
+    closed_partitions = []
+    monkeypatch.setattr(study.launch_slots, "close", closed_partitions.append)
 
     study.launch_train(case, 0, enable_parallelism=True, partition="test_partition")
+
+    assert closed_partitions == ([] if job_id else ["test_partition"])
 
     train_job_name = study.train_job_name(case, 0)
     assert study.train_attempts.get(train_job_name, 0) == expected_attempts
     recorded_job = study.submitted_train_jobs.get(train_job_name)
     assert (recorded_job.job_id if recorded_job else None) == job_id
+
+
+def test_case_always_refused_does_not_hold_partition(make_stub_study, monkeypatch, fake_clock, quiet_scheduler):
+    """SLURM refuses every agent of the tuning case.a, which closes the one partition for the pass
+
+    After 3 passes case.a goes last, so case.b launches in the fourth.
+    """
+    case_refused = StubCase(name="case.a", hyperparam=True)
+    case_accepted = StubCase(name="case.b")
+    study = make_stub_study([case_refused, case_accepted])
+    monkeypatch.setattr(study, "check_data_requirements", lambda case: True)
+    monkeypatch.setattr(study, "make_train_config", lambda case: STUB_TRAIN_CONFIG)
+    monkeypatch.setattr(study_module, "get_sweep_trials", lambda project, stamp: SweepTrials([], -math.inf))
+    monkeypatch.setattr(study_module, "get_sweep_id", lambda project, stamp: "stub_sweep")
+    monkeypatch.setattr(study_module, "count_running_jobs", lambda job_name: 0)
+    launches = []
+
+    def refuse_agent(*args, **kwargs):
+        launches.append("agent")
+
+    def accept_seed(*args, **kwargs):
+        launches.append("seed")
+        return 7
+
+    monkeypatch.setattr(study_module, "launch_agent_parallel", refuse_agent)
+    monkeypatch.setattr(study_module, "launch_train_parallel", accept_seed)
+
+    class OnePartitionSlots(open_launch_slots("test_partition")):
+        """The one partition of a pass, full once it is closed"""
+
+        closed = False
+
+        def pick(self, devices, mem):
+            return None if self.closed else "test_partition"
+
+        def close(self, partition_name):
+            self.closed = True
+
+    launches_by_pass = []
+    for _ in range(4):
+        launches.clear()
+        study.launch_slots = OnePartitionSlots()
+        study._launch_ready_cases([(case_refused, [0]), (case_accepted, [0])], skip_tuning=False)
+        launches_by_pass.append(list(launches))
+
+    assert launches_by_pass == [["agent"], ["agent"], ["agent"], ["seed", "agent"]]
 
 
 def test_seed_finished_between_two_passes_is_not_relaunched(make_stub_study, monkeypatch, fake_clock, quiet_scheduler):
