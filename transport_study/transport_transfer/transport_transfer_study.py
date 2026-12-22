@@ -76,8 +76,8 @@ TRANSPORT_TARGET_VARS = [*PROFILE_TARGET_VARS, "fresh_profile", "fresh_equilibri
 # so the training segments are the same whatever a case anchors (a NaN in any loaded variable drops a segment)
 MEASURED_POWER_VARS = ["power_ohm_MW", "power_radiated_MW"]
 
-# Independent samples of the most data a transport case trains on, one per confinement time (see study.TARGET_VALUES_PER_PARAMETER)
-TRANSPORT_INDEPENDENT_SAMPLES = 105_144
+# Independent samples of the most data a transport case trains on, one per confinement time (counted by orchestration/model_sizing.py)
+TRANSPORT_INDEPENDENT_SAMPLES = 84_754
 # Independent target values the sizes of the top-level model types are set from (study.model_size_updates):
 # a sample carries the two profiles of the profile study and the stored energy and powers of the power balance study.
 # The power_balance, p_oh, p_rad, and profile pseudo-types keep the counts of their studies,

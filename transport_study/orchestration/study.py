@@ -153,8 +153,8 @@ DOMAIN_ADAPTATION_METHODS = (None, "weighted", "addition", "transfer")
 BASE_MODEL_SIZE = "default"
 # Independent target values per trainable parameter at the default size (see model_size_updates),
 # the ratio of the compute-optimal language models (Hoffmann et al. 2022), past which more parameters stop paying off.
-# Each study counts the target values of the most data one of its cases trains on, with DIII-D as the target (docs/model_sizing.ipynb):
-# one independent sample per energy confinement time of each device, 40 [ms] on C-Mod, 30 [ms] on MAST, 20 [ms] on TCV, and 100 [ms] on DIII-D,
+# Each study counts the target values of the most data one of its cases trains on, with DIII-D as the target (orchestration/model_sizing.py):
+# one independent sample per energy confinement time of each device,
 # over every shot of the three source devices and the DIII-D training pool.
 # The counts are constants, so a study on other devices, or a debug run on fewer shots, trains the same architectures
 TARGET_VALUES_PER_PARAMETER = 20

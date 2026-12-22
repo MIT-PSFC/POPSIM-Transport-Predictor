@@ -67,9 +67,9 @@ from transport_study.profile_transfer.tables import write_comparison_tables
 # and 65536 for dd-mlp and sciml-shape-*.
 PROFILE_BATCH_SIZE = 1024
 
-# Independent samples of the most data a profile case trains on, one per confinement time (see study.TARGET_VALUES_PER_PARAMETER).
+# Independent samples of the most data a profile case trains on, one per confinement time (counted by orchestration/model_sizing.py).
 # Nearly every confinement time holds a fitted profile, so each independent sample is one snapshot of the two profiles
-PROFILE_INDEPENDENT_SAMPLES = 102_887
+PROFILE_INDEPENDENT_SAMPLES = 84_754
 # A snapshot carries about 5 values per profile: the fits are smooth, 3 to 6 shapes and a scale reproduce one
 PROFILE_TARGET_VALUES_PER_SAMPLE = 10
 # Independent target values the model sizes are set from (study.model_size_updates), shared with the profile pseudo-type of the transport study

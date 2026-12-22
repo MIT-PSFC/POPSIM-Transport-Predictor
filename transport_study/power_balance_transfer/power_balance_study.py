@@ -94,8 +94,8 @@ POWER_BALANCE_BATCH_SIZE = 512
 # and a CPU epoch took 24 s at 4096, nearly flat to 16384
 SCALAR_SUBMODULE_BATCH_SIZE = 2048
 
-# Independent samples of the most data a power balance case trains on, one per confinement time (see study.TARGET_VALUES_PER_PARAMETER)
-POWER_BALANCE_INDEPENDENT_SAMPLES = 106_524
+# Independent samples of the most data a power balance case trains on, one per confinement time (counted by orchestration/model_sizing.py)
+POWER_BALANCE_INDEPENDENT_SAMPLES = 86_308
 # A sample carries the stored energy, the ohmic power, and the radiated power
 POWER_BALANCE_TARGET_VALUES_PER_SAMPLE = 3
 # Independent target values the model sizes are set from (study.model_size_updates),
