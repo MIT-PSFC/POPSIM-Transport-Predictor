@@ -17,7 +17,8 @@ from transport_study.profile_transfer.tables import (
 # field is held fixed, so model_type is the only axis with a table to write.
 FIXED_CASE_FIELDS = {
     "training_data": "cmod",
-    "data_normalization": "physics",
+    "data_normalization": "dimensionless-fgw",
+    "stat_normalization": "none",
     "domain_adaptation": "none",
     "freeze_shapes": True,
     "geometry_builder": "circular",
@@ -87,9 +88,8 @@ def test_write_comparison_tables(tmp_path):
     assert len(pd.read_csv(csv_path)) == len(MODEL_TYPES)
 
     # The two cases differ only along model_type, so exactly that axis gets a table
-    table_path = (
-        tmp_path / "tables" / "model_type" / "td_cmod.norm_physics.da_none.freeze_True.geom_circular.targ_0.order_ascending.size_default.md"
-    )
+    fixed_axes = "td_cmod.norm_dimensionless-fgw.stat_none.da_none.freeze_True.geom_circular.targ_0.order_ascending.size_default.md"
+    table_path = tmp_path / "tables" / "model_type" / fixed_axes
     content = table_path.read_text()
     for model_type in MODEL_TYPES:
         assert f"| {model_type} |" in content

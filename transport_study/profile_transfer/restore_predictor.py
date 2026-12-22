@@ -17,11 +17,12 @@ def checkpoint_to_profile_case(checkpoint_dir: Path | str) -> ProfileStudy.Case:
     """Parse a case directory name back into a ProfileStudy.Case.
 
     Mirrors ProfileStudy.Case.__str__:
-    case.{model_type}.td_{td}.norm_{n}[.freeze_True].geom_{g}[.size_{s}]                                 source-trained, no adaptation
-    case.{model_type}.td_{td}.norm_{n}[.freeze_True].geom_{g}[.size_{s}].targ_{n}[.order_{o}]            exnihilo
-    case.{model_type}.td_{td}.norm_{n}[.freeze_True].geom_{g}[.size_{s}].targ_{n}[.order_{o}].da_{da}    domain adaptation
+    case.{model_type}.td_{td}.norm_{n}[.stat_{s}][.freeze_True].geom_{g}[.size_{m}]                                 source-trained, no adaptation
+    case.{model_type}.td_{td}.norm_{n}[.stat_{s}][.freeze_True].geom_{g}[.size_{m}].targ_{n}[.order_{o}]            exnihilo
+    case.{model_type}.td_{td}.norm_{n}[.stat_{s}][.freeze_True].geom_{g}[.size_{m}].targ_{n}[.order_{o}].da_{da}    domain adaptation
 
-    The freeze_ token is suppressed for unfrozen shapes (see Study.Case.STR_TOKEN_FIELDS),
+    The stat_ token is suppressed without a stat stage,
+    the freeze_ token for unfrozen shapes (see Study.Case.STR_TOKEN_FIELDS),
     the size_ token for the base model size,
     the order_ token for the base target shot order,
     norm_ and geom_ are mandatory and fixed in position.
@@ -36,6 +37,11 @@ def checkpoint_to_profile_case(checkpoint_dir: Path | str) -> ProfileStudy.Case:
         raise ValueError(f"Unexpected case name format: {case_name}")
     data_normalization = pieces[idx].removeprefix("norm_")
     idx += 1
+
+    stat_normalization = "none"
+    if pieces[idx].startswith("stat_"):
+        stat_normalization = pieces[idx].removeprefix("stat_")
+        idx += 1
 
     freeze_shapes = pieces[idx].startswith("freeze_")
     if freeze_shapes:
@@ -73,6 +79,7 @@ def checkpoint_to_profile_case(checkpoint_dir: Path | str) -> ProfileStudy.Case:
         model_type=pieces[1],
         training_data=pieces[2].removeprefix("td_"),
         data_normalization=data_normalization,
+        stat_normalization=stat_normalization,
         domain_adaptation=domain_adaptation,
         freeze_shapes=freeze_shapes,
         num_target_shots=num_target_shots,

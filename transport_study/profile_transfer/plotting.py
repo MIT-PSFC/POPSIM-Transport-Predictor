@@ -37,6 +37,8 @@ from transport_study.orchestration.comparison_figures import (
     ORDER_LABELS,
     ORDER_MARKERS,
     STAGE_LABELS,
+    STAT_COLORS,
+    STAT_LABELS,
     SUBSET_LABELS,
     TD_COLORS,
     TD_LABELS,
@@ -81,6 +83,7 @@ LAYOUT = ComparisonLayout(
         "model_type",
         "training_data",
         "data_normalization",
+        "stat_normalization",
         "domain_adaptation",
         "freeze_shapes",
         "geometry_builder",
@@ -91,6 +94,7 @@ LAYOUT = ComparisonLayout(
         "model_type": "{}",
         "training_data": "td_{}",
         "data_normalization": "norm_{}",
+        "stat_normalization": "stat_{}",
         "domain_adaptation": "da_{}",
         "freeze_shapes": "freeze_{}",
         "geometry_builder": "geom_{}",
@@ -101,6 +105,7 @@ LAYOUT = ComparisonLayout(
         "model_type": MODEL_LABELS,
         "training_data": TD_LABELS,
         "data_normalization": NORM_LABELS,
+        "stat_normalization": STAT_LABELS,
         "domain_adaptation": DA_LABELS,
         "geometry_builder": GEOM_LABELS,
         "target_shot_order": ORDER_LABELS,
@@ -118,7 +123,9 @@ COMPARISON_FAMILIES = (
     # The no-adaptation baseline only exists at num_target_shots = 0 for non-exnihilo training data,
     # so it typically shows up as a single point rather than a trend
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
-    ComparisonFamily("data_normalization_comparison", "data_normalization", "Data normalization comparison", NORM_COLORS),
+    ComparisonFamily("data_normalization_comparison", "data_normalization", "Feature set comparison", NORM_COLORS),
+    # Only renders in a study that varies the stat stage
+    ComparisonFamily("stat_normalization_comparison", "stat_normalization", "Stat stage comparison", STAT_COLORS, min_series=2),
     # Only the model types that build a geometry carry the geometry_builder axis, the others are pinned to circular
     ComparisonFamily(
         "geometry_builder_comparison",
@@ -167,21 +174,24 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
         # A case field with one value in the study is a scalar coord, so every mask goes through field_mask
         mask_frozen = field_mask(model_sub, "freeze_shapes", True)
         norms = coord_values(model_sub, "data_normalization")
+        stats = coord_values(model_sub, "stat_normalization")
         geoms = coord_values(model_sub, "geometry_builder")
         orders = coord_values(model_sub, "target_shot_order")
         line_fields = product(
             coord_values(model_sub, "training_data"),
             norms,
+            stats,
             coord_values(model_sub, "domain_adaptation"),
             geoms,
             orders,
         )
         fig, axes = grid_figure(LAYOUT)
         drew = False
-        for td, dn, da, geom, order in line_fields:
+        for td, dn, stat, da, geom, order in line_fields:
             combo_mask = (
                 field_mask(model_sub, "training_data", td)
                 & field_mask(model_sub, "data_normalization", dn)
+                & field_mask(model_sub, "stat_normalization", stat)
                 & field_mask(model_sub, "domain_adaptation", da)
                 & field_mask(model_sub, "geometry_builder", geom)
                 & field_mask(model_sub, "target_shot_order", order)
@@ -200,6 +210,8 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
             label = f"{td} / {DA_LABELS.get(da, da)}"
             if len(norms) > 1:
                 label = f"{label} / {NORM_LABELS.get(dn, dn)}"
+            if len(stats) > 1:
+                label = f"{label} / {STAT_LABELS.get(stat, stat)}"
             if len(geoms) > 1:
                 label = f"{label} / {GEOM_LABELS.get(geom, geom)}"
             if len(orders) > 1:

@@ -14,9 +14,12 @@ from torax._src.geometry import geometry as torax_geometry
 
 from transport_study import RADIAL_DIM
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import (
+    MAX_FEATURE_COUNT,
+    InputNormalizer,
+    network_input_count,
+)
 from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
     Inputs,
     Outputs,
     ProfilePredictor,
@@ -63,7 +66,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
     MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the network
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_NN_INPUTS}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["profile"]}
     # TORAX transport model of each model type
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     BUILDS_GEOMETRY: ClassVar[bool] = True
@@ -100,8 +103,9 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        n_features = network_input_count("profile", model_init_config["data_normalization"])
         return torax_networks_parameter_count(
-            N_NN_INPUTS,
+            n_features,
             cls.TRANSPORT_MODELS[model_type],
             len(SOURCE_COEFFICIENT_NAMES),
             model_init_config["nn_width"],
@@ -110,7 +114,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
 
     @classmethod
     def init(
-        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: InputNormalizer, fit_dl: DataLoader | None
     ) -> "ProfilePredictorSciMLTorax":
         """Build the model, its relaxation window n_solver_steps of the fixed RELAXATION_DT_S"""
         transport_model = cls.TRANSPORT_MODELS[model_type]
@@ -121,7 +125,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
         torax_config["time_step_calculator"].update(relaxation_window)
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
         nn_transport, nn_sources, nn_edge = make_torax_networks(
-            N_NN_INPUTS,
+            normalizer.n_features,
             transport_model,
             len(SOURCE_COEFFICIENT_NAMES),
             model_init_config["nn_width"],
@@ -178,7 +182,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
         0 - 4x the energy_mhd_MJ / TAU_REF_S power scale [MW],
         the -2 bias starts the random-init solver near ohmic-only behavior.
         """
-        nn_inputs = self.normalizer(inputs.nn_inputs, inputs.ds_source_idx)
+        nn_inputs = self.normalizer(inputs, inputs.energy_mhd_MJ)
         nn_sources_out = self.nn_sources(nn_inputs)
         nn_transport_out = self.nn_transport(nn_inputs)
         te_approx_keV = inputs.te_approx_from_energy_mhd(inputs.energy_mhd_MJ)

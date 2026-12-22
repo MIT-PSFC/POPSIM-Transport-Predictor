@@ -11,6 +11,7 @@ from popsim.ml.dataloading import (
 
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
+from transport_study.modules.normalization import InputNormalizer, make_normalizer
 from transport_study.modules.transport_predictor.dd_cnn import TransportPredictorCNN
 from transport_study.modules.transport_predictor.dd_reservoir import (
     TransportPredictorReservoir,
@@ -23,7 +24,6 @@ from transport_study.modules.transport_predictor.module import (
     TE_HISTORY_VAR,
     TRANSPORT_INPUT_VARS,
     Inputs,
-    make_transport_nn_input_normalizer,
 )
 from transport_study.modules.transport_predictor.sciml_torax import (
     TransportPredictorSciMLTorax,
@@ -95,7 +95,14 @@ def scalar(value) -> float:
     return float(np.squeeze(np.asarray(value)))
 
 
-def fresh_transformer(multiobjective: bool = False, history_stride: int = 1) -> TransportPredictorTransformer:
+def small_normalizer(feature_set: str = "dimensionless-fgw") -> InputNormalizer:
+    """Build the input normalizer of the small models, two devices without a stat stage"""
+    return make_normalizer("transport", feature_set, "none", None, ("cmod", "mast"), target_idx=0, prng_seed=0)
+
+
+def fresh_transformer(
+    multiobjective: bool = False, history_stride: int = 1, feature_set: str = "dimensionless-fgw"
+) -> TransportPredictorTransformer:
     """A small transformer as init builds it, its head's last layer zero."""
     model_init_config = {
         "d_model": D_MODEL,
@@ -107,7 +114,7 @@ def fresh_transformer(multiobjective: bool = False, history_stride: int = 1) -> 
         "prng_seed": 0,
         "multiobjective": multiobjective,
     }
-    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    normalizer = small_normalizer(feature_set)
     return TransportPredictorTransformer.init("dd-transformer", model_init_config, RHO, normalizer, None)
 
 
@@ -125,7 +132,7 @@ def small_torax(
         "delta_exponent": 2.0,
         "sim_dt": sim_dt,
     }
-    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    normalizer = small_normalizer()
     return TransportPredictorSciMLTorax.init(model_types_by_transport_model[transport_model], model_init_config, RHO, normalizer, None)
 
 
@@ -140,7 +147,7 @@ def with_random_head(
 def fresh_cnn() -> TransportPredictorCNN:
     """Build a small CNN model as init does, the last layer of its head zero"""
     model_init_config = {"conv_channels": 4, "bottleneck_size": 4, "nn_width": 8, "nn_depth": 2, "prng_seed": 0}
-    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    normalizer = small_normalizer()
     return TransportPredictorCNN.init("dd-cnn", model_init_config, RHO, normalizer, None)
 
 
@@ -157,5 +164,5 @@ def fresh_reservoir(memory_time_ms: float = 20.0) -> TransportPredictorReservoir
         "memory_time_ms": memory_time_ms,
         "prng_seed": 0,
     }
-    normalizer = make_transport_nn_input_normalizer("physics", None, 2, target_idx=0)
+    normalizer = small_normalizer()
     return TransportPredictorReservoir.init("dd-reservoir", model_init_config, RHO, normalizer, None)

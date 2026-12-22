@@ -16,10 +16,7 @@ from popsim.xarray_utils import run_function_with_dim_removed
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import RADIAL_DIM
-from transport_study.modules.normalization import (
-    CoralFeatureNormalizer,
-)
-from transport_study.modules.profile_predictor.module import N_NN_INPUTS
+from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.profile_predictor.sciml_torax import (
     ProfilePredictorSciMLTorax,
 )
@@ -255,7 +252,7 @@ def test_torax_absorption_fraction_nn(torax_module):
     for ne in (0.05, 0.5, 1.5, 5.0):
         inputs = make_inputs(n_e_line_average_1e20=ne)
         coeffs = module.nn_coefficients(inputs, wtot)
-        nn_inputs = module.normalizer(inputs.transport_nn_inputs(wtot), inputs.ds_source_idx)
+        nn_inputs = module.normalizer(inputs, wtot)
         nn_sources_out = module.nn_sources(nn_inputs)
         opacity = jax.nn.softplus(nn_sources_out[absorption_idx : absorption_idx + 1] + ABSORPTION_DEPTH_BIAS)
         expected = 1.0 - jnp.exp(-opacity * ne * inputs.minor_radius)
@@ -264,7 +261,7 @@ def test_torax_absorption_fraction_nn(torax_module):
 
     # Fix the opacity and probe the functional form in line density
     inputs = make_inputs()
-    nn_inputs = module.normalizer(inputs.transport_nn_inputs(wtot), inputs.ds_source_idx)
+    nn_inputs = module.normalizer(inputs, wtot)
     nn_sources_out = module.nn_sources(nn_inputs)
     opacity = float(jax.nn.softplus(nn_sources_out[absorption_idx] + ABSORPTION_DEPTH_BIAS))
     assert opacity > 0.0
@@ -290,7 +287,7 @@ def test_torax_absorption_fraction_nn(torax_module):
     assert TORAX_CONFIG_BASE["sources"]["generic_heat"]["absorption_fraction"] == 0.9
     assert make_transport_torax_config("constant")["sources"]["generic_heat"]["absorption_fraction"] == 0.9
     profile_config = {**ProfilePredictorSciMLTorax.model_init_defaults("sciml-torax-constant"), "geometry_builder": "circular"}
-    profile_normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
+    profile_normalizer = make_normalizer("profile", "dimensionless-fgw", "none", None, ("cmod",), target_idx=0, prng_seed=0)
     profile_module = ProfilePredictorSciMLTorax.init("sciml-torax-constant", profile_config, RHO, profile_normalizer, None)
     profile_inputs = inputs.to_profile_predictor_inputs(rho=jnp.asarray(RHO), energy_mhd_MJ=0.15)
     profile_coeffs = profile_module.nn_coefficients(profile_inputs)

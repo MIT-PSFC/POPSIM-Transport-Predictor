@@ -75,6 +75,8 @@ def make_synthetic_study(tmp_path, monkeypatch):
     def make_study(
         study_cls, dataset_paths, model_type: str, domain_adaptation: str, segment_length: int, segment_overlap: int, **config_fields
     ):
+        # One feature set unless a test asks for others, the default grid holds every one
+        config_fields = {"data_normalization_methods": ("dimensionless-fgw",), **config_fields}
         study_config = study_cls.Config(
             study_name=f"test-synthetic-{model_type}",
             working_dir_base=tmp_path,

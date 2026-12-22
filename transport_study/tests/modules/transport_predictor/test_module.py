@@ -1,7 +1,7 @@
 """Tests of the pieces every transport predictor shares
 
 Covers TransportPredictorEnv state seeding and trainable selections over every model,
-the profile floor, and the feature matrix the input normalizer is fitted on.
+the device embedding, the profile floor, and the time scales of the data-driven models.
 Study-level wiring lives in tests/transport_transfer/.
 """
 
@@ -10,18 +10,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-import xarray as xr
 from popsim.ml.dataloading import DEFAULT_HISTORY_DIM
 from popsim.simulate import StepperType
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import RADIAL_DIM
-from transport_study.modules import plasma_parameters
-from transport_study.modules.normalization import (
-    CoralFeatureNormalizer,
-    ShiftScaleFeatureNormalizer,
-    feature_fit_arrays,
-)
 from transport_study.modules.power_balance.module import (
     FREEZABLE_SUBMODULES,
     PowerBalance,
@@ -33,37 +26,28 @@ from transport_study.modules.transport_predictor.dd_transformer import (
 from transport_study.modules.transport_predictor.module import (
     LOG_TAU_MULTIPLIER_LIMIT,
     MIN_PROFILE,
-    MIN_W_MJ,
-    N_TRANSPORT_NN_INPUTS,
     NE_HISTORY_VAR,
     PROFILE_LEAK_SLOPE,
     TE_HISTORY_VAR,
-    TRANSPORT_NN_INPUT_NAMES,
-    Inputs,
     TransportPredictor,
     TransportPredictorEnv,
     energy_mhd_from_profiles,
-    make_transport_nn_input_normalizer,
-    transport_nn_input_matrix,
 )
 from transport_study.modules.transport_predictor.sciml_torax import (
     NE_SEED_FLOOR_20,
     TE_SEED_FLOOR_KEV,
     TransportPredictorSciMLTorax,
 )
-from transport_study.orchestration.organize_data import add_volumetric_elongation
-from transport_study.signals import convert_to_working_units
 from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     HISTORY_LEN,
-    INPUT_SCALARS,
     N_HISTORY_STEPS,
     NE0,
     RHO,
     TE0,
+    fresh_transformer,
     make_observations,
     scalar,
 )
-from transport_study.tests.sample_data import SAMPLE_DIR, requires_sample_data
 
 
 def _leaf_in_selection(selection, leaf) -> bool:
@@ -171,22 +155,23 @@ def test_env_get_trainable_selections(transformer_module, sciml_module, torax_mo
     for leaf in _normalizer_leaves(torax_module):
         assert not _leaf_in_selection(sel_tx_transfer, leaf)
 
-    # Torax, da=none: exactly the three MLPs, normalizer excluded
+    # Torax, da=none: exactly the three MLPs, the normalizer entry empty without a device embedding
     sel_tx = TransportPredictorEnv(module=torax_module, domain_adaptation=None).get_trainable()
-    assert sorted(sel_tx.keys()) == ["nn_edge", "nn_sources", "nn_transport"]
+    assert sorted(sel_tx.keys()) == ["nn_edge", "nn_sources", "nn_transport", "normalizer"]
+    assert sel_tx["normalizer"] == []
     for leaf in _normalizer_leaves(torax_module):
         assert not _leaf_in_selection(sel_tx, leaf)
 
     # Sciml, da=none: both submodule subtrees present, frozen ones keep the tau_E network but drop p_oh / p_rad
     sel_sciml = TransportPredictorEnv(module=sciml_module, domain_adaptation=None).get_trainable()
-    assert sorted(sel_sciml.keys()) == ["power_balance", "profile_predictor"]
+    assert sorted(sel_sciml.keys()) == ["power_balance", "profile_normalizer", "profile_predictor"]
     assert sorted(sel_sciml["power_balance"].keys()) == ["normalizer", "p_oh_predictor", "p_rad_predictor", "taue_predictor"]
     sel_sciml_frozen = TransportPredictorEnv(
         module=sciml_module,
         domain_adaptation=None,
         freeze_submodules=list(FREEZABLE_SUBMODULES),
     ).get_trainable()
-    assert sorted(sel_sciml_frozen.keys()) == ["power_balance", "profile_predictor"]
+    assert sorted(sel_sciml_frozen.keys()) == ["power_balance", "profile_normalizer", "profile_predictor"]
     assert sorted(sel_sciml_frozen["power_balance"].keys()) == ["normalizer", "taue_predictor"]
 
     # Sciml, transfer: taue / p_oh / p_rad / profile last layers only
@@ -269,113 +254,13 @@ def test_runaway_time_scale_output_keeps_profiles_moving(transformer_module):
         np.testing.assert_allclose(change_gradient_host[n_rho:], UNIFORM_TIMEBASE_DT / tau_limits_s[1], rtol=1e-12)
 
 
-def test_collisionality_of_stored_energy_at_equal_temperatures():
-    """Collisionality of a stored energy is nu_star at T = W / (3 n V), half of the single-fluid estimate"""
-    inputs = Inputs(**INPUT_SCALARS)
-    energy_mhd_MJ = 0.15
-    temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, inputs.n_e_line_average_1e20, inputs.volume_m3)
-    nu_star_expected = plasma_parameters.nu_star(
-        temperature_keV, inputs.n_e_line_average_1e20, inputs.q_star, inputs.geometric_axis_r, inputs.minor_radius
-    )
-    transport_features = np.asarray(inputs.transport_nn_inputs(energy_mhd_MJ))
-    log_nu_star = transport_features[TRANSPORT_NN_INPUT_NAMES.index("log_nu_star")]
-    te_approx_keV = inputs.te_approx_from_energy_mhd(energy_mhd_MJ)
-    # nu* falls as T^-2, so a halving left out or applied twice is a factor of 4
-    np.testing.assert_allclose(np.exp(log_nu_star), nu_star_expected, rtol=1e-5)
-    np.testing.assert_allclose(te_approx_keV, 2.0 * temperature_keV, rtol=1e-6)
-
-
-@requires_sample_data
-def test_normalizer_fit_features():
-    """make_transport_nn_input_normalizer builds an (N, N_TRANSPORT_NN_INPUTS) feature matrix
-    whose columns match Inputs.transport_nn_inputs evaluated with the
-    measured energy_mhd_MJ, drops rows with NaN device index,
-    and aligns the populated device to the few-shot target under physics-coral."""
-    assert TRANSPORT_NN_INPUT_NAMES[-1] == "paux_norm"
-
-    ds_sample = xr.open_dataset(SAMPLE_DIR / "cmod-low1.nc").isel(shot=slice(0, 40), time_idx=slice(0, 600, 3))
-    ds_working = convert_to_working_units(ds_sample)
-    ds = add_volumetric_elongation(ds_working)
-    source_idx_per_shot = np.zeros(ds.sizes["shot"])
-    source_idx_per_shot[30:35] = 1.0  # the target, too few shots for a CORAL source but enough as the reference
-    source_idx_per_shot[35:] = np.nan  # unattributed shots (NaN-padded concat)
-    ds["ds_source_idx"] = ("shot", source_idx_per_shot)
-    n_devices = 3  # device 2 is registered but absent from the fit data
-
-    matrix = transport_nn_input_matrix(ds)
-    n_times = ds.sizes["time_idx"]
-    assert matrix.shape == (ds.sizes["shot"] * n_times, N_TRANSPORT_NN_INPUTS)
-
-    # Columns match Inputs.transport_nn_inputs evaluated with the MEASURED
-    # stored energy, checked on one complete flattened row
-    reference = ds["ip_MA"]
-
-    def flat(var: str) -> np.ndarray:
-        return np.asarray(ds[var].broadcast_like(reference).values, dtype=float).ravel()
-
-    source_vars = (
-        "ip_MA",
-        "b_geo",
-        "n_e_line_average_1e20",
-        "geometric_axis_r",
-        "minor_radius",
-        "elongation_volumetric",
-        "triangularity_upper",
-        "triangularity_lower",
-        "power_additional_MW",
-    )
-    columns = {var: flat(var) for var in (*source_vars, "energy_mhd_MJ")}
-    stacked = np.column_stack(list(columns.values()))
-    row = int(np.argmax(~np.isnan(stacked).any(axis=1)))
-    assert not np.isnan(stacked[row]).any()
-    scalar_inputs = Inputs(**{var: columns[var][row] for var in source_vars}, ds_source_idx=0.0)
-    np.testing.assert_allclose(
-        np.asarray(scalar_inputs.transport_nn_inputs(columns["energy_mhd_MJ"][row])),
-        matrix[row],
-        rtol=1e-6,
-    )
-    # The aux power slot is the dimensionless TAU_REF_S * P_aux / Wtot scale,
-    # log1p compressed so a near-zero stored energy cannot send it out of
-    # distribution (P_aux = 0 still maps to exactly 0)
-    expected_paux_norm = np.log1p(TAU_REF_S * columns["power_additional_MW"] / np.maximum(columns["energy_mhd_MJ"], MIN_W_MJ))
-    np.testing.assert_allclose(matrix[:, -1], expected_paux_norm, rtol=1e-6, equal_nan=True)
-
-    # Rows with a NaN device index are dropped before fitting
-    features, source_idx, _shot_idx = feature_fit_arrays(ds, matrix)
-    n_attributed_shots = int(np.sum(~np.isnan(source_idx_per_shot)))
-    assert features.shape == (n_attributed_shots * n_times, N_TRANSPORT_NN_INPUTS)
-    assert not np.isnan(source_idx).any()
-    assert set(np.unique(source_idx)) == {0, 1}
-
-    # physics-coral aligns to the target, device 1 (its few shots are enough for the reference).
-    # The well-populated device gets fitted stats, the target and the absent device keep identity rows
-    normalizer = make_transport_nn_input_normalizer("physics-coral", ds, n_devices, target_idx=1)
-    assert isinstance(normalizer, CoralFeatureNormalizer)
-    eye = np.eye(N_TRANSPORT_NN_INPUTS)
-    assert not np.allclose(np.asarray(normalizer.transforms[0]), eye)
-    complete = ~np.isnan(features).any(axis=1)
-    device0 = complete & (source_idx == 0)
-    np.testing.assert_allclose(np.asarray(normalizer.means[0]), features[device0].mean(axis=0), rtol=1e-6)
-    for identity_device in (1, 2):
-        np.testing.assert_array_equal(np.asarray(normalizer.transforms[identity_device]), eye)
-        np.testing.assert_array_equal(np.asarray(normalizer.means[identity_device]), 0.0)
-
-    # physics-zscore: fitted for present devices, identity for the absent one
-    zscore = make_transport_nn_input_normalizer("physics-zscore", ds, n_devices, target_idx=1)
-    assert isinstance(zscore, ShiftScaleFeatureNormalizer)
-    assert not np.allclose(np.asarray(zscore.offsets[0]), 0.0)
-    np.testing.assert_array_equal(np.asarray(zscore.offsets[2]), 0.0)
-    np.testing.assert_array_equal(np.asarray(zscore.scales[2]), 1.0)
-
-    # physics keeps identity buffers, and fit_ds None yields identity stats
-    # with the checkpoint's pytree structure
-    for identity_normalizer in (
-        make_transport_nn_input_normalizer("physics", ds, n_devices, target_idx=1),
-        make_transport_nn_input_normalizer("physics-coral", None, n_devices, target_idx=1),
-    ):
-        assert isinstance(identity_normalizer, CoralFeatureNormalizer)
-        np.testing.assert_array_equal(
-            np.asarray(identity_normalizer.transforms),
-            np.tile(eye, (n_devices, 1, 1)),
-        )
-    assert isinstance(make_transport_nn_input_normalizer("physics-zscore", None, n_devices, target_idx=1), ShiftScaleFeatureNormalizer)
+def test_device_embedding_in_normal_selection_alone():
+    """Train the device embedding with a data-driven model, and leave it out of a transfer finetune"""
+    module = fresh_transformer(feature_set="dimensionless-embedding")
+    embedding_leaves = module.normalizer.trainable_leaves()
+    assert embedding_leaves
+    selection = TransportPredictorEnv(module=module, domain_adaptation=None).get_trainable()
+    selection_transfer = TransportPredictorEnv(module=module, domain_adaptation="transfer").get_trainable()
+    for leaf in embedding_leaves:
+        assert _leaf_in_selection(selection, leaf)
+        assert not _leaf_in_selection(selection_transfer, leaf)

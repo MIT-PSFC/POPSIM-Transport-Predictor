@@ -19,9 +19,12 @@ from transport_study.modules.model_types import (
     NN_INIT_DEFAULTS,
     mlp_parameter_count,
 )
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import (
+    MAX_FEATURE_COUNT,
+    InputNormalizer,
+    network_input_count,
+)
 from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
     Inputs,
     Outputs,
     ProfilePredictor,
@@ -199,7 +202,7 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-shape-pca": "SciML shape (PCA)", "sciml-shape-kmeans": "SciML shape (k-means)"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the network
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_NN_INPUTS}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["profile"]}
     # The shape points a case may train are outside the sized count
     SIZING_CASE_AXES: ClassVar[dict] = {"freeze_shapes": True}
     HAS_SHAPES: ClassVar[bool] = True
@@ -230,15 +233,14 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
         """Count the parameters of the network, and the points of the shapes in a case that trains them"""
         n_shapes = model_init_config["n_shapes"]
         num_outputs = 2 * n_shapes + 2
-        network = mlp_parameter_count(
-            model_init_config["in_size"], num_outputs, model_init_config["nn_width"], model_init_config["nn_depth"]
-        )
+        n_features = network_input_count("profile", model_init_config["data_normalization"])
+        network = mlp_parameter_count(n_features, num_outputs, model_init_config["nn_width"], model_init_config["nn_depth"])
         shape_points = 0 if model_init_config["freeze_shapes"] else 2 * n_shapes * N_RHO_POINTS
         return network + shape_points
 
     @classmethod
     def init(
-        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: InputNormalizer, fit_dl: DataLoader | None
     ) -> "ProfilePredictorSciMLShape":
         """Build the model with its shape basis fitted on the training shapes of fit_dl
 
@@ -267,7 +269,7 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
         _key, subkey = jax.random.split(prng_key)
         nn = RtdMLP(
-            in_size=model_init_config["in_size"],
+            in_size=normalizer.n_features,
             out_size=len(te_shapes) + len(ne_shapes) + 2,
             width_size=model_init_config["nn_width"],
             depth=model_init_config["nn_depth"],
@@ -289,20 +291,22 @@ class ProfilePredictorSciMLShape(ProfilePredictor):
         return (self.nn,)
 
     def trainable_leaves(self, transfer: bool, model_init_config: dict) -> list:
-        """Network leaves, plus the shape points of a case that does not freeze them and is no transfer finetune
+        """Leaves of the network and of the device embedding, and the unfrozen shape points
 
+        The shape points train in a case that does not freeze them and is no transfer finetune.
         Never the rho grid of a shape (InterpedLinearBasis.grid).
         """
         if transfer or model_init_config["freeze_shapes"]:
             return super().trainable_leaves(transfer, model_init_config)
         shape_points = [shape.coeffs for shape in (*self.te_shapes, *self.ne_shapes)]
-        return self.leaves_of([self.nn, *shape_points])
+        embedding_leaves = self.normalizer.trainable_leaves()
+        return self.leaves_of([self.nn, embedding_leaves, *shape_points])
 
     def __call__(self, inputs: Inputs | xr.Dataset, debug: bool = False) -> Outputs:
         if isinstance(inputs, xr.Dataset):
             inputs = Inputs.from_dataset(inputs, jnp.array(self.rhogrid))
 
-        nn_inputs = self.normalizer(inputs.nn_inputs, inputs.ds_source_idx)
+        nn_inputs = self.normalizer(inputs, inputs.energy_mhd_MJ)
 
         # Predict the ne then te shape coefficients, then the te and ne correction factors
         coeffs_and_corrections = self.nn(nn_inputs)

@@ -50,6 +50,7 @@ def study_config(tmp_path) -> ProfileStudy.Config:
         target_device="cmod-high",
         model_types=("dd-mlp",),
         training_datasets=("cmod-low1",),
+        data_normalization_methods=("dimensionless-fgw",),
         **SAMPLE_TARGET_SPLITS["cmod-high"],
     )
     load_config(cfg)

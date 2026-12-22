@@ -12,6 +12,7 @@ from scipy.spatial import ConvexHull
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
 from transport_study.config import config, source_devices
 from transport_study.orchestration.organize_data import (
+    STAT_STAGE_SUFFIXES,
     TrainingData,
     concat_with_nan_padding,
     get_ds,
@@ -65,6 +66,17 @@ def device_colors() -> dict[str, str]:
     if len(devices) <= 10:
         return {d: cmap(i) for i, d in enumerate(devices)}
     return {d: cmap(frac) for d, frac in zip(devices, np.linspace(0.0, 0.9, len(devices)), strict=True)}
+
+
+def stage_var_groups(
+    feature_set: str, var_pairs: list[tuple[str, str]], stat_stages: tuple[str, ...]
+) -> dict[tuple[str, str], list[list[str]]]:
+    """Return the VAR_GROUPS entries of a feature set, one per stat stage, its features named as normalize_domain names them"""
+    var_groups = {}
+    for stat_stage in stat_stages:
+        suffix = STAT_STAGE_SUFFIXES.get(stat_stage, "")
+        var_groups[(feature_set, stat_stage)] = [[f"{x_var}{suffix}", f"{y_var}{suffix}"] for x_var, y_var in var_pairs]
+    return var_groups
 
 
 def _td(devices: list[str]) -> TrainingData:
@@ -439,7 +451,7 @@ class DataVisualizationBase:
     Adapts to an arbitrary number of source datasets and a single distinct target
     dataset, both read from `config.dataset_paths` / `config.target_device`.
     Subclasses set STUDY_TYPE and VAR_GROUPS (variable pairs to plot per feature set and stat stage),
-    and FEATURE_SPACE when their models do not consume the power balance inputs.
+    and FEATURE_SPACE, the model family whose features the plots show.
     """
 
     STUDY_TYPE: ClassVar[str]

@@ -16,8 +16,8 @@ from popsim.ml.eval import EvalData, EvaluationSuite
 from popsim.xarray_utils import run_function_with_dim_removed
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD
-from transport_study.config import config
 from transport_study.modules.model_types import config_with_fitted_widths
+from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.profile_predictor.dd_randomfeature import (
     RESERVOIR_DIM,
     RESERVOIR_FINGERPRINT_VAR,
@@ -25,10 +25,7 @@ from transport_study.modules.profile_predictor.dd_randomfeature import (
     ProfilePredictorRandomFeature,
 )
 from transport_study.modules.profile_predictor.models import MODEL_CLASS_BY_TYPE
-from transport_study.modules.profile_predictor.module import (
-    ProfilePredictor,
-    make_nn_input_normalizer,
-)
+from transport_study.modules.profile_predictor.module import ProfilePredictor
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
     DIVERGED_PROFILE_LIMIT,
@@ -37,6 +34,7 @@ from transport_study.modules.trb_utils import (
     chi_gradient,
     chi_profile_loss,
     chi_value,
+    device_names_by_idx,
     ds_source_per_shot,
     huber_profile_loss,
     integrate_error_over_time,
@@ -294,19 +292,23 @@ class ProfilePredictorTRB(TrainRunBuilder):
         (see trb_utils.module_build_config): for a transfer case,
         and for a skip_data_init skeleton,
         which the profile submodule of sciml-taue-shape also needs since its dataset cannot support the init.
-        A reservoir caches every training and validation sample's state on the loaders (_attach_reservoir_states).
+        A reservoir caches every training and validation sample's state on the loaders (_attach_reservoir_states),
+        but not under the embedding feature set, whose trained embedding changes the states.
         """
         # A sweep trial fits its widths here, at the entries wandb picked for it
         model_type = model_init_config["model_type"]
         model_class = MODEL_CLASS_BY_TYPE[model_type]
         model_init_config = config_with_fitted_widths(model_class, model_init_config)
         build_config = module_build_config(model_init_config)
-        # Stat stage (CORAL or z-score) on the dimensionless nn_inputs
-        normalizer = make_nn_input_normalizer(
+        normalizer = make_normalizer(
+            "profile",
             model_init_config["data_normalization"],
+            model_init_config["stat_normalization"],
             normalizer_fit_dataset(train_dl, build_config),
-            len(config.ds_source_to_idx),
+            device_names_by_idx(),
             target_device_idx(),
+            model_init_config["prng_seed"],
+            model_init_config.get("stat_device_weights"),
         )
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
         fit_dl = None if build_config.get("skip_data_init", False) else train_dl
@@ -317,7 +319,8 @@ class ProfilePredictorTRB(TrainRunBuilder):
             module = restore_from_checkpoint(module, transfer_checkpoint)
         # After the restore, so the cache holds the states of the reservoir that trains.
         # A caller-passed skip_data_init skeleton is restored by its caller, whose leaves would leave the cache stale
-        if isinstance(module, ProfilePredictorRandomFeature) and not model_init_config.get("skip_data_init", False):
+        trains_as_built = not model_init_config.get("skip_data_init", False)
+        if isinstance(module, ProfilePredictorRandomFeature) and trains_as_built and module.normalizer.device_embedding is None:
             _attach_reservoir_states(module, train_dl)
         return module
 

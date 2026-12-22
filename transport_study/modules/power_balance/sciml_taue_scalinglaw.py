@@ -92,7 +92,7 @@ EXPONENT_BY_BOHM_SLOT = {
 # A beam-heated DIII-D plasma, the operating point the published laws are converted at.
 # The exponents do not depend on it.
 # It sets the Coulomb logarithm the conversion holds constant,
-# and the plasma at which the laws of a set without a dimensional slot equal the published ones
+# and the plasma at which the laws of a set without an ignorable parameter equal the published ones
 REFERENCE_PLASMA = {
     "ip_MA": 0.8,
     "b_geo": 2.0,
@@ -107,7 +107,7 @@ REFERENCE_PLASMA = {
 
 def _law_slots(feature_set: str) -> tuple[str, ...]:
     """Slots of a Bohm feature set that are a factor of the laws, every slot but the constant one of dimensionless-zero"""
-    return tuple(slot for slot in FEATURE_SET_SLOTS[feature_set] if slot in EXPONENT_BY_BOHM_SLOT)
+    return tuple(slot for slot in FEATURE_SET_SLOTS["power_balance"][feature_set] if slot in EXPONENT_BY_BOHM_SLOT)
 
 
 def trainable_scaling(scaling: Mapping[str, ArrayLike]) -> dict[str, Array]:
@@ -134,7 +134,8 @@ def scaling_law_factors(feature_set: str, plasma: Mapping[str, ArrayLike]) -> di
     plasma: the ENGINEERING_SLOTS by name, every one positive, with the heating power P_aux + P_oh as power_MW
     """
     if feature_set in BOHM_FEATURE_SETS:
-        slot_values = feature_values(feature_set, **plasma)
+        slots = FEATURE_SET_SLOTS["power_balance"][feature_set]
+        slot_values = feature_values(slots, **plasma)
         q_cyl = plasma_parameters.q_cylindrical(
             plasma["ip_MA"], plasma["b_geo"], plasma["geometric_axis_r"], plasma["minor_radius"], plasma["elongation_volumetric"]
         )
@@ -168,7 +169,7 @@ def _bohm_start_scaling(feature_set: str, published_scaling: Mapping[str, float]
     With the Coulomb logarithm of nu* held at its value in REFERENCE_PLASMA
     every factor is a power law in the 8 engineering variables, log(factor) = J log(variables) + const,
     so the exponents alpha solve J^T alpha = g, with g the engineering exponents of Theta.
-    The 8 factors of a set with a dimensional slot (DIMENSIONAL_SLOTS) span the 8 variables and the conversion is exact.
+    The 8 factors of a set with an ignorable parameter (IGNORABLE_SLOTS) span the 8 variables and the conversion is exact.
     A set without one (dimensionless-zero and dimensionless-embedding) holds 7,
     so R_geo is the eighth factor of the solve and its exponent is dropped, as in Verdoolaege et al. 2021 eq. 4.
     The prefactor gives the published value at REFERENCE_PLASMA.
@@ -232,7 +233,7 @@ def start_scalings(feature_set: str) -> dict[str, dict[str, float]]:
 
 def blend_input_count(feature_set: str) -> int:
     """Inputs of the blend network, the features of the set and the logarithm of the heating power over the L-H threshold"""
-    return network_input_count(feature_set) + 1
+    return network_input_count("power_balance", feature_set) + 1
 
 
 class TaueScalingLaw(eqx.Module):
@@ -332,7 +333,7 @@ class PowerBalanceSciMLTaueScalingLaw(PowerBalanceSciMLTaue):
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-scalinglaw": "SciML tau_E scaling law"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the blend network under any feature set
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT + 1}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["power_balance"] + 1}
 
     taue_predictor: TaueScalingLaw
     normalizer: InputNormalizer

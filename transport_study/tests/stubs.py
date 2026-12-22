@@ -54,6 +54,8 @@ class StubCase:
     prereqs: list[StubCase] | None = None
     model_type: str = "stub"
     training_data: SimpleNamespace = field(default_factory=lambda: SimpleNamespace(sources=[], exnihilo=False))
+    data_normalization: str = "dimensionless-fgw"
+    stat_normalization: str = "none"
     domain_adaptation: str | None = None
     target_shot_order: str = BASE_TARGET_SHOT_ORDER
     model_size: str = BASE_MODEL_SIZE

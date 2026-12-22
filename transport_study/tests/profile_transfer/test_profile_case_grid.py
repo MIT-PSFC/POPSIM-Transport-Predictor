@@ -20,6 +20,7 @@ def test_non_torax_cases_survive_any_geometry_axis(tmp_path, geometry_builders):
             target_pivot_shot=1,
             model_types=("dd-mlp", "sciml-torax-gyrobohm"),
             training_datasets=("cmod-low1",),
+            data_normalization_methods=("dimensionless-fgw",),
             domain_adaptation_methods=(None,),
             geometry_builders=geometry_builders,
             num_target_shots_options=(HYPERPARAM_TARGET_SHOTS,),

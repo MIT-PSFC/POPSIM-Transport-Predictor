@@ -14,10 +14,12 @@ from transport_study.modules.model_types import (
     mlp_parameter_count,
     zeroed_linear,
 )
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import (
+    InputNormalizer,
+    network_input_count,
+)
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.transport_predictor.module import (
-    N_TRANSPORT_NN_INPUTS,
     Inputs,
     Output,
     TransportPredictorDataDriven,
@@ -64,7 +66,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
     The last layer of the head starts at zero.
     The bottleneck has no activation: a narrow ReLU layer can start with every unit off on every plasma,
     which cuts the profile shape off the head for good.
-    The frozen per-device feature normalizer stands in for batch normalization,
+    The frozen statistics of the input normalizer stand in for batch normalization,
     which a rollout mapped over samples has no batch statistics for.
     """
 
@@ -134,8 +136,9 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
             in_channels = out_channels
         encoded_size = _encoded_profile_size(N_RHO_POINTS, conv_channels)
         bottleneck = linear_parameter_count(encoded_size, bottleneck_size)
+        n_features = network_input_count("transport", model_init_config["data_normalization"])
         head = mlp_parameter_count(
-            bottleneck_size + N_TRANSPORT_NN_INPUTS + 2,
+            bottleneck_size + n_features + 2,
             2 * N_RHO_POINTS + 2,
             model_init_config["nn_width"],
             model_init_config["nn_depth"],
@@ -148,7 +151,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
         model_type: str,
         model_init_config: dict,
         rhogrid: ArrayLike,
-        normalizer: FeatureNormalizer | None,
+        normalizer: InputNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictorCNN":
         conv_channels = model_init_config["conv_channels"]
@@ -170,7 +173,7 @@ class TransportPredictorCNN(TransportPredictorDataDriven):
         bottleneck = eqx.nn.Linear(encoded_size, bottleneck_size, key=key_bottleneck)
         head = eqx.nn.MLP(
             # The bottleneck, the features, and the ne and te peaks
-            in_size=bottleneck_size + N_TRANSPORT_NN_INPUTS + 2,
+            in_size=bottleneck_size + normalizer.n_features + 2,
             # +2 for the ne and te time scales
             out_size=2 * n_rho + 2,
             width_size=model_init_config["nn_width"],

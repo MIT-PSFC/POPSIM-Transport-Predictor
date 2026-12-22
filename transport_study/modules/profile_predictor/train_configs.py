@@ -1,10 +1,7 @@
 import copy
 from typing import Any
 
-from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
-    PROFILE_INPUT_VARS,
-)
+from transport_study.modules.profile_predictor.module import PROFILE_INPUT_VARS
 from transport_study.modules.profile_predictor.sciml_shape import ShapeType
 from transport_study.modules.trb_utils import ADAMW_DEFAULTS
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
@@ -47,7 +44,6 @@ PROFILE_PREDICTOR_SHAPE_INIT_CONFIG = {
         "n_shapes": 3,
         "nn_depth": 2,
         "nn_width": 16,
-        "in_size": N_NN_INPUTS,  # Dimensionless nn_inputs derived from the raw input_vars, includes log(nu_star)
         "prng_seed": 42,
     },
     "loss_config": {

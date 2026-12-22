@@ -1,18 +1,27 @@
 from typing import ClassVar
 
-from transport_study.orchestration.data_visualization import DataVisualizationBase
+from transport_study.orchestration.data_visualization import (
+    DataVisualizationBase,
+    stage_var_groups,
+)
+
+# The slots every dimensionless feature set shares
+_SHARED_PAIRS = [("q_star", "epsilon"), ("rho_star_percent", "log_nu_star"), ("triangularity_upper", "elongation_volumetric")]
+_ENGINEERING_PAIRS = [
+    ("ip_MA", "beta_n"),
+    ("geometric_axis_r", "minor_radius"),
+    ("n_e_line_average_1e20", "b_geo"),
+    ("triangularity_upper", "elongation_volumetric"),
+]
 
 
 class DataVisualization(DataVisualizationBase):
     STUDY_TYPE: ClassVar[str] = "profile_transfer"
-    # The profile models normalize the dimensionless nn_inputs, not the power balance inputs,
-    # so the physics plots show that feature space
+    # The profile models read no power, beta_n in place of the stored energy, and the triangularities
     FEATURE_SPACE: ClassVar[str] = "profile"
 
-    # Variable pairs to plot per (feature set, stat stage) of organize_data.normalize_domain:
-    # the raw inputs and the physics features without a stat stage, z-scored, and CORAL aligned.
-    # The physics pairs are nn_inputs slots, exactly the features the stat stage reads
-    # (a variable outside that set would change the transform of every other in a CORAL fit).
+    # Variable pairs to plot per feature set and stat stage (organize_data.normalize_domain),
+    # for the same sets and stages as in the power balance study
     VAR_GROUPS: ClassVar[dict[tuple[str, str], list[list[str]]]] = {
         ("raw", "none"): [
             ["ip_MA", "energy_mhd_MJ"],
@@ -20,22 +29,12 @@ class DataVisualization(DataVisualizationBase):
             ["n_e_line_average_1e20", "b_geo"],
             ["triangularity_upper", "elongation_volumetric"],
         ],
-        ("physics", "none"): [
-            ["beta_t_percent", "beta_n"],
-            ["q_star", "epsilon"],
-            ["f_G", "log_nu_star"],
-            ["triangularity_upper", "elongation_volumetric"],
-        ],
-        ("physics", "coral"): [
-            ["beta_t_percent_coral", "beta_n_coral"],
-            ["q_star_coral", "epsilon_coral"],
-            ["f_G_coral", "log_nu_star_coral"],
-            ["triangularity_upper_coral", "elongation_volumetric_coral"],
-        ],
-        ("physics", "zscore-local"): [
-            ["beta_t_percent_z", "beta_n_z"],
-            ["q_star_z", "epsilon_z"],
-            ["f_G_z", "log_nu_star_z"],
-            ["triangularity_upper_z", "elongation_volumetric_z"],
-        ],
+        **stage_var_groups("engineering", _ENGINEERING_PAIRS, ("zscore-local", "impute-local", "coral")),
+        **stage_var_groups(
+            "dimensionless-fgw",
+            [*_SHARED_PAIRS, ("beta_t_percent", "greenwald_fraction")],
+            ("none", "zscore-local", "impute-local", "coral"),
+        ),
+        **stage_var_groups("dimensionless-debye", [*_SHARED_PAIRS, ("beta_t_percent", "log_debye_length_over_minor_radius")], ("none",)),
+        **stage_var_groups("dimensionless-atomic", [*_SHARED_PAIRS, ("beta_t_percent", "log_temperature_over_rydberg")], ("none",)),
     }

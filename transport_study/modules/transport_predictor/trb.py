@@ -10,8 +10,8 @@ from popsim.ml import DataLoader, IntegralLoss, TrainRunBuilder
 from popsim.ml.eval import EvaluationSuite
 
 from transport_study import RADIAL_DIM
-from transport_study.config import config
 from transport_study.modules.model_types import config_with_fitted_widths
+from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.power_balance.module import FREEZABLE_SUBMODULES
 from transport_study.modules.power_balance.trb import NO_DECAY_FIELDS, PowerBalanceTRB
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
@@ -19,12 +19,12 @@ from transport_study.modules.transport_predictor.models import MODEL_CLASS_BY_TY
 from transport_study.modules.transport_predictor.module import (
     TransportPredictor,
     TransportPredictorEnv,
-    make_transport_nn_input_normalizer,
 )
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
     TimeAveragedLoss,
     chi_profile_loss,
+    device_names_by_idx,
     freshness_weight,
     get_time_dep_dataloaders,
     huber_profile_loss,
@@ -91,12 +91,15 @@ class TransportPredictorTRB(TrainRunBuilder):
         model_class = MODEL_CLASS_BY_TYPE[model_type]
         normalizer = None
         if model_class.NORMALIZES_INPUTS:
-            # Stat stage (CORAL or z-score) on the transport features
-            normalizer = make_transport_nn_input_normalizer(
+            normalizer = make_normalizer(
+                "transport",
                 build_config["data_normalization"],
+                build_config["stat_normalization"],
                 normalizer_fit_dataset(train_dl, build_config),
-                len(config.ds_source_to_idx),
+                device_names_by_idx(),
                 target_device_idx(),
+                build_config["prng_seed"],
+                build_config.get("stat_device_weights"),
             )
         submodules = _sciml_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])

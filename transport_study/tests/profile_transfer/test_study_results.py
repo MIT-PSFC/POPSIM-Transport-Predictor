@@ -45,6 +45,7 @@ class TestCmodToCmod:
                 "sciml-torax-gyrobohm",
                 "sciml-torax-qlknn",
             ],
+            data_normalization_methods=["dimensionless-fgw"],
             training_datasets=[
                 "exnihilo",
                 "cmod-low1",

@@ -18,18 +18,11 @@ from transport_study.modules.power_balance.sciml_taue import FREEZABLE_SUBMODULE
 from transport_study.modules.profile_predictor.models import (
     MODEL_CLASSES as PROFILE_CLASSES,
 )
-from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
-    make_nn_input_normalizer,
-)
 from transport_study.modules.profile_predictor.sciml_torax import (
     ProfilePredictorSciMLTorax,
 )
 from transport_study.modules.transport_predictor.models import (
     MODEL_CLASSES as TRANSPORT_CLASSES,
-)
-from transport_study.modules.transport_predictor.module import (
-    make_transport_nn_input_normalizer,
 )
 from transport_study.modules.transport_predictor.sciml_taue_shape import (
     TransportPredictorSciMLTaueShape,
@@ -65,7 +58,7 @@ def _leaf_count(leaves) -> int:
 def _sized_model_init_config(model_class, model_type: str, case_axes: dict) -> dict:
     defaults = model_class.model_init_defaults(model_type)
     sizes = {name: value for name, value in NETWORK_SIZES.items() if name in defaults}
-    return {**defaults, **sizes, "in_size": N_NN_INPUTS, **case_axes}
+    return {**defaults, **sizes, **case_axes}
 
 
 @pytest.mark.parametrize("feature_set", COUNTED_FEATURE_SETS)
@@ -76,7 +69,7 @@ def test_power_balance_count_equals_trained_leaves_of_built_model(model_class, m
     if multiobjective and not model_class.MULTIOBJECTIVE_SIGNALS:
         pytest.skip("no multiobjective case of this class")
     small_config = {"nn_width": 2, "nn_depth": 1, "prng_seed": 0}
-    normalizer = make_normalizer(feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
     submodules = None
     if model_class.TAKES_SUBMODULES:
         p_oh = OhmicPower.init("p_oh", small_config, normalizer)
@@ -104,45 +97,51 @@ def test_component_count_equals_network_of_built_model(component_class, feature_
         "prng_seed": 0,
         "data_normalization": feature_set,
     }
-    normalizer = make_normalizer(feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
     module = component_class.init(model_type, model_init_config, normalizer)
     trainable_count = component_class.trainable_parameter_count(model_type, model_init_config)
     leaf_count = _leaf_count(module.nn)
     assert trainable_count == leaf_count
 
 
+@pytest.mark.parametrize("feature_set", COUNTED_FEATURE_SETS)
 @pytest.mark.parametrize("freeze_shapes", [True, False])
 @pytest.mark.parametrize("model_class", [model_class for model_class in PROFILE_CLASSES if model_class not in TORAX_CLASSES])
-def test_profile_count_equals_trained_leaves_of_built_model(model_class, freeze_shapes):
+def test_profile_count_equals_trained_leaves_of_built_model(model_class, freeze_shapes, feature_set):
     """Count the leaves a model trains, the shape points included in a case that does not freeze them"""
     if not freeze_shapes and not model_class.HAS_SHAPES:
         pytest.skip("no shapes to train in this class")
-    normalizer = make_nn_input_normalizer("physics", None, 1, target_idx=0)
+    normalizer = make_normalizer("profile", feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
     for model_type in model_class.MODEL_TYPES:
-        model_init_config = _sized_model_init_config(model_class, model_type, {"freeze_shapes": freeze_shapes})
+        case_axes = {"freeze_shapes": freeze_shapes, "data_normalization": feature_set}
+        model_init_config = _sized_model_init_config(model_class, model_type, case_axes)
         module = model_class.init(model_type, model_init_config, RHO_GRID, normalizer, None)
         trained_leaves = module.trainable_leaves(False, model_init_config)
+        embedding_count = _leaf_count(normalizer.trainable_leaves())
         trainable_count = model_class.trainable_parameter_count(model_type, model_init_config)
         leaf_count = _leaf_count(trained_leaves)
-        assert trainable_count == leaf_count
+        assert trainable_count == leaf_count - embedding_count
 
 
+@pytest.mark.parametrize("feature_set", COUNTED_FEATURE_SETS)
 @pytest.mark.parametrize("multiobjective", [False, True])
 @pytest.mark.parametrize(
     "model_class",
     [model_class for model_class in TRANSPORT_CLASSES if model_class not in (*TORAX_CLASSES, TransportPredictorSciMLTaueShape)],
 )
-def test_transport_count_equals_trained_leaves_of_built_model(model_class, multiobjective):
+def test_transport_count_equals_trained_leaves_of_built_model(model_class, multiobjective, feature_set):
     if multiobjective and not model_class.MULTIOBJECTIVE_SIGNALS:
         pytest.skip("no multiobjective case of this class")
-    normalizer = make_transport_nn_input_normalizer("physics", None, 1, target_idx=0)
+    normalizer = make_normalizer("transport", feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
     for model_type in model_class.MODEL_TYPES:
-        model_init_config = _sized_model_init_config(model_class, model_type, {"multiobjective": multiobjective})
+        case_axes = {"multiobjective": multiobjective, "data_normalization": feature_set}
+        model_init_config = _sized_model_init_config(model_class, model_type, case_axes)
         module = model_class.init(model_type, model_init_config, RHO_GRID, normalizer, None)
         trained_leaves = module.trainable_leaves(False, [])
+        embedding_count = _leaf_count(normalizer.trainable_leaves())
         trainable_count = model_class.trainable_parameter_count(model_type, model_init_config)
         leaf_count = _leaf_count(trained_leaves)
-        assert trainable_count == leaf_count
+        assert trainable_count == leaf_count - embedding_count
 
 
 @pytest.mark.slow
@@ -150,13 +149,15 @@ def test_transport_count_equals_trained_leaves_of_built_model(model_class, multi
 def test_torax_count_equals_trained_leaves_of_built_model(model_class):
     """Build the real TORAX model of each family once, the count of the networks alone is covered above for every transport model"""
     model_type = "sciml-torax-constant"
+    feature_set = "dimensionless-fgw"
+    model_family = "transport"
+    trainable_argument: dict | list = []
     if model_class is ProfilePredictorSciMLTorax:
-        normalizer = make_nn_input_normalizer("physics", None, 1, target_idx=0)
-        trainable_argument: dict | list = {}
-    else:
-        normalizer = make_transport_nn_input_normalizer("physics", None, 1, target_idx=0)
-        trainable_argument = []
-    model_init_config = _sized_model_init_config(model_class, model_type, {"geometry_builder": "circular"})
+        model_family = "profile"
+        trainable_argument = {}
+    normalizer = make_normalizer(model_family, feature_set, "none", None, ("cmod",), target_idx=0, prng_seed=0)
+    case_axes = {"geometry_builder": "circular", "data_normalization": feature_set}
+    model_init_config = _sized_model_init_config(model_class, model_type, case_axes)
     module = model_class.init(model_type, model_init_config, RHO_GRID, normalizer, None)
     trained_leaves = module.trainable_leaves(False, trainable_argument)
     trainable_count = model_class.trainable_parameter_count(model_type, model_init_config)

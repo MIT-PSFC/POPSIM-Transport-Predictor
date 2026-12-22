@@ -4,7 +4,7 @@ A grid with one row per metric (combined chi, relative error, diverged fraction,
 and one column per shot stage (all, rampup, flattop, flattop ohmic, flattop aux, rampdown),
 each line the seed mean with the seed std as its error bar.
 Consumes the stage-resolved collected metrics (collected_stage_metrics.nc, dims case_idx x stage),
-over the transport case-grid fields (no data_normalization, plus geometry_builder and multiobjective).
+over the transport case-grid fields.
 The shot subset grid has the same rows and one column per shot subset, from the collected subsets item (collected_subsets_metrics.nc).
 """
 
@@ -24,9 +24,13 @@ from transport_study.orchestration.comparison_figures import (
     MODEL_SIZE_LABELS,
     MULTIOBJECTIVE_COLORS,
     MULTIOBJECTIVE_LABELS,
+    NORM_COLORS,
+    NORM_LABELS,
     ORDER_COLORS,
     ORDER_LABELS,
     STAGE_LABELS,
+    STAT_COLORS,
+    STAT_LABELS,
     SUBSET_LABELS,
     TD_COLORS,
     TD_LABELS,
@@ -54,6 +58,8 @@ LAYOUT = ComparisonLayout(
     grid_fields=(
         "model_type",
         "training_data",
+        "data_normalization",
+        "stat_normalization",
         "domain_adaptation",
         "freeze_submodules",
         "geometry_builder",
@@ -64,6 +70,8 @@ LAYOUT = ComparisonLayout(
     field_tokens={
         "model_type": "{}",
         "training_data": "td_{}",
+        "data_normalization": "norm_{}",
+        "stat_normalization": "stat_{}",
         "domain_adaptation": "da_{}",
         "freeze_submodules": "freeze_{}",
         "geometry_builder": "geom_{}",
@@ -74,6 +82,8 @@ LAYOUT = ComparisonLayout(
     value_labels={
         "model_type": MODEL_LABELS,
         "training_data": TD_LABELS,
+        "data_normalization": NORM_LABELS,
+        "stat_normalization": STAT_LABELS,
         "domain_adaptation": DA_LABELS,
         "multiobjective": MULTIOBJECTIVE_LABELS,
         "target_shot_order": ORDER_LABELS,
@@ -89,6 +99,9 @@ COMPARISON_FAMILIES = (
         "training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, joining_cases=(EXNIHILO_JOINING_CASES,)
     ),
     ComparisonFamily("model_comparison", "model_type", "Model comparison", MODEL_COLORS),
+    ComparisonFamily("data_normalization_comparison", "data_normalization", "Feature set comparison", NORM_COLORS),
+    # Only renders in a study that varies the stat stage
+    ComparisonFamily("stat_normalization_comparison", "stat_normalization", "Stat stage comparison", STAT_COLORS, min_series=2),
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
     # Without target shots every case takes the base order, so the other orders start at 1 target shot
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),

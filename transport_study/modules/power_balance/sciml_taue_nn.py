@@ -68,7 +68,7 @@ class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
     MODEL_TYPES: ClassVar[dict[str, str]] = {"sciml-taue-nn": "SciML tau_E NN"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the network under any feature set
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["power_balance"]}
 
     taue_predictor: TaueNN
     p_oh_predictor: OhmicPower
@@ -78,7 +78,7 @@ class PowerBalanceSciMLTaueNN(PowerBalanceSciMLTaue):
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         """Count the parameters of the tau_e network"""
-        n_features = network_input_count(model_init_config["data_normalization"])
+        n_features = network_input_count("power_balance", model_init_config["data_normalization"])
         return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod

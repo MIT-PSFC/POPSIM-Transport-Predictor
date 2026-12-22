@@ -9,48 +9,18 @@ import numpy as np
 import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeIndepModule
-from popsim.math_utils import safe_log
 from popsim.ml import DataLoader
 
 from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
 from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
-    FEATURE_STAT_STAGES,
-    FeatureNormalizer,
-    feature_fit_arrays,
-    flat_columns,
-    make_feature_normalizer,
+    MEASURED_INPUT_VARS,
+    InputNormalizer,
 )
-
-# Names of the nn_inputs slots, in order (see DerivedPlasmaParameters.shared_nn_inputs).
-# The data visualization plots these, so it shows exactly the feature space the models consume
-NN_INPUT_NAMES = (
-    "beta_t_percent",
-    "q_star",
-    "epsilon",
-    "f_G",
-    "beta_n",
-    "elongation_volumetric",
-    "triangularity_upper",
-    "triangularity_lower",
-    "log_nu_star",
-)
-# Size of the dimensionless nn_inputs feature vector every profile model consumes
-N_NN_INPUTS = len(NN_INPUT_NAMES)
 
 # Dataset variables a profile model takes as inputs
-PROFILE_INPUT_VARS = (
-    "ip_MA",
-    "b_geo",
-    "energy_mhd_MJ",
-    "n_e_line_average_1e20",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation_volumetric",
-    "triangularity_upper",
-    "triangularity_lower",
-)
+PROFILE_INPUT_VARS = (*MEASURED_INPUT_VARS["profile"], "energy_mhd_MJ")
 
 
 class DerivedPlasmaParameters:
@@ -81,26 +51,6 @@ class DerivedPlasmaParameters:
         """Single-fluid temperature estimate <p> / n_e [keV] of a stored energy, twice the temperature at T_e = T_i"""
         temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, self.n_e_line_average_1e20, self.volume_m3)
         return 2.0 * temperature_keV
-
-    def shared_nn_inputs(self, energy_mhd_MJ: ArrayLike) -> list[ArrayLike]:
-        """Dimensionless features of a stored energy, in the order of NN_INPUT_NAMES"""
-        volume_m3 = self.volume_m3
-        q_star = self.q_star
-        beta_t_percent = plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, self.b_geo)
-        beta_n = plasma_parameters.beta_n(energy_mhd_MJ, volume_m3, self.minor_radius, self.b_geo, self.ip_MA)
-        temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, self.n_e_line_average_1e20, volume_m3)
-        nu_star = plasma_parameters.nu_star(temperature_keV, self.n_e_line_average_1e20, q_star, self.geometric_axis_r, self.minor_radius)
-        return [
-            beta_t_percent,
-            q_star,
-            self.epsilon,
-            self.fGW,
-            beta_n,
-            self.elongation_volumetric,
-            self.triangularity_upper,
-            self.triangularity_lower,
-            safe_log(nu_star),
-        ]
 
 
 @chex.dataclass
@@ -134,38 +84,6 @@ class Inputs(DerivedPlasmaParameters):
             ds_source_idx=ds["ds_source_idx"].data,
             rho=rho,
         )
-
-    @property
-    def nn_inputs(self):
-        """(N_NN_INPUTS,) dimensionless features at the measured stored energy"""
-        features = self.shared_nn_inputs(self.energy_mhd_MJ)
-        return jnp.array(features)
-
-
-def nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
-    """(N, N_NN_INPUTS) matrix of the dimensionless nn_inputs over a flattened dataset (see flat_columns).
-
-    Shared by the normalizer fit and the data visualization,
-    so both see exactly the feature space the modules consume.
-    """
-    columns = flat_columns(ds, PROFILE_INPUT_VARS)
-    input_columns = dict(zip(PROFILE_INPUT_VARS, columns.T, strict=True))
-    # ds_source_idx and rho are unused by nn_inputs
-    inputs = Inputs(**input_columns, ds_source_idx=np.zeros(len(columns)), rho=jnp.zeros(1))
-    return np.asarray(inputs.nn_inputs).T
-
-
-def make_nn_input_normalizer(method: str, fit_ds: xr.Dataset | None, n_devices: int, target_idx: int) -> FeatureNormalizer:
-    """Build the per-device stat stage over the dimensionless nn_inputs.
-
-    method is one of FEATURE_NORMALIZATIONS, mapped to its stat stage.
-    Thin wrapper around normalization.make_feature_normalizer
-    (which holds the stage dispatch shared with the transport predictor),
-    so fit_ds None yields identity statistics with the correct pytree structure
-    for callers about to overwrite the buffers from a checkpoint.
-    """
-    fit_data = None if fit_ds is None else feature_fit_arrays(fit_ds, nn_input_matrix(fit_ds))
-    return make_feature_normalizer(FEATURE_STAT_STAGES[method], fit_data, n_devices, N_NN_INPUTS, target_idx)
 
 
 @chex.dataclass
@@ -215,10 +133,8 @@ class ProfilePredictor(TimeIndepModule, DeclaresModelTypes):
     BUILDS_GEOMETRY: ClassVar[bool] = False
 
     rhogrid: tuple = eqx.field(static=True)  # The rho grid on which the profiles are evaluated
-    # Per-device stat stage over the dimensionless nn_inputs
-    # Identity CORAL buffers when data_normalization is 'physics', fitted CORAL for 'physics-coral', fitted z-score for 'physics-zscore'
-    # Frozen like every normalizer, trainable_leaves never includes it
-    normalizer: FeatureNormalizer
+    # Network inputs at the measured stored energy, its statistics are frozen and only its device embedding trains
+    normalizer: InputNormalizer
 
     @classmethod
     def model_init_defaults(cls, model_type: str) -> dict:
@@ -228,7 +144,7 @@ class ProfilePredictor(TimeIndepModule, DeclaresModelTypes):
     @classmethod
     @abc.abstractmethod
     def init(
-        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: InputNormalizer, fit_dl: DataLoader | None
     ) -> "ProfilePredictor":
         """Build the model of model_type from its model init config
 
@@ -248,8 +164,9 @@ class ProfilePredictor(TimeIndepModule, DeclaresModelTypes):
         return [leaf for leaf in model_leaves if id(leaf) in ids_of_part_leaves]
 
     def trainable_leaves(self, transfer: bool, model_init_config: dict) -> list:
-        """Trainable leaves for the optimizer partition: every network, or the last layer of each in a transfer finetune
+        """Trainable leaves for the optimizer partition
 
+        Every network and the device embedding, or the last layer of each network alone in a transfer finetune.
         Never the normalizer statistics, which a transfer finetune keeps as restored from the pretrain checkpoint.
         model_init_config: holds the case axes a subclass with more trainable parts reads
         """
@@ -257,7 +174,8 @@ class ProfilePredictor(TimeIndepModule, DeclaresModelTypes):
         if transfer:
             last_layers = [network.layers[-1] for network in networks]
             return self.leaves_of(last_layers)
-        return self.leaves_of(list(networks))
+        embedding_leaves = self.normalizer.trainable_leaves()
+        return self.leaves_of([*networks, embedding_leaves])
 
     def assemble_profile_outputs(self, output_vector: Array, debug_info: dict | None = None) -> Outputs:
         """Outputs from an output vector laid out as scaled_profile_points reads it."""

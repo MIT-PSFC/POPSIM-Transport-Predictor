@@ -21,12 +21,14 @@ from transport_study.modules.model_types import (
     mlp_parameter_count,
     zeroed_linear,
 )
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import (
+    InputNormalizer,
+    network_input_count,
+)
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import TAU_REF_S
 from transport_study.modules.transport_predictor.module import (
     MEASURED_HISTORY_VARS,
-    N_TRANSPORT_NN_INPUTS,
     Inputs,
     Output,
     TransportPredictorDataDriven,
@@ -101,7 +103,7 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
         # The buffers hold history_buffer_len steps, most recent last: measured up to the first step of the sample, predicted after it
         # (buffer_len, 2 * n_rho) raw physical profiles [ne | te] up to the current step
         profiles: Array = discrete_no_save_field(default=None)
-        # (buffer_len, N_TRANSPORT_NN_INPUTS) normalized features of the steps before the current one, one step behind the profile rows:
+        # (buffer_len, network inputs) normalized features of the steps before the current one, one step behind the profile rows:
         # the features of the current step come from the inputs of the call
         feature_history: Array = discrete_no_save_field(default=None)
         # (buffer_len,) bool on the profile rows, False on a row that holds no step of the shot
@@ -165,7 +167,8 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         d_model = model_init_config["d_model"]
         num_profile_values = 2 * N_RHO_POINTS + 2
-        feature_embed = linear_parameter_count(N_TRANSPORT_NN_INPUTS, d_model)
+        n_features = network_input_count("transport", model_init_config["data_normalization"])
+        feature_embed = linear_parameter_count(n_features, d_model)
         profile_embed = linear_parameter_count(num_profile_values, d_model)
         pos_embed = model_init_config["history_len"] * d_model
         block = AttentionBlock.parameter_count(d_model)
@@ -179,7 +182,7 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
         model_type: str,
         model_init_config: dict,
         rhogrid: ArrayLike,
-        normalizer: FeatureNormalizer | None,
+        normalizer: InputNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictorTransformer":
         d_model = model_init_config["d_model"]
@@ -190,7 +193,7 @@ class TransportPredictorTransformer(TransportPredictorDataDriven):
         key_feat, key_prof, key_pos, key_block, key_head = jax.random.split(prng_key, 5)
         rhogrid_tuple = static_rhogrid(rhogrid)
         n_rho = len(rhogrid_tuple)
-        feature_embed = eqx.nn.Linear(N_TRANSPORT_NN_INPUTS, d_model, key=key_feat)
+        feature_embed = eqx.nn.Linear(normalizer.n_features, d_model, key=key_feat)
         # Peak-normalized [ne | te] rows plus their two peaks
         profile_embed = eqx.nn.Linear(2 * n_rho + 2, d_model, key=key_prof)
         # Small random init breaks slot symmetry when the buffer holds a constant history

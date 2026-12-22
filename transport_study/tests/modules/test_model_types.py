@@ -27,7 +27,7 @@ from transport_study.modules.transport_predictor.dd_transformer import (
 
 def test_instance_refuses_model_type_its_class_does_not_declare():
     model_init_config = {"nn_width": 4, "nn_depth": 1, "prng_seed": 0}
-    normalizer = make_normalizer("engineering", "none", None, ("cmod",), target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", "engineering", "none", None, ("cmod",), target_idx=0, prng_seed=0)
     module = PowerBalanceMLP.init("dd-mlp", model_init_config, normalizer, None)
     assert module.model_type == "dd-mlp"
     with pytest.raises(ValueError, match="not model type 'dd-transformer'"):
@@ -39,7 +39,7 @@ def test_instance_refuses_model_type_its_class_does_not_declare():
 def test_sized_widths_keep_proportions_at_scale_closest_to_target(parameter_count_target, closest_step_above):
     """Scale the three widths of the CNN together: each keeps its proportion to the others, and no other scale comes closer to the target"""
     base_widths = {"nn_width": 8, "bottleneck_size": 16, "conv_channels": 4}
-    model_init_config = {**TransportPredictorCNN.model_init_defaults("dd-cnn"), **base_widths}
+    model_init_config = {**TransportPredictorCNN.model_init_defaults("dd-cnn"), "data_normalization": "dimensionless-fgw", **base_widths}
     widths = sized_width_updates(TransportPredictorCNN, "dd-cnn", model_init_config, parameter_count_target)
     assert widths["conv_channels"] > CNN_WIDTH_FLOOR
     # Each width is rounded down to a whole unit
@@ -85,6 +85,7 @@ def test_narrow_head_on_wide_d_model_fitted_without_raising():
     model_init_config = {
         **TransportPredictorTransformer.model_init_defaults("dd-transformer"),
         "multiobjective": False,
+        "data_normalization": "dimensionless-fgw",
         "nn_width": 4,
         "d_model": 128,
     }
@@ -158,6 +159,7 @@ def test_width_beside_width_fit_entry_raises():
         "model_type": "dd-cnn",
         **TransportPredictorCNN.model_init_defaults("dd-cnn"),
         "multiobjective": False,
+        "data_normalization": "dimensionless-fgw",
     }
     reference_widths = {name: model_init_config[name] for name in TransportPredictorCNN.WIDTH_HYPERPARAMETERS}
     width_fit = {"parameter_count_target": 20_000.0, "reference_widths": reference_widths}

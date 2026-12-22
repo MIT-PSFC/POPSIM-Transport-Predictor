@@ -25,11 +25,7 @@ from transport_study.modules.normalization import (
     make_feature_normalizer,
     measured_feature_matrix,
 )
-from transport_study.modules.profile_predictor.module import (
-    NN_INPUT_NAMES,
-    PROFILE_INPUT_VARS,
-    nn_input_matrix,
-)
+from transport_study.modules.profile_predictor.module import PROFILE_INPUT_VARS
 from transport_study.orchestration.target_shots import (
     TargetSplit,
     target_shot_roles,
@@ -436,15 +432,14 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
     The dataset is modified in place and returned.
 
     feature_set: "raw" adds nothing, the variables stay in their working units and there is no stat stage.
-    Any other name is read in the feature space of the study:
-        - "power_balance": a feature set of normalization.FEATURE_SETS, at the measured stored energy and the auxiliary power
-        - "profile": "physics", the dimensionless nn_inputs of the profile predictor
-        - "transport": "physics", those slots with the beta-derived ones from the measured energy_mhd_MJ, plus paux_norm
-    A feature is a variable named for its slot, log_<slot> where a power balance network reads the slot through a logarithm.
+    Any other name is a feature set of normalization.FEATURE_SETS, at the measured stored energy.
+    A feature is a variable named for its slot, log_<slot> where a network reads the slot through a logarithm.
 
     stat_stage: a stage of normalization.STAT_STAGES, whose features are written with its suffix of STAT_STAGE_SUFFIXES.
     "none" writes the features as they are, a slot that already is a variable of the dataset is left alone.
     A global stage weighs every timeslice alike.
+
+    feature_space: the model family whose slots the feature set takes, one of normalization.MODEL_FAMILIES
     """
     if feature_set == "raw":
         if stat_stage != "none":
@@ -458,29 +453,9 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
     source_idx_da = xr.apply_ufunc(np.vectorize(lambda d: registry[str(d)]), ds.coords["ds_source"])
     source_idx = np.asarray(source_idx_da.broadcast_like(reference).values).ravel().astype(int)
 
-    feature_names: tuple[str, ...]
-    if feature_space == "power_balance":
-        if feature_set not in FEATURE_SET_SLOTS:
-            raise ValueError(f"Unknown feature set: {feature_set}")
-        feature_names = tuple(f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[feature_set])
-        feature_matrix = measured_feature_matrix(feature_set, ds)
-    elif feature_set != "physics":
-        raise ValueError(f"The {feature_space} feature space holds the physics features alone, got {feature_set}")
-    elif feature_space == "profile":
-        feature_names = NN_INPUT_NAMES
-        feature_matrix = nn_input_matrix(ds)
-    elif feature_space == "transport":
-        # Function-level import: the transport predictor module pulls in TORAX,
-        # and organize_data is imported by everything
-        from transport_study.modules.transport_predictor.module import (
-            TRANSPORT_NN_INPUT_NAMES,
-            transport_nn_input_matrix,
-        )
-
-        feature_names = TRANSPORT_NN_INPUT_NAMES
-        feature_matrix = transport_nn_input_matrix(ds)
-    else:
-        raise ValueError(f"Unknown feature space: {feature_space}")
+    slots = FEATURE_SET_SLOTS[feature_space][feature_set]
+    feature_names = tuple(f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in slots)
+    feature_matrix = measured_feature_matrix(feature_space, feature_set, ds)
 
     def _write_features(matrix: np.ndarray, suffix: str) -> None:
         for column_idx, name in enumerate(feature_names):

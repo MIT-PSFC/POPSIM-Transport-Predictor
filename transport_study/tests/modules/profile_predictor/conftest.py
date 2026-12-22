@@ -5,8 +5,7 @@ import pytest
 import xarray as xr
 
 from transport_study.config import RHO_GRID
-from transport_study.modules.normalization import CoralFeatureNormalizer
-from transport_study.modules.profile_predictor.module import N_NN_INPUTS
+from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.profile_predictor.sciml_torax import (
     ProfilePredictorSciMLTorax,
 )
@@ -72,7 +71,7 @@ def make_torax_module():
             model_init_config["torax_config"] = {**torax_config, "time_step_calculator": time_step_calculator}
         if n_solver_steps is not None:
             model_init_config["n_solver_steps"] = n_solver_steps
-        normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
+        normalizer = make_normalizer("profile", "dimensionless-fgw", "none", None, ("cmod",), target_idx=0, prng_seed=0)
         return ProfilePredictorSciMLTorax.init(model_type, model_init_config, RHO_GRID, normalizer, None)
 
     return _make

@@ -149,7 +149,7 @@ class PowerBalanceTransformer(PowerBalance):
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         d_model = model_init_config["d_model"]
-        n_features = network_input_count(model_init_config["data_normalization"])
+        n_features = network_input_count("power_balance", model_init_config["data_normalization"])
         feature_embed = linear_parameter_count(n_features, d_model)
         pos_embed = model_init_config["history_len"] * d_model
         block = AttentionBlock.parameter_count(d_model)

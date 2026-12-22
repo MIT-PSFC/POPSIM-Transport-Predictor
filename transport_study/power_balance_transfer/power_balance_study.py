@@ -14,12 +14,7 @@ from pydantic import Field, field_validator
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
-from transport_study.modules.normalization import (
-    EMBEDDING_FEATURE_SET,
-    FEATURE_SETS,
-    NORM_INPUT_VARS,
-    STAT_STAGES,
-)
+from transport_study.modules.normalization import NORM_INPUT_VARS
 from transport_study.modules.power_balance.models import (
     COMPONENT_CLASS_BY_TYPE,
     COMPONENT_MODEL_TYPES,
@@ -252,10 +247,6 @@ class PowerBalanceStudy(Study):
     class Config(CaseGridConfig):
         # The different cases being compared in this study
         model_types: Annotated[tuple[str, ...], CaseAxis("model_type")] = Field(default_factory=lambda: MODEL_TYPES)
-        # Feature sets of the network inputs (normalization.FEATURE_SETS)
-        data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = Field(default_factory=lambda: FEATURE_SETS)
-        # Stat stages applied to the feature vector (normalization.STAT_STAGES)
-        stat_normalization_methods: Annotated[tuple[str, ...], CaseAxis("stat_normalization")] = Field(default_factory=lambda: ("none",))
         freeze_submodules_options: Annotated[tuple[bool, ...], CaseAxis("freeze_submodules")] = Field(default_factory=lambda: (False,))
         multiobjective_options: Annotated[tuple[bool, ...], CaseAxis("multiobjective")] = Field(default_factory=lambda: (False,))
         dedicated_p_rad_options: Annotated[tuple[bool, ...], CaseAxis("dedicated_p_rad")] = Field(default_factory=lambda: (True,))
@@ -277,19 +268,13 @@ class PowerBalanceStudy(Study):
         # Epochs over which the predicted part of a gtf start rises from 0 to its share
         gtf_ramp_epochs: int = Field(default=20, ge=1)
         # Hyperparameter tuning case configuration
-        # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
-        hyperparam_data_normalization: str = "dimensionless-fgw"
-        hyperparam_stat_normalization: str = "none"
+        # (the hyperparam fields of the shared axes live on CaseGridConfig)
         hyperparam_freeze_submodules: bool = False
         hyperparam_multiobjective: bool = False
         hyperparam_dedicated_p_rad: bool = True
 
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(STUDY_MODEL_TYPES),
-            "data_normalization_methods": FEATURE_SETS,
-            "hyperparam_data_normalization": FEATURE_SETS,
-            "stat_normalization_methods": STAT_STAGES,
-            "hyperparam_stat_normalization": STAT_STAGES,
             "horizon_methods": HORIZON_METHODS,
         }
 
@@ -328,26 +313,10 @@ class PowerBalanceStudy(Study):
         - dd-transformer: one attention block over the input features of the recent steps
         - p_oh / p_rad: the submodule predictors, prereq cases of the sciml-taue-* types alone
 
-        data_normalization: the feature set the networks of the model read and the tau_e scaling laws are written in
-        (normalization.FEATURE_SETS), which also sets the unit of what they predict
-        - engineering: Ip, the stored energy, and the rest in their working units, predictions in physical units
-        - dimensionless-<eighth input>: q_star, epsilon, the elongation, rho*, nu*, beta_t, the heating rate per Bohm time,
-          and one more input, predictions in units of the Bohm time
-            - dimensionless-fgw / dimensionless-debye / dimensionless-atomic: a dimensional parameter,
-              the Greenwald fraction, lambda_D / a, or T / E_R
-            - dimensionless-zero: always 0, so its networks have the size of those of the other sets
-            - dimensionless-embedding: a number a small trained network gives each device, which has no transfer cases
+        data_normalization also sets the unit of what the networks predict, tau_B dln(W)/dt under a dimensionless set,
+        and the variables the tau_e scaling laws are written in.
 
-        stat_normalization: the stage applied to the feature vector of every network (normalization.STAT_STAGES),
-        fitted on the training data only.
-        The tau_e scaling laws take their factors without it, the network blending them reads its features with it.
-        Named stat_<stage> unless none
-        - none: the features as they are
-        - zscore-local: per-device zero mean and unit variance
-        - zscore-global: zero mean and unit variance over every training device together
-        - impute-local: per-device shift by the 10th percentile and scale by the median standard deviation within a shot
-        - impute-global: the same two statistics over every training device together
-        - coral: per-device covariance alignment to the target device (https://arxiv.org/abs/1612.01939)
+        stat_normalization reaches the network that blends the scaling laws, while the laws take their factors without it.
 
         freeze_submodules: whether the sciml-taue-* types keep their p_oh / p_rad submodules fixed in joint training,
         the alternative letting them drift from the measured powers toward a better Wtot
@@ -385,8 +354,6 @@ class PowerBalanceStudy(Study):
         Pinned to 0 outside the gtf method, named coin_<probability> unless 0
         """
 
-        data_normalization: str
-        stat_normalization: str
         freeze_submodules: bool
         multiobjective: bool
         dedicated_p_rad: bool
@@ -396,12 +363,10 @@ class PowerBalanceStudy(Study):
         gtf_alpha_coin: float
 
         VALID_MODEL_TYPES = STUDY_MODEL_TYPES
-        # No stat stage, unfrozen submodules, single-objective training, a dedicated P_rad, a measured start,
+        # Unfrozen submodules, single-objective training, a dedicated P_rad, a measured start,
         # the base noise width, and no coin are the defaults,
         # so only the others show in the name
         STR_TOKEN_FIELDS = (
-            ("norm_", "data_normalization"),
-            ("stat_", "stat_normalization", "none"),
             ("freeze_", "freeze_submodules", False),
             ("mo_", "multiobjective", False),
             ("prad_", "dedicated_p_rad", True),
@@ -445,22 +410,22 @@ class PowerBalanceStudy(Study):
             self.start_noise_width = float(start_noise_width)
             self.gtf_alpha_blend = float(gtf_alpha_blend)
             self.gtf_alpha_coin = float(gtf_alpha_coin)
-            self.data_normalization = data_normalization
-            self.stat_normalization = stat_normalization
             self.freeze_submodules = freeze_submodules
             self.multiobjective = multiobjective
             self.dedicated_p_rad = dedicated_p_rad
-            self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
-
-        def stat_stage(self) -> str:
-            return self.stat_normalization
+            self.init_common(
+                model_type,
+                training_data,
+                data_normalization,
+                stat_normalization,
+                domain_adaptation,
+                num_target_shots,
+                target_shot_order,
+                model_size,
+            )
 
         def validate(self):
             super().validate()
-            if self.data_normalization not in FEATURE_SETS:
-                raise ValueError(f"Unknown feature set: {self.data_normalization}")
-            if self.stat_normalization not in STAT_STAGES:
-                raise ValueError(f"Unknown stat stage: {self.stat_normalization}")
             if self.horizon_method not in HORIZON_METHODS:
                 raise ValueError(f"Unknown horizon method: {self.horizon_method}")
             if not self.start_noise_width > 0:
@@ -481,23 +446,6 @@ class PowerBalanceStudy(Study):
                 "gtf_alpha_blend": BASE_GTF_ALPHA_BLEND,
                 "gtf_alpha_coin": BASE_GTF_ALPHA_COIN,
             }
-
-        def is_impossible(self) -> bool:
-            # CORAL is the identity without target shots to align to,
-            # so a case trained on the sources alone is a duplicate of the one without a stat stage
-            source_only = self.domain_adaptation is None and not self.training_data.exnihilo
-            duplicates_no_stat_stage = source_only and self.stat_normalization == "coral"
-            # The hyperparam case stays, every other case is built on it
-            if duplicates_no_stat_stage and not self.is_hyperparam_case():
-                return True
-            # The embedding of a target device in no training sample keeps its random start:
-            # at 0 target shots, and in a pretrain twin, which hands that number to its finetune
-            if self.data_normalization == EMBEDDING_FEATURE_SET:
-                pretrains_without_target = self.domain_adaptation in ("transfer", "transfer_pretrain")
-                scores_unseen_target = self.domain_adaptation is not None and self.num_target_shots == 0
-                if pretrains_without_target or scores_unseen_target:
-                    return True
-            return super().is_impossible()
 
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:

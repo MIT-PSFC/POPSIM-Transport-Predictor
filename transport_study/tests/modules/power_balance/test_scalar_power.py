@@ -34,7 +34,7 @@ def _inputs() -> InputNormalizer.Inputs:
 
 def _module_with_constant_output(module_cls, model_type: str):
     """A small module whose last layer has zero weights, so its last bias is the network output"""
-    normalizer = make_normalizer("dimensionless-fgw", "none", None, ("cmod",), target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", "dimensionless-fgw", "none", None, ("cmod",), target_idx=0, prng_seed=0)
     module = module_cls.init(model_type, {"nn_width": 4, "nn_depth": 1, "prng_seed": 0}, normalizer)
     zero_weights = jnp.zeros_like(module.nn.layers[-1].weight)
     return eqx.tree_at(lambda m: m.nn.layers[-1].weight, module, zero_weights)

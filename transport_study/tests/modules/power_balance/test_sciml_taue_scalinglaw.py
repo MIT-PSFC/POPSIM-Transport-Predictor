@@ -13,9 +13,9 @@ from matplotlib.ticker import NullFormatter
 from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
     BOHM_FEATURE_SETS,
-    DIMENSIONAL_SLOTS,
     EMBEDDING_FEATURE_SET,
     FEATURE_SET_SLOTS,
+    IGNORABLE_SLOTS,
     InputNormalizer,
     network_input_count,
 )
@@ -85,7 +85,7 @@ DEVICE_RANGES = {
 }
 N_PLASMAS_PER_DEVICE = 200
 # The sets whose laws hold the 7 dimensionless factors alone.
-# The 8 factors of a set of DIMENSIONAL_SLOTS span the 8 engineering variables
+# The 8 factors of a set of IGNORABLE_SLOTS span the 8 engineering variables
 SEVEN_FACTOR_SETS = ("dimensionless-zero", EMBEDDING_FEATURE_SET)
 
 
@@ -111,7 +111,7 @@ def _predict(feature_set: str, plasma: dict) -> TauePredictorOutputs:
     """Untrained prediction at one plasma, whose blend network reads zero features"""
     predictor = _untrained_predictor(feature_set)
     inputs = _law_inputs(plasma)
-    no_features = jnp.zeros(network_input_count(feature_set))
+    no_features = jnp.zeros(network_input_count("power_balance", feature_set))
     return predictor(inputs, 0.0, plasma["energy_mhd_MJ"], no_features)
 
 
@@ -159,7 +159,7 @@ def test_confinement_laws_match_published_units():
     iter89p_s = 0.048 * ISOTOPE_MASS**0.5 * IP_MA**0.85 * R0_M**1.2 * A_MINOR_M**0.3 * KAPPA**0.5 * NE20**0.1 * B0_T**0.2 * p_abs_mw**-0.5
 
     predictor = _untrained_predictor("engineering")
-    no_features = jnp.zeros(len(FEATURE_SET_SLOTS["engineering"]))
+    no_features = jnp.zeros(len(FEATURE_SET_SLOTS["power_balance"]["engineering"]))
     inputs = InputNormalizer.Inputs(
         ip_MA=IP_MA,
         b_geo=B0_T,
@@ -179,7 +179,7 @@ def test_confinement_laws_match_published_units():
 
 
 @pytest.mark.parametrize("device", DEVICE_RANGES)
-@pytest.mark.parametrize("feature_set", DIMENSIONAL_SLOTS)
+@pytest.mark.parametrize("feature_set", IGNORABLE_SLOTS)
 def test_eight_factor_laws_equal_published_laws_up_to_coulomb_logarithm(feature_set, device):
     """The converted laws differ from the published ones by (ln Lambda / ln Lambda_ref)^alpha_nu alone, at most 3 percent"""
     plasmas = _random_plasmas(device)
@@ -213,7 +213,7 @@ def test_blend_network_starts_at_equal_weights_and_learns_from_every_device():
         output = predictor(inputs, 0.0, plasma["energy_mhd_MJ"], no_features)
         return output.taue_pred
 
-    no_features = jnp.zeros(len(FEATURE_SET_SLOTS["dimensionless-fgw"]))
+    no_features = jnp.zeros(len(FEATURE_SET_SLOTS["power_balance"]["dimensionless-fgw"]))
     predictor = _untrained_predictor("dimensionless-fgw")
     for device, ranges in DEVICE_RANGES.items():
         plasma = {slot: (low * high) ** 0.5 for slot, (low, high) in ranges.items()}
@@ -232,7 +232,7 @@ def test_blend_network_starts_at_equal_weights_and_learns_from_every_device():
 def test_converted_laws_against_published_laws_figure():
     """Plot the untrained tau_E of each Bohm set over that of the published laws, for random plasmas of every device
 
-    The sets with a dimensional slot stay within the Coulomb logarithm of 1.
+    The sets with an ignorable parameter stay within the Coulomb logarithm of 1.
     The sets of the 7 dimensionless factors leave out the exponent of R_geo, so a device sits off 1 by its size.
     """
     laws = {"taue_lmode": "ITER89-P", "taue_hmode": "IPB98(y,2)"}

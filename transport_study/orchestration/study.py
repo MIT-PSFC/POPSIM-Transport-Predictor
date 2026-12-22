@@ -57,8 +57,11 @@ from transport_study.modules.model_types import (
     sized_width_updates,
 )
 from transport_study.modules.normalization import (
+    EMBEDDING_FEATURE_SET,
+    FEATURE_SETS,
     FITTED_STAT_STAGES,
     GLOBAL_STAT_STAGES,
+    STAT_STAGES,
 )
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
@@ -491,6 +494,10 @@ class CaseGridConfig(StudyConfig):
     )
     # Case-grid axes shared by every study of this shape
     training_datasets: Annotated[tuple[TrainingData, ...], CaseAxis("training_data")]
+    # Feature sets of the network inputs (normalization.FEATURE_SETS)
+    data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = FEATURE_SETS
+    # Stat stages applied to the feature vector (normalization.STAT_STAGES)
+    stat_normalization_methods: Annotated[tuple[str, ...], CaseAxis("stat_normalization")] = ("none",)
     domain_adaptation_methods: Annotated[tuple[str | None, ...], CaseAxis("domain_adaptation")] = DOMAIN_ADAPTATION_METHODS
     # The orders a case adds its target training shots in, see orchestration/target_shots.py
     target_shot_orders: Annotated[tuple[str, ...], CaseAxis("target_shot_order")] = (BASE_TARGET_SHOT_ORDER,)
@@ -499,6 +506,8 @@ class CaseGridConfig(StudyConfig):
     # A case grid always splits its target
     target_pivot_shot: int
     # Hyperparameter tuning case axes shared by every study of this shape
+    hyperparam_data_normalization: str = "dimensionless-fgw"
+    hyperparam_stat_normalization: str = "none"
     hyperparam_domain_adaptation: str | None = None
     hyperparam_num_target_shots: int = HYPERPARAM_TARGET_SHOTS
     # Optional dict of dataset fractions to use during domain adaptation, only used if domain_adaptation includes "weighted"
@@ -511,7 +520,14 @@ class CaseGridConfig(StudyConfig):
     # Field name -> its valid values.
     # A tuple field must hold valid values only, a dict field valid keys only, a scalar field must be one.
     # The choices of every class in the hierarchy apply, a subclass adds its own (model_type_field_choices among them)
-    FIELD_CHOICES: ClassVar[dict[str, tuple]] = {"target_shot_orders": TARGET_SHOT_ORDERS, "model_sizes": MODEL_SIZES}
+    FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
+        "data_normalization_methods": FEATURE_SETS,
+        "hyperparam_data_normalization": FEATURE_SETS,
+        "stat_normalization_methods": STAT_STAGES,
+        "hyperparam_stat_normalization": STAT_STAGES,
+        "target_shot_orders": TARGET_SHOT_ORDERS,
+        "model_sizes": MODEL_SIZES,
+    }
 
     @model_validator(mode="after")
     def _validate_field_choices(self):
@@ -645,6 +661,25 @@ class Study:
         - device names from config.dataset_paths joined by _, e.g. cmod_tcv, never the target
         - exnihilo: no historic data, the target's training shots alone
 
+        data_normalization: the feature set the networks of the model read (normalization.FEATURE_SET_SLOTS of its model family)
+        - engineering: the measured inputs in their working units, and the stored energy (beta_n in the profile family)
+        - dimensionless-<last input>: q_star, epsilon, the elongation, rho*, nu*, beta_t, the heating rate per Bohm time,
+          and one more input
+            - dimensionless-fgw / dimensionless-debye / dimensionless-atomic: an ignorable parameter in the sense of Luce et al. 2008,
+              the Greenwald fraction, lambda_D / a, or T / E_R
+            - dimensionless-zero: always 0, so its networks have the size of those of the other sets
+            - dimensionless-embedding: a number a small trained network gives each device, which has no transfer cases
+        The profile and transport families add the two triangularities to every set, and the profile family reads no power
+
+        stat_normalization: the stage applied to the feature vector of every network (normalization.STAT_STAGES),
+        fitted on the training data only, named stat_<stage> unless none
+        - none: the features as they are
+        - zscore-local: per-device zero mean and unit variance
+        - zscore-global: zero mean and unit variance over every training device together
+        - impute-local: per-device shift by the 10th percentile and scale by the median standard deviation within a shot
+        - impute-global: the same two statistics over every training device together
+        - coral: per-device covariance alignment to the target device (https://arxiv.org/abs/1612.01939)
+
         domain_adaptation: how the target device enters training
         - none: train and test on the source devices alone, the hyperparam and baseline cases
         - weighted: the target training shots added with the device weights of make_weighted_device_weights
@@ -667,6 +702,8 @@ class Study:
 
         model_type: str
         training_data: TrainingData
+        data_normalization: str
+        stat_normalization: str
         # None, weighted, addition, transfer, or transfer_pretrain
         # (transfer_pretrain is never a case-grid axis value, it arises only as the
         # pretrain prereq of a transfer case, see transfer_pretrain_case)
@@ -683,7 +720,7 @@ class Study:
         # Model types accepted by validate
         VALID_MODEL_TYPES: ClassVar[tuple[str, ...]] = ()
         # (prefix, field name) or (prefix, field name, suppress_value) tokens
-        # between the td_ and targ_ tokens of str(case). The 3-tuple form
+        # between the norm_ / stat_ and targ_ tokens of str(case). The 3-tuple form
         # omits the token entirely when the field holds suppress_value, so a
         # new axis whose default reproduces old behavior can be added without
         # renaming every existing case (see ProfileStudy.Case.geometry_builder)
@@ -691,12 +728,24 @@ class Study:
         # Per-case fields with a config.hyperparam_<name> counterpart
         HYPERPARAM_FIELDS: ClassVar[tuple[str, ...]] = ()
 
-        def init_common(self, model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size):
+        def init_common(
+            self,
+            model_type: str,
+            training_data: TrainingData | str,
+            data_normalization: str,
+            stat_normalization: str,
+            domain_adaptation: str | None,
+            num_target_shots: int,
+            target_shot_order: str,
+            model_size: str,
+        ):
             """Shared between every subclass __init__: parse, validate, build prereqs."""
             if isinstance(training_data, str):
                 training_data = parse_training_data(training_data, dict(config.dataset_paths), config.target_device)
             self.model_type = model_type
             self.training_data = training_data
+            self.data_normalization = data_normalization
+            self.stat_normalization = stat_normalization
             self.domain_adaptation = domain_adaptation
             self.num_target_shots = num_target_shots
             self.target_shot_order = target_shot_order
@@ -712,6 +761,10 @@ class Study:
         def validate(self):
             if self.model_type not in self.VALID_MODEL_TYPES:
                 raise ValueError(f"Unknown model type: {self.model_type}")
+            if self.data_normalization not in FEATURE_SETS:
+                raise ValueError(f"Unknown feature set: {self.data_normalization}")
+            if self.stat_normalization not in STAT_STAGES:
+                raise ValueError(f"Unknown stat stage: {self.stat_normalization}")
             if self.num_target_shots < 0:
                 raise ValueError(f"num_target_shots must be >= 0, got {self.num_target_shots}")
             if self.target_shot_order not in TARGET_SHOT_ORDERS:
@@ -764,10 +817,6 @@ class Study:
                 restored.append(self.transfer_pretrain_case())
             return restored
 
-        def stat_stage(self) -> str:
-            """Stat stage (normalization.STAT_STAGES) applied to the network inputs of this case"""
-            return "none"
-
         @property
         def trains_on_target_only(self) -> bool:
             """True in the target-only stage, a transfer finetune or an exnihilo case, which trains on the target shots alone"""
@@ -787,7 +836,7 @@ class Study:
             Without a stat stage there is nothing to fit,
             so all those transfer cases share one twin at HYPERPARAM_TARGET_SHOTS.
             """
-            if self.stat_stage() in FITTED_STAT_STAGES:
+            if self.stat_normalization in FITTED_STAT_STAGES:
                 return self.replace(domain_adaptation="transfer_pretrain")
             return self.replace(
                 domain_adaptation="transfer_pretrain",
@@ -847,6 +896,42 @@ class Study:
                 pinned["target_shot_order"] = BASE_TARGET_SHOT_ORDER
             return pinned
 
+        def _normalization_impossible(self) -> bool:
+            """True for a case whose feature set or stat stage cannot be fitted on its data, or repeats another case"""
+            # On the target alone CORAL is a duplicate of the case without a stat stage,
+            # since it aligns every other device to the target, which keeps the identity,
+            # and a global stage is a duplicate of its local one
+            if self.training_data.exnihilo and self.stat_normalization in (*GLOBAL_STAT_STAGES, "coral"):
+                return True
+
+            # CORAL is the identity without target shots to align to,
+            # so a case trained on the sources alone is a duplicate of the one without a stat stage.
+            # The hyperparam case stays, every other case is built on it
+            source_only = self.domain_adaptation is None and not self.training_data.exnihilo
+            if source_only and self.stat_normalization == "coral" and not self.is_hyperparam_case():
+                return True
+
+            # The embedding of a target device in no training sample keeps its random start:
+            # at 0 target shots, and in a pretrain twin, which hands that number to its finetune
+            if self.data_normalization == EMBEDDING_FEATURE_SET:
+                pretrains_without_target = self.domain_adaptation in ("transfer", "transfer_pretrain")
+                scores_unseen_target = self.domain_adaptation is not None and self.num_target_shots == 0
+                if pretrains_without_target or scores_unseen_target:
+                    return True
+
+            # No transfer case runs under a global stage, so neither does its pretrain twin
+            if self.domain_adaptation in ("transfer", "transfer_pretrain") and self.stat_normalization in GLOBAL_STAT_STAGES:
+                return True
+
+            # A stage fitted per device fits nothing of a target it never saw:
+            # a local shift and scale leaves the target as it is beside normalized sources,
+            # and CORAL falls back to the identity on every device, a duplicate of the case without a stat stage.
+            # That covers the pretrain twins of a fitted stage too, a twin without one runs at HYPERPARAM_TARGET_SHOTS (see transfer_pretrain_case).
+            # The da None cases train and score on the sources alone, so their local stages are well-posed and they stay,
+            # and a global stage applies the statistics of the sources to a target it never saw
+            stage_fits_each_device = self.stat_normalization in FITTED_STAT_STAGES and self.stat_normalization not in GLOBAL_STAT_STAGES
+            return self.domain_adaptation is not None and self.num_target_shots == 0 and stage_fits_each_device
+
         def is_impossible(self) -> bool:
             """Some cases don't make sense to run. Mark those cases as impossible and raise an error if we try to run them."""
             # Can't do transfer learning or training from nothing with 0 target shots.
@@ -857,31 +942,16 @@ class Study:
             if self.training_data.exnihilo and self.domain_adaptation is not None:
                 return True
 
-            # On the target alone CORAL is a duplicate of the case without a stat stage,
-            # since it aligns every other device to the target, which keeps the identity,
-            # and a global stage is a duplicate of its local one
-            if self.training_data.exnihilo and self.stat_stage() in (*GLOBAL_STAT_STAGES, "coral"):
-                return True
-
-            # No transfer case runs under a global stage, so neither does its pretrain twin
-            if self.domain_adaptation in ("transfer", "transfer_pretrain") and self.stat_stage() in GLOBAL_STAT_STAGES:
-                return True
-
-            # A stage fitted per device fits nothing of a target it never saw:
-            # a local shift and scale leaves the target as it is beside normalized sources,
-            # and CORAL falls back to the identity on every device, a duplicate of the case without a stat stage.
-            # That covers the pretrain twins of a fitted stage too, a twin without one runs at HYPERPARAM_TARGET_SHOTS (see transfer_pretrain_case).
-            # The da None cases train and score on the sources alone, so their local stages are well-posed and they stay,
-            # and a global stage applies the statistics of the sources to a target it never saw
-            stage_fits_each_device = self.stat_stage() in FITTED_STAT_STAGES and self.stat_stage() not in GLOBAL_STAT_STAGES
-            if self.domain_adaptation is not None and self.num_target_shots == 0 and stage_fits_each_device:
+            if self._normalization_impossible():
                 return True
 
             # A case built on an impossible prereq can never run either
             return any(prereq.is_impossible() for prereq in self.prereqs or ())
 
         def __str__(self):
-            parts = [f"case.{self.model_type}", f"td_{self.training_data}"]
+            parts = [f"case.{self.model_type}", f"td_{self.training_data}", f"norm_{self.data_normalization}"]
+            if self.stat_normalization != "none":
+                parts.append(f"stat_{self.stat_normalization}")
             for token in self.STR_TOKEN_FIELDS:
                 prefix, field_name = token[0], token[1]
                 value = getattr(self, field_name)
@@ -1416,7 +1486,7 @@ class Study:
             data_trb = get_data_train_run_builder_class(spec.train_run_builder, spec.dataloader_config)
             device_weights = self.make_weighted_device_weights(case, data_trb.STUDY_TYPE)
             loss_config["device_weights"] = device_weights
-            if case.stat_stage() in GLOBAL_STAT_STAGES:
+            if case.stat_normalization in GLOBAL_STAT_STAGES:
                 # The statistics of a global stage weigh each timeslice as the loss does
                 spec.model_init_config["stat_device_weights"] = dict(device_weights)
         if self.CHI_VALIDATION_LOSS:

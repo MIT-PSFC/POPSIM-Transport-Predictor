@@ -65,7 +65,7 @@ def make_transformer(
         **SMALL_NN_CONFIG,
         "multiobjective": multiobjective,
     }
-    normalizer = make_normalizer(feature_set, "zscore-local", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", feature_set, "zscore-local", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     transformer = PowerBalanceTransformer.init("dd-transformer", model_init_config, normalizer, None)
     if not random_head:
         return transformer
@@ -94,7 +94,7 @@ def transformer_observations(history_valid: np.ndarray, energy_mhd_MJ: float = 0
 
 
 def make_submodules(feature_set: str = "engineering") -> tuple[OhmicPower, RadiatedPower]:
-    normalizer = make_normalizer(feature_set, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", feature_set, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     p_oh = OhmicPower.init("p_oh", {**SMALL_NN_CONFIG, "prng_seed": 1}, normalizer)
     p_rad = RadiatedPower.init("p_rad", {**SMALL_NN_CONFIG, "prng_seed": 2}, normalizer)
     return p_oh, p_rad

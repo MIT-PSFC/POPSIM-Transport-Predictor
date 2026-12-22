@@ -52,6 +52,7 @@ class ScalarPowerTRB(TrainRunBuilder):
         model_init_config = config_with_fitted_widths(cls.MODULE_CLS, model_init_config)
         build_config = module_build_config(model_init_config)
         normalizer = make_normalizer(
+            "power_balance",
             model_init_config["data_normalization"],
             model_init_config["stat_normalization"],
             normalizer_fit_dataset(train_dl, build_config),

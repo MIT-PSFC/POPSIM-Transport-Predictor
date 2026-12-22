@@ -37,7 +37,7 @@ class OhmicPower(TimeIndepModule, DeclaresModelTypes):
     MODEL_TYPES: ClassVar[dict[str, str]] = {"p_oh": "P_oh component"}
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the network under any feature set
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["power_balance"]}
 
     nn: eqx.Module
     normalizer: InputNormalizer
@@ -73,7 +73,7 @@ class OhmicPower(TimeIndepModule, DeclaresModelTypes):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
-        n_features = network_input_count(model_init_config["data_normalization"])
+        n_features = network_input_count("power_balance", model_init_config["data_normalization"])
         return mlp_parameter_count(n_features, 1, model_init_config["nn_width"], model_init_config["nn_depth"])
 
     @classmethod

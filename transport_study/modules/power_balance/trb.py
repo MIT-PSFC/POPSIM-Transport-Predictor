@@ -95,6 +95,7 @@ class PowerBalanceTRB(TrainRunBuilder):
         model_type = build_config["model_type"]
         model_class = MODEL_CLASS_BY_TYPE[model_type]
         normalizer = make_normalizer(
+            "power_balance",
             build_config["data_normalization"],
             build_config["stat_normalization"],
             normalizer_fit_dataset(train_dl, build_config),

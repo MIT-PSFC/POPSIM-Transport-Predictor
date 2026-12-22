@@ -16,7 +16,7 @@ from transport_study.modules.model_types import (
     linear_parameter_count,
     zeroed_linear,
 )
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import InputNormalizer
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.reservoir_weights import (
     scaled_to_spectral_radius,
@@ -24,7 +24,6 @@ from transport_study.modules.reservoir_weights import (
 )
 from transport_study.modules.transport_predictor.module import (
     MEASURED_HISTORY_VARS,
-    N_TRANSPORT_NN_INPUTS,
     Inputs,
     Output,
     TransportPredictorDataDriven,
@@ -49,7 +48,8 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
     Every row of the recurrent weights holds RESERVOIR_ROW_NONZEROS entries.
     Every row of the input weights holds RESERVOIR_ROW_NONZEROS of the profile points and every scalar input
     (the two peaks and the features), so every reservoir unit reads the profile scale and every feature at any reservoir size.
-    Only the readout trains, through the rollout, and it starts at zero.
+    The readout trains through the rollout and starts at zero.
+    Beside it only the device embedding of the feature set that has one trains.
     Every reservoir unit stays within -1 to 1, so the readout reads a vector whose absolute values sum to at most 1.
     Adam moves a readout weight by at most about the learning rate in a step,
     so a step moves a change output by at most about the learning rate at any reservoir size.
@@ -82,7 +82,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
     TRAINED_FIELDS: ClassVar[tuple[str, ...]] = ("readout",)
 
     readout: eqx.nn.Linear  # Trainable linear readout of the reservoir
-    w_in: Array  # Fixed random input weights (reservoir_size, 2 * n_rho + 2 + N_TRANSPORT_NN_INPUTS), sparse over the profile points
+    w_in: Array  # Fixed random input weights (reservoir_size, 2 * n_rho + 2 + network inputs), sparse over the profile points
     w_res: Array  # Fixed random recurrent weights (reservoir_size, reservoir_size)
     res_bias: Array  # Fixed random bias (reservoir_size,)
     leak_rate: float = eqx.field(static=True)  # Leaky integration rate in (0, 1]
@@ -134,7 +134,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
-        """Count the parameters of the linear readout, the only trained part"""
+        """Count the parameters of the linear readout, the only trained part beside a device embedding"""
         num_outputs = 2 * N_RHO_POINTS + 2
         return linear_parameter_count(model_init_config["reservoir_size"], num_outputs)
 
@@ -144,7 +144,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
         model_type: str,
         model_init_config: dict,
         rhogrid: ArrayLike,
-        normalizer: FeatureNormalizer | None,
+        normalizer: InputNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictorReservoir":
         reservoir_size = model_init_config["reservoir_size"]
@@ -156,7 +156,7 @@ class TransportPredictorReservoir(TransportPredictorDataDriven):
         n_rho = len(rhogrid_tuple)
         # The drive is the peak-normalized [ne | te] points, then the scalar inputs: the two peaks and the features
         num_profile_points = 2 * n_rho
-        num_scalar_inputs = 2 + N_TRANSPORT_NN_INPUTS
+        num_scalar_inputs = 2 + normalizer.n_features
 
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
         key_profile, key_profile_sparse, key_scalar, key_res, key_res_sparse, key_bias, key_readout = jax.random.split(prng_key, 7)

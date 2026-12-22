@@ -6,6 +6,7 @@ These pin that contract plus the reservoir's own spectral-radius scaling and det
 and the per-sample state cache model_init attaches to the loaders.
 """
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -15,13 +16,13 @@ from popsim.ml.launch import launch_train
 
 from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID, StudyConfig, load_config, reset_config
-from transport_study.modules.normalization import CoralFeatureNormalizer
+from transport_study.modules.normalization import make_normalizer
 from transport_study.modules.profile_predictor.dd_randomfeature import (
     RESERVOIR_FINGERPRINT_VAR,
     RESERVOIR_STATE_VAR,
     ProfilePredictorRandomFeature,
 )
-from transport_study.modules.profile_predictor.module import N_NN_INPUTS, Inputs
+from transport_study.modules.profile_predictor.module import Inputs
 from transport_study.modules.profile_predictor.trb import ProfilePredictorTRB
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
@@ -53,7 +54,7 @@ def make_module():
             "prng_seed": 0,
             **overrides,
         }
-        normalizer = CoralFeatureNormalizer.identity(1, N_NN_INPUTS)
+        normalizer = make_normalizer("profile", "dimensionless-fgw", "none", None, ("cmod",), target_idx=0, prng_seed=0)
         return ProfilePredictorRandomFeature.init("dd-randomfeature", model_init_config, RHO_GRID, normalizer, None)
 
     return _make
@@ -90,7 +91,7 @@ def test_reservoir_spectral_radius(make_module):
 
 def test_reservoir_state_deterministic_and_input_sensitive(make_module):
     module = make_module()
-    x1 = jnp.arange(N_NN_INPUTS, dtype=jnp.float32) * 0.1
+    x1 = jnp.arange(module.normalizer.n_features, dtype=jnp.float32) * 0.1
     x2 = x1 + 0.5
     assert jnp.allclose(module.reservoir_state(x1), module.reservoir_state(x1))
     assert not jnp.allclose(module.reservoir_state(x1), module.reservoir_state(x2))
@@ -108,7 +109,7 @@ def test_reservoir_trainable_getter_only_readout(make_module):
     assert not (trainable_ids & reservoir_ids)
 
 
-def _sample_reservoir_study(study_name: str, working_dir_base) -> ProfileStudy:
+def _sample_reservoir_study(study_name: str, working_dir_base, data_normalization: str, stat_normalization: str) -> ProfileStudy:
     """A one-case reservoir study on the sample dataset, loading its own config in place of the module fixture's."""
     reset_config()
     cfg = ProfileStudy.Config(
@@ -123,8 +124,10 @@ def _sample_reservoir_study(study_name: str, working_dir_base) -> ProfileStudy:
         max_epochs=2,
         epochs_per_val=1,
         model_types=("dd-randomfeature",),
-        data_normalization_methods=("physics-coral",),
-        hyperparam_data_normalization="physics-coral",
+        data_normalization_methods=(data_normalization,),
+        hyperparam_data_normalization=data_normalization,
+        stat_normalization_methods=(stat_normalization,),
+        hyperparam_stat_normalization=stat_normalization,
         training_datasets=("cmod-low1",),
         domain_adaptation_methods=(None,),
         num_target_shots_options=(0,),
@@ -133,10 +136,8 @@ def _sample_reservoir_study(study_name: str, working_dir_base) -> ProfileStudy:
     return ProfileStudy(cfg)
 
 
-@pytest.fixture
-def cached_reservoir_run(tmp_path):
-    """The train config, loaders and module model_init returns for the sample reservoir case, the loaders holding the cache."""
-    study = _sample_reservoir_study("test_reservoir_state_cache", tmp_path)
+def _reservoir_run(study: ProfileStudy) -> tuple:
+    """Return the train config, the loaders, and the module of model_init for the one case of a sample reservoir study"""
     (case,) = study.cases
     # The config of a hyperparam case holds its widths only once its tuned config is written
     write_hyperparam_tuned_configs(study)
@@ -144,6 +145,13 @@ def cached_reservoir_run(tmp_path):
     _, train_dl, val_dl, _ = ProfilePredictorTRB.get_dataloaders(train_config.dataloader_config)
     module = ProfilePredictorTRB.model_init(train_dl, train_config.model_init_config)
     return train_config, train_dl, val_dl, module
+
+
+@pytest.fixture
+def cached_reservoir_run(tmp_path):
+    """Run of the sample reservoir case, its loaders holding the cache"""
+    study = _sample_reservoir_study("test_reservoir_state_cache", tmp_path, "dimensionless-fgw", "zscore-local")
+    return _reservoir_run(study)
 
 
 @requires_sample_data
@@ -176,10 +184,34 @@ def test_cached_states_refuse_other_reservoir(cached_reservoir_run):
         batched_model_eval_and_loss(other_seed_module, loss_fn, inputs, targets)
 
 
+@requires_sample_data
+def test_trained_embedding_reads_no_cached_state(tmp_path):
+    """Under the embedding set the loaders hold no reservoir state, and the loss has a gradient in the device embedding
+
+    A cached state would keep the number the embedding gave the device at init, and the embedding would never train.
+    """
+    study = _sample_reservoir_study("test_reservoir_embedding", tmp_path, "dimensionless-embedding", "none")
+    train_config, train_dl, _, module = _reservoir_run(study)
+    batch = next(iter(train_dl))
+    inputs, targets = batch.get_inputs_and_targets()
+    assert RESERVOIR_STATE_VAR not in inputs
+    loss_fn = ProfilePredictorTRB.get_loss_fn(train_config.loss_config)
+
+    def batch_loss(device_embedding):
+        module_with_embedding = eqx.tree_at(lambda m: m.normalizer.device_embedding, module, device_embedding)
+        losses = batched_model_eval_and_loss(module_with_embedding, loss_fn, inputs, targets)
+        return jnp.mean(losses)
+
+    embedding_gradient = eqx.filter_grad(batch_loss)(module.normalizer.device_embedding)
+    bias_gradient = np.asarray(embedding_gradient.layers[-1].bias)
+    assert np.isfinite(bias_gradient).all()
+    assert np.abs(bias_gradient).max() > 0.0
+
+
 @pytest.mark.slow
 @requires_sample_data
 def test_reservoir_training_smoke(tmp_path):
     """End-to-end launch_train of the production reservoir config on the sample dataset."""
-    study = _sample_reservoir_study("test_reservoir_training_smoke", tmp_path)
+    study = _sample_reservoir_study("test_reservoir_training_smoke", tmp_path, "dimensionless-fgw", "zscore-local")
     (case,) = study.cases
     launch_train(study.make_train_config(case))

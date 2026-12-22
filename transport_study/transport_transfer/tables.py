@@ -1,9 +1,10 @@
 """Per-axis comparison tables for transport transfer study results.
 
-For every case axis (model type, training dataset, domain adaptation,
-geometry builder, torax state, multiobjective, number of target shots, target shot order, model size) and every combination
-of the remaining axes, one markdown table comparing the cases that differ only
-along that axis. Columns combine the stage-resolved TIME-AVERAGED errors from
+For every case axis (model type, training dataset, feature set, stat stage, domain adaptation,
+geometry builder, multiobjective, number of target shots, target shot order, and model size)
+and every combination of the remaining axes,
+one markdown table comparing the cases that differ only along that axis.
+Columns combine the stage-resolved TIME-AVERAGED errors from
 collected_stage_metrics.nc (per-timeslice means, free of the shot-duration confound
 in the raw time-integrated per-shot errors) with the time-integrated medians
 from collected_results.nc.
@@ -20,6 +21,8 @@ from transport_study.transport_transfer.study_metrics import METRIC_NAMES
 CASE_FIELD_ORDER = (
     "model_type",
     "training_data",
+    "data_normalization",
+    "stat_normalization",
     "domain_adaptation",
     "freeze_submodules",
     "geometry_builder",
@@ -35,6 +38,8 @@ SPEC = ComparisonTableSpec(
     axis_names=(
         "model_type",
         "training_data",
+        "data_normalization",
+        "stat_normalization",
         "domain_adaptation",
         "geometry_builder",
         "multiobjective",
@@ -47,6 +52,8 @@ SPEC = ComparisonTableSpec(
     field_tokens={
         "model_type": "{}",
         "training_data": "td_{}",
+        "data_normalization": "norm_{}",
+        "stat_normalization": "stat_{}",
         "domain_adaptation": "da_{}",
         "freeze_submodules": "freeze_{}",
         "geometry_builder": "geom_{}",

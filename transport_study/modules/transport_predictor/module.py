@@ -6,8 +6,6 @@ import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
-import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, no_save_field
 from popsim.math_utils import identity_clamp
@@ -23,12 +21,8 @@ from transport_study.modules.attention_block import (
 )
 from transport_study.modules.model_types import NN_INIT_DEFAULTS, DeclaresModelTypes
 from transport_study.modules.normalization import (
-    FEATURE_STAT_STAGES,
-    FeatureNormalizer,
+    MEASURED_INPUT_VARS,
     InputNormalizer,
-    feature_fit_arrays,
-    flat_columns,
-    make_feature_normalizer,
     variable_arrays,
 )
 from transport_study.modules.power_balance.module import PowerBalance
@@ -36,9 +30,6 @@ from transport_study.modules.power_balance.module import PowerBalance
 # Namespace import: the profile predictor also names its input dataclass
 # Inputs, and a from-import alias makes ruff and isort fight over sorting
 from transport_study.modules.profile_predictor import module as profile_predictor_module
-from transport_study.modules.profile_predictor.module import (
-    NN_INPUT_NAMES,
-)
 from transport_study.modules.torax_common import TAU_REF_S
 
 # Positivity floor for the profile outputs, ne [1e20 m^-3] and te [keV]
@@ -47,36 +38,15 @@ MIN_PROFILE = 1e-3
 PROFILE_LEAK_SLOPE = 0.01
 
 
-# Floor on the stored energy when used as a denominator or feature scale.
-# paux_norm divides an external input by this denominator,
-# so a near-empty plasma turns a normal beam power into an out-of-distribution feature
-MIN_W_MJ = 3e-3
-
 # Total over electron pressure in the stored energy implied by the profiles, ions at n_i T_i = n_e T_e.
 # The measured W_MHD the normalizers are fit on counts ions and electrons alike,
 # so an electron-only W would put the run-time beta features at about half the fitted distribution.
 TOTAL_TO_ELECTRON_PRESSURE = 2.0
 
-# Names of the transport_nn_inputs slots, in order.
-# The beta-derived slots keep the profile predictor's names even though they come from Wtot here
-TRANSPORT_NN_INPUT_NAMES = (*NN_INPUT_NAMES, "paux_norm")
-# The profile predictor feature slots plus one aux power feature
-N_TRANSPORT_NN_INPUTS = len(TRANSPORT_NN_INPUT_NAMES)
-
 # The physical inputs every transport predictor model consumes (the TRB adds ds_source_idx itself).
 # Normalization happens inside the modules.
-# There is deliberately no stored energy, beta quantities come from the evolving state Wtot.
-TRANSPORT_INPUT_VARS = (
-    "ip_MA",
-    "b_geo",
-    "n_e_line_average_1e20",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation_volumetric",
-    "triangularity_upper",
-    "triangularity_lower",
-    "power_additional_MW",
-)
+# There is deliberately no stored energy, every slot built on one takes that of the evolving state.
+TRANSPORT_INPUT_VARS = MEASURED_INPUT_VARS["transport"]
 
 # Measured profiles of the steps before a sample, attached by the dataloader of a case whose class lists them in HISTORY_VARS
 NE_HISTORY_VAR = f"n_e_1e20{HISTORY_VAR_SUFFIX}"
@@ -103,23 +73,6 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
     triangularity_lower: float  # Bottom triangularity
     power_additional_MW: float  # Auxiliary heating power [MW]
     ds_source_idx: float  # Device index selecting per-device normalization statistics
-
-    def transport_nn_inputs(self, energy_mhd_MJ: ArrayLike) -> Array:
-        # The profile predictor feature slots in the same order, at the state Wtot instead of a measured one,
-        # plus a dimensionless aux power feature: P_aux over the Wtot / TAU_REF_S power scale, log1p compressed.
-        #
-        # Every other slot is a ratio of co-varying controlled quantities and so
-        # stays bounded. This one divides an INDEPENDENT external input (P_aux)
-        # by the evolving state (energy_mhd_MJ), and the state can be small at plasma
-        # initiation while P_aux is high.
-        #
-        # log1p rather than safe_log: it compresses the tail while keeping the
-        # P_aux = 0 ohmic phases finite AND at exactly 0, which was the reason
-        # the slot originally carried no log at all.
-        W_safe = jnp.maximum(energy_mhd_MJ, MIN_W_MJ)
-        paux_norm = jnp.log1p(TAU_REF_S * self.power_additional_MW / W_safe)
-        shared_features = self.shared_nn_inputs(W_safe)
-        return jnp.array([*shared_features, paux_norm])
 
     def to_power_balance_inputs(self) -> InputNormalizer.Inputs:
         return PowerBalance.Inputs(
@@ -148,34 +101,6 @@ class Inputs(profile_predictor_module.DerivedPlasmaParameters):
             ds_source_idx=self.ds_source_idx,
             rho=rho,
         )
-
-
-def transport_nn_input_matrix(ds: xr.Dataset) -> np.ndarray:
-    """(N, N_TRANSPORT_NN_INPUTS) matrix of the transport features over a flattened dataset (see flat_columns).
-
-    The beta-derived entries use the MEASURED stored energy
-    (at runtime the modules use the state-implied Wtot instead).
-    The profile predictor's counterpart is module.nn_input_matrix.
-    """
-    columns = flat_columns(ds, TRANSPORT_INPUT_VARS)
-    input_columns = dict(zip(TRANSPORT_INPUT_VARS, columns.T, strict=True))
-    energy_mhd_MJ = flat_columns(ds, ["energy_mhd_MJ"])[:, 0]
-    # ds_source_idx is unused by transport_nn_inputs
-    inputs = Inputs(**input_columns, ds_source_idx=np.zeros(len(columns)))
-    return np.asarray(inputs.transport_nn_inputs(energy_mhd_MJ)).T
-
-
-def make_transport_nn_input_normalizer(method: str, fit_ds: xr.Dataset | None, n_devices: int, target_idx: int) -> FeatureNormalizer:
-    """Build the per-device stat stage over the transport features.
-
-    method is one of FEATURE_NORMALIZATIONS, mapped to its stat stage.
-    Thin wrapper around normalization.make_feature_normalizer (which holds the
-    stage dispatch shared with the profile predictor), so fit_ds None yields
-    identity statistics with the correct pytree structure for callers about to
-    overwrite the buffers from a checkpoint.
-    """
-    fit_data = None if fit_ds is None else feature_fit_arrays(fit_ds, transport_nn_input_matrix(fit_ds))
-    return make_feature_normalizer(FEATURE_STAT_STAGES[method], fit_data, n_devices, N_TRANSPORT_NN_INPUTS, target_idx)
 
 
 def energy_mhd_from_profiles(ne20: Array, te_keV: Array, rho: Array, volume_m3: ArrayLike) -> ArrayLike:
@@ -250,12 +175,12 @@ class TransportPredictor(TimeDepModule, DeclaresModelTypes):
         model_type: str,
         model_init_config: dict,
         rhogrid: ArrayLike,
-        normalizer: FeatureNormalizer | None,
+        normalizer: InputNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictor":
         """Build the model of model_type from its model init config
 
-        normalizer: fitted stat stage over the transport features, None when NORMALIZES_INPUTS is False
+        normalizer: network inputs with fitted statistics, None when NORMALIZES_INPUTS is False
         submodules: the (power balance, profile predictor) modules, None unless TAKES_SUBMODULES
         """
 
@@ -274,6 +199,7 @@ class TransportPredictor(TimeDepModule, DeclaresModelTypes):
         Selects NN leaves explicitly, never whole modules:
         normalizer statistics are ordinary array leaves on every module and must stay frozen
         (a broad eqx.filter over a module would silently train them).
+        The device embedding of a normalizer trains outside of a transfer finetune (InputNormalizer.trainable_leaves).
         freeze_submodules: names of the power balance submodules kept out of the selection (FREEZABLE_SUBMODULES)
         """
 
@@ -329,20 +255,18 @@ class TransportPredictorDataDriven(TransportPredictor):
     """
 
     PARADIGM: ClassVar[str] = "dd"
-    # Fields of the class that hold its trained layers, every other float leaf stays frozen
+    # Fields of the class that hold its trained layers, every other float leaf but those of the device embedding stays frozen
     TRAINED_FIELDS: ClassVar[tuple[str, ...]]
 
-    # Per-device stat stage (CORAL or z-score) over the transport_nn_inputs
-    # Frozen like every normalizer, trainable_leaves never includes it
-    normalizer: FeatureNormalizer
+    # Network inputs at the stored energy of the state, its statistics are frozen and only its device embedding trains
+    normalizer: InputNormalizer
     rhogrid: tuple = eqx.field(static=True)
 
     def step_features(self, ne: Array, te: Array, inputs: Inputs) -> tuple[Array, ArrayLike]:
-        """Normalized transport features of a step and the stored energy [MJ] its profiles imply, which drives every beta-derived feature"""
+        """Network inputs of a step and the stored energy [MJ] its profiles imply, which the network inputs are computed at"""
         rho = jnp.array(self.rhogrid)
         energy_mhd_MJ = energy_mhd_from_profiles(ne, te, rho, inputs.volume_m3)
-        transport_nn_inputs = inputs.transport_nn_inputs(energy_mhd_MJ)
-        features = self.normalizer(transport_nn_inputs, inputs.ds_source_idx)
+        features = self.normalizer(inputs, energy_mhd_MJ)
         return features, energy_mhd_MJ
 
     def advanced_profiles(self, ne_now: Array, te_now: Array, change_outputs: Array) -> tuple[Array, Array, dict]:
@@ -383,7 +307,7 @@ class TransportPredictorDataDriven(TransportPredictor):
         """Measured steps before a sample, most recent last, for a model whose HISTORY_VARS are MEASURED_HISTORY_VARS
 
         Returns the (num_rows, 2 * n_rho) raw [ne | te] profiles,
-        the (num_rows, N_TRANSPORT_NN_INPUTS) normalized features of the same steps,
+        the (num_rows, network inputs) normalized features of the same steps,
         from their measured inputs and the stored energy their measured profiles imply,
         and the (num_rows,) validity of each row (popsim HISTORY_VALID_VAR).
         The dataloader repeats the first step of a shot where the shot has no earlier step, and marks those rows invalid.
@@ -417,6 +341,7 @@ class TransportPredictorDataDriven(TransportPredictor):
         for name in self.TRAINED_FIELDS:
             part = getattr(self, name)
             trainable[name] = eqx.filter(part, eqx.is_inexact_array)
+        trainable["normalizer"] = self.normalizer.trainable_leaves()
         return trainable
 
 

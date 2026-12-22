@@ -56,14 +56,10 @@ DA_LABELS = {
     "transfer_pretrain": "Transfer pretrain",
 }
 
-# The data_normalization values of every study: the methods of the profile study (normalization.FEATURE_NORMALIZATIONS)
-# and the feature sets of the power balance study (normalization.FEATURE_SETS), never drawn in one figure.
-# Any two of the 6 feature sets are at least 10 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009),
+# The feature sets of every study (normalization.FEATURE_SETS).
+# Any two are at least 10 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009),
 # and at least 17 apart under normal vision
 NORM_COLORS = {
-    "physics": "#8dff36",
-    "physics-coral": "#ffb52e",
-    "physics-zscore": "#40e0d0",
     "engineering": "#e60000",
     "dimensionless-fgw": "#608062",
     "dimensionless-debye": "#cc913d",
@@ -73,9 +69,6 @@ NORM_COLORS = {
 }
 
 NORM_LABELS = {
-    "physics": "Physics",
-    "physics-coral": "Physics CORAL",
-    "physics-zscore": "Physics z-score",
     "engineering": "Engineering",
     "dimensionless-fgw": "Dimensionless, f_GW",
     "dimensionless-debye": "Dimensionless, lambda_D / a",
@@ -84,7 +77,7 @@ NORM_LABELS = {
     "dimensionless-embedding": "Dimensionless, device embedding",
 }
 
-# The stat stages of the power balance study (normalization.STAT_STAGES),
+# The stat stages of every study (normalization.STAT_STAGES),
 # any two at least 16 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009)
 STAT_COLORS = {
     "none": "#c0c0c0",

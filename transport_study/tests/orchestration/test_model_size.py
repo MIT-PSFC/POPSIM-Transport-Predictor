@@ -70,10 +70,13 @@ def _model_train_specs() -> dict[str, ModelTrainSpec]:
             model_type, {}, "dimensionless-fgw", "none", None
         )
     for model_type in PROFILE_MODEL_TYPES:
-        specs[f"{ProfileStudy.STUDY_TYPE}-{model_type}"] = profile_train_spec(model_type, {}, "physics", None, False, "circular")
+        specs[f"{ProfileStudy.STUDY_TYPE}-{model_type}"] = profile_train_spec(
+            model_type, {}, "dimensionless-fgw", "none", None, False, "circular"
+        )
     for model_type, model_class in TRANSPORT_CLASS_BY_TYPE.items():
         # The transport study builds its specs on a study instance, a class reads only these entries to count its parameters
-        model_init_config = {"model_type": model_type, **model_class.model_init_defaults(model_type), "multiobjective": False}
+        case_axes = {"data_normalization": "dimensionless-fgw", "multiobjective": False}
+        model_init_config = {"model_type": model_type, **model_class.model_init_defaults(model_type), **case_axes}
         specs[f"{TransportStudy.STUDY_TYPE}-{model_type}"] = ModelTrainSpec("", {}, model_init_config, model_class, TRANSPORT_TARGET_VALUES)
     return specs
 

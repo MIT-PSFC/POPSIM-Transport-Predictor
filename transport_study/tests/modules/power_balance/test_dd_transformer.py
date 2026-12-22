@@ -145,7 +145,7 @@ def test_buffers_start_as_measured_steps_before_segment(tmp_path, make_synthetic
     env = PowerBalanceTRB.model_init(train_dl, model_init_config)
     buffer_len = history_buffer_len(TRANSFORMER_HISTORY_LEN, HISTORY_STRIDE)
     normalizer = env.module.normalizer
-    plotted_slot_idx = FEATURE_SET_SLOTS[FEATURE_SET].index(PLOTTED_SLOT)
+    plotted_slot_idx = FEATURE_SET_SLOTS["power_balance"][FEATURE_SET].index(PLOTTED_SLOT)
 
     buffers_train = seeded_buffers(env, train_dl, BUFFER_NAMES)
     sample_shots = train_dl.ds[EPISODE_DIM].values

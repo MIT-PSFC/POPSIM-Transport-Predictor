@@ -35,7 +35,7 @@ FEATURE_SET = "dimensionless-fgw"
 
 
 def _tau_e_models(submodules: tuple) -> list[PowerBalance]:
-    normalizer = make_normalizer(FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     return [
         PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, submodules),
         PowerBalanceSciMLTaueScalingLaw.init("sciml-taue-scalinglaw", SMALL_NN_CONFIG, normalizer, submodules),
@@ -90,7 +90,7 @@ def test_every_device_embedding_trains_unless_submodule_frozen():
         return {id(leaf) for leaf in jax.tree.leaves(leaves)}
 
     p_oh, p_rad = make_submodules("dimensionless-embedding")
-    normalizer = make_normalizer("dimensionless-embedding", "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", "dimensionless-embedding", "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     model = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, (p_oh, p_rad))
     embedding_ids = _leaf_ids(normalizer.trainable_leaves())
     p_oh_embedding_ids = _leaf_ids(p_oh.normalizer.trainable_leaves())
@@ -106,7 +106,7 @@ def test_every_device_embedding_trains_unless_submodule_frozen():
 def test_bohm_taue_network_starts_at_multiple_of_bohm_time():
     """Under a Bohm feature set a zero network output gives tau_e = BOHM_MULTIPLE_START Bohm times at the state stored energy"""
     submodules = make_submodules(FEATURE_SET)
-    normalizer = make_normalizer(FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
+    normalizer = make_normalizer("power_balance", FEATURE_SET, "none", None, DEVICE_NAMES, target_idx=0, prng_seed=0)
     model = PowerBalanceSciMLTaueNN.init("sciml-taue-nn", SMALL_NN_CONFIG, normalizer, submodules)
     last_layer = model.taue_predictor.nn.layers[-1]
     model = eqx.tree_at(

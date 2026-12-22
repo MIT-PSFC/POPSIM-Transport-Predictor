@@ -20,7 +20,6 @@ from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD
 from transport_study.modules.attention_block import history_buffer_len
 from transport_study.modules.torax_common import TAU_REF_S
 from transport_study.modules.transport_predictor.module import (
-    N_TRANSPORT_NN_INPUTS,
     TRANSPORT_INPUT_VARS,
     Inputs,
     TransportPredictorEnv,
@@ -109,7 +108,7 @@ def test_transformer_buffers_shift_by_one_step(transformer_module):
     obs = make_observations()
     state = TransportPredictorEnv(module=transformer_module, domain_adaptation=None).create_state(obs, obs)
     assert state.profiles.shape == (HISTORY_LEN, 2 * N_RHO)
-    assert state.feature_history.shape == (HISTORY_LEN, N_TRANSPORT_NN_INPUTS)
+    assert state.feature_history.shape == (HISTORY_LEN, transformer_module.normalizer.n_features)
     assert state.history_valid.shape == (HISTORY_LEN,)
 
     inputs_unheated = make_inputs(power_additional_MW=0.0)

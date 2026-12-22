@@ -12,20 +12,13 @@ from pydantic import Field
 
 from transport_study import PACKAGE_ROOT, TIME_DIM
 from transport_study.config import CaseAxis, config
-from transport_study.modules.normalization import (
-    FEATURE_NORMALIZATIONS,
-    FEATURE_STAT_STAGES,
-)
 from transport_study.modules.profile_predictor.models import (
     MODEL_CLASS_BY_TYPE,
     MODEL_TYPES,
     MODEL_TYPES_WITH_GEOMETRY,
     MODEL_TYPES_WITH_SHAPES,
 )
-from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
-    PROFILE_INPUT_VARS,
-)
+from transport_study.modules.profile_predictor.module import PROFILE_INPUT_VARS
 from transport_study.modules.profile_predictor.train_configs import (
     PROFILE_PREDICTOR_TRB,
 )
@@ -62,14 +55,6 @@ from transport_study.profile_transfer.plotting import (
 )
 from transport_study.profile_transfer.tables import SPEC as TABLE_SPEC
 from transport_study.profile_transfer.tables import write_comparison_tables
-
-# Input normalization applied to the dimensionless nn_inputs. The physics
-# transform is built into the feature set itself, so unlike power balance
-# there is no raw / zscore of physical units, only stat stages on top:
-# - physics: use the dimensionless parameters as-is
-# - physics-coral: per-device CORAL alignment fitted on them
-# - physics-zscore: per-device z-score fitted on them (mean/std only, no
-#   covariance alignment)
 
 # Timeslice batch, shared with the transport study's profile pseudo-type.
 # At or below the critical batch size of every profile model measured (McCandlish et al. 2018).
@@ -140,6 +125,7 @@ def profile_train_spec(
     model_type: str,
     dataloader_config_base: dict,
     data_normalization: str,
+    stat_normalization: str,
     domain_adaptation: str | None,
     freeze_shapes: bool,
     geometry_builder: str,
@@ -158,9 +144,8 @@ def profile_train_spec(
     model_init_config = {
         "model_type": model_type,
         "data_normalization": data_normalization,
+        "stat_normalization": stat_normalization,
         "domain_adaptation": domain_adaptation,
-        # The dimensionless nn_inputs derived from the raw input_vars, log(nu_star) among them
-        "in_size": N_NN_INPUTS,
         **model_class.model_init_defaults(model_type),
     }
     if model_class.HAS_SHAPES:
@@ -200,18 +185,13 @@ class ProfileStudy(Study):
         # by every other model type (see VALID_GEOMETRY_BUILDERS)
         geometry_builders: Annotated[tuple[str, ...], CaseAxis("geometry_builder")] = Field(default_factory=lambda: ("circular",))
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(default_factory=lambda: (0, 1, 10))
-        # Input normalization case axis over the dimensionless nn_inputs (see FEATURE_NORMALIZATIONS)
-        data_normalization_methods: Annotated[tuple[str, ...], CaseAxis("data_normalization")] = Field(default_factory=lambda: ("physics",))
         # Hyperparameter tuning case configuration
-        # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
-        hyperparam_data_normalization: str = "physics"
+        # (the hyperparam fields of the shared axes live on CaseGridConfig)
         hyperparam_freeze_shapes: bool = True
 
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(MODEL_TYPES),
             "geometry_builders": VALID_GEOMETRY_BUILDERS,
-            "data_normalization_methods": FEATURE_NORMALIZATIONS,
-            "hyperparam_data_normalization": FEATURE_NORMALIZATIONS,
         }
 
     @dataclass
@@ -226,12 +206,6 @@ class ProfileStudy(Study):
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: a TORAX relaxation
           with NN-predicted transport, edge and source parameters
 
-        data_normalization: the stat stage over the dimensionless nn_inputs,
-        a frozen POPSIM module fitted on the training data only (transport_study/modules/normalization.py, FEATURE_NORMALIZATIONS)
-        - physics: the dimensionless parameters as-is
-        - physics-coral: per-device CORAL alignment fitted on them
-        - physics-zscore: per-device z-score fitted on them
-
         freeze_shapes: whether the sciml-shape types keep their initial shape basis fixed in training,
         pinned to the hyperparam value for the types without shapes
 
@@ -240,29 +214,22 @@ class ProfileStudy(Study):
         - miller: the shaped Miller geometry driven by the triangularities
         """
 
-        data_normalization: str
         freeze_shapes: bool
         geometry_builder: str
 
         VALID_MODEL_TYPES = MODEL_TYPES
         # Only frozen shapes show in the name, unfrozen is the default
         STR_TOKEN_FIELDS = (
-            ("norm_", "data_normalization"),
             ("freeze_", "freeze_shapes", False),
             ("geom_", "geometry_builder"),
         )
         # geometry_builder is deliberately NOT a hyperparam field (like model_type):
         # miller cases get their own hyperparameter sweep and tuned config,
         # keyed by their own geom_miller case string, instead of inheriting circular's.
-        # data_normalization IS one (like power balance):
-        # every method inherits the tuned config from the hyperparam_data_normalization sweep.
-        HYPERPARAM_FIELDS = ("data_normalization", "domain_adaptation", "freeze_shapes", "num_target_shots")
+        HYPERPARAM_FIELDS = ("data_normalization", "stat_normalization", "domain_adaptation", "freeze_shapes", "num_target_shots")
 
         # The dataclass decorator would null an inherited __hash__
         __hash__ = Study.Case.__hash__
-
-        def stat_stage(self) -> str:
-            return FEATURE_STAT_STAGES[self.data_normalization]
 
         @classmethod
         def pin_inapplicable_axes(cls, fields: dict) -> dict:
@@ -275,11 +242,6 @@ class ProfileStudy(Study):
                 pinned["geometry_builder"] = "circular"
             return pinned
 
-        def validate(self):
-            super().validate()
-            if self.data_normalization not in FEATURE_NORMALIZATIONS:
-                raise ValueError(f"Unknown data normalization method: {self.data_normalization}")
-
         def __init__(
             self,
             model_type: str,
@@ -288,14 +250,23 @@ class ProfileStudy(Study):
             freeze_shapes: bool,
             num_target_shots: int,
             geometry_builder: str = "circular",
-            data_normalization: str = "physics",
+            data_normalization: str = "dimensionless-fgw",
             target_shot_order: str = BASE_TARGET_SHOT_ORDER,
             model_size: str = BASE_MODEL_SIZE,
+            stat_normalization: str = "none",
         ):
-            self.data_normalization = data_normalization
             self.freeze_shapes = freeze_shapes
             self.geometry_builder = geometry_builder
-            self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
+            self.init_common(
+                model_type,
+                training_data,
+                data_normalization,
+                stat_normalization,
+                domain_adaptation,
+                num_target_shots,
+                target_shot_order,
+                model_size,
+            )
 
     #############
     # EXECUTION #
@@ -333,6 +304,7 @@ class ProfileStudy(Study):
             case.model_type,
             dataloader_config_base,
             case.data_normalization,
+            case.stat_normalization,
             case.domain_adaptation,
             case.freeze_shapes,
             case.geometry_builder,
@@ -353,7 +325,7 @@ class ProfileStudy(Study):
 
         Dims: record (flat index over all case x shot pairs)
         Coords (along record):
-        - case_idx, model_type, training_data, data_normalization,
+        - case_idx, model_type, training_data, data_normalization, stat_normalization,
           domain_adaptation, freeze_shapes, geometry_builder,
           num_target_shots (identify the case)
         - shot (device shot id), ds_source (which dataset the shot came from)

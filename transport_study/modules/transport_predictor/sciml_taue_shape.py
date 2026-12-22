@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from jaxtyping import ArrayLike
 
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import InputNormalizer
 from transport_study.modules.power_balance.module import PowerBalance
 from transport_study.modules.profile_predictor.module import ProfilePredictor
 from transport_study.modules.transport_predictor.module import (
@@ -57,7 +57,7 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
         model_type: str,
         model_init_config: dict,
         rhogrid: ArrayLike,
-        normalizer: FeatureNormalizer | None,
+        normalizer: InputNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictorSciMLTaueShape":
         power_balance, profile_predictor = submodules
@@ -67,7 +67,7 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
         return self.power_balance.initial_state(observations)
 
     def trainable_leaves(self, transfer: bool, freeze_submodules: list[str]) -> list | dict:
-        """Selection of the power balance, so the two studies agree on what trains, and the network of the profile predictor"""
+        """Selection of the power balance, so the two studies agree on what trains, and the network and device embedding of the profile predictor"""
         power_balance_leaves = self.power_balance.trainable_leaves(transfer, freeze_submodules)
         profile_nn = self.profile_predictor.nn
         if transfer:
@@ -75,6 +75,7 @@ class TransportPredictorSciMLTaueShape(TransportPredictor):
         return {
             "power_balance": power_balance_leaves,
             "profile_predictor": eqx.filter(profile_nn, eqx.is_inexact_array),
+            "profile_normalizer": self.profile_predictor.normalizer.trainable_leaves(),
         }
 
     def __call__(self, state: PowerBalance.State, inputs: Inputs) -> tuple[PowerBalance.State, Output]:

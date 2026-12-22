@@ -13,7 +13,11 @@ from torax import experimental as torax_experimental
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.modules.model_types import NN_INIT_DEFAULTS
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import (
+    MAX_FEATURE_COUNT,
+    InputNormalizer,
+    network_input_count,
+)
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import (
     TORAX_MODEL_LABELS,
@@ -34,7 +38,6 @@ from transport_study.modules.torax_common import (
     torax_networks_parameter_count,
 )
 from transport_study.modules.transport_predictor.module import (
-    N_TRANSPORT_NN_INPUTS,
     Inputs,
     Output,
     TransportPredictor,
@@ -105,7 +108,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the network
-    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": N_TRANSPORT_NN_INPUTS}
+    WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["transport"]}
     # TORAX transport model of each model type
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     STEPPER_TYPE: ClassVar[StepperType] = StepperType.DISCRETE
@@ -124,8 +127,8 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     nn_transport: RtdMLP
     nn_sources: RtdMLP
     nn_edge: RtdMLP
-    # Per-device stat stage (CORAL or z-score) over the transport_nn_inputs
-    normalizer: FeatureNormalizer
+    # Network inputs at the stored energy of the state, its statistics are frozen and only its device embedding trains
+    normalizer: InputNormalizer
 
     step_fn: torax_experimental.SimulationStepFn = eqx.field(static=True)
 
@@ -157,8 +160,9 @@ class TransportPredictorSciMLTorax(TransportPredictor):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
+        n_features = network_input_count("transport", model_init_config["data_normalization"])
         return torax_networks_parameter_count(
-            N_TRANSPORT_NN_INPUTS,
+            n_features,
             cls.TRANSPORT_MODELS[model_type],
             len(SOURCE_SHAPE_COEFFICIENT_NAMES),
             model_init_config["nn_width"],
@@ -171,7 +175,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         model_type: str,
         model_init_config: dict,
         rhogrid: ArrayLike,
-        normalizer: FeatureNormalizer | None,
+        normalizer: InputNormalizer | None,
         submodules: tuple | None,
     ) -> "TransportPredictorSciMLTorax":
         transport_model = cls.TRANSPORT_MODELS[model_type]
@@ -180,7 +184,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         check_torax_choices(transport_model, geometry_builder)
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
         nn_transport, nn_sources, nn_edge = make_torax_networks(
-            N_TRANSPORT_NN_INPUTS,
+            normalizer.n_features,
             transport_model,
             len(SOURCE_SHAPE_COEFFICIENT_NAMES),
             model_init_config["nn_width"],
@@ -239,7 +243,9 @@ class TransportPredictorSciMLTorax(TransportPredictor):
             for network in networks.values():
                 last_layer_leaves += [network.layers[-1].weight, network.layers[-1].bias]
             return last_layer_leaves
-        return {name: eqx.filter(network, eqx.is_inexact_array) for name, network in networks.items()}
+        trainable = {name: eqx.filter(network, eqx.is_inexact_array) for name, network in networks.items()}
+        trainable["normalizer"] = self.normalizer.trainable_leaves()
+        return trainable
 
     def transport_coefficients(self, nn_transport_out: jax.Array, minor_radius: ArrayLike) -> dict:
         """Bound the raw transport-network outputs to physical ranges, see bound_transport_coefficients."""
@@ -258,7 +264,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         current_profile_nu, the exponent of the prescribed current profile (build_provider),
         is CURRENT_PROFILE_NU_REFERENCE exp(CURRENT_PROFILE_NU_LOG_RANGE tanh(output)).
         """
-        nn_inputs = self.normalizer(inputs.transport_nn_inputs(energy_mhd_MJ), inputs.ds_source_idx)
+        nn_inputs = self.normalizer(inputs, energy_mhd_MJ)
         nn_transport_out = self.nn_transport(nn_inputs)
         nn_sources_out = self.nn_sources(nn_inputs)
         absorption_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("absorption_fraction")

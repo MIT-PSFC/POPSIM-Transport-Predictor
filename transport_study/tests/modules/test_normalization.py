@@ -10,26 +10,28 @@ from transport_study.modules.normalization import (
     CORAL_DEGENERATE_STD_FRAC,
     CORAL_EIGVAL_FLOOR,
     EMBEDDING_FEATURE_SET,
-    ENGINEERING_SLOTS,
     FEATURE_SET_SLOTS,
     FEATURE_SETS,
     LOGGED_SLOTS,
+    MEASURED_INPUT_VARS,
     MIN_CORAL_SHOTS,
-    MIN_WTOT_MJ,
+    MODEL_FAMILIES,
     NORM_INPUT_VARS,
     STAT_STAGES,
     InputNormalizer,
     energy_rate_MW,
+    family_features,
     feature_fit_arrays,
     feature_values,
     fit_coral_stats,
     fit_offsets_and_scales,
     flat_columns,
-    logged_feature_vector,
     make_feature_normalizer,
     make_normalizer,
     stored_energy_bohm_time_s,
 )
+from transport_study.modules.profile_predictor.module import Inputs as ProfileInputs
+from transport_study.modules.transport_predictor.module import Inputs as TransportInputs
 from transport_study.orchestration.organize_data import (
     STAT_STAGE_SUFFIXES,
     normalize_domain,
@@ -40,6 +42,7 @@ RNG = np.random.default_rng(7)
 DEVICE_NAMES = ("mast", "cmod", "tcv")
 N_DEVICES = len(DEVICE_NAMES)
 TARGET_IDX = 1  # the device CORAL aligns the others to
+INPUTS_BY_FAMILY = {"power_balance": InputNormalizer.Inputs, "profile": ProfileInputs, "transport": TransportInputs}
 
 
 def _toy_dataset(n_shots: int = 6, n_time: int = 40) -> xr.Dataset:
@@ -71,6 +74,8 @@ def _toy_dataset(n_shots: int = 6, n_time: int = 40) -> xr.Dataset:
             "n_e_line_average_1e20": _var(1.5, 0.5, 0.4, 0.15),
             "power_additional_MW": _var(2.0, 0.5, 0.8, 0.3),
             "energy_mhd_MJ": _var(0.15, 0.03, 0.03, 0.006),
+            "triangularity_upper": _var(0.4, 0.3, 0.08, 0.06),
+            "triangularity_lower": _var(0.5, 0.2, 0.08, 0.05),
             "ds_source_idx": (("shot",), device_of_shot.astype(float)),
         },
         coords={"shot": np.arange(n_shots)},
@@ -86,11 +91,15 @@ def _timeslice_features(norm: InputNormalizer, ds: xr.Dataset, shots_of_device: 
     as_device is the device index the normalizer is told, which selects the statistics and the number of the device embedding.
     """
     ds_device = ds.isel(shot=np.flatnonzero(ds["ds_source_idx"].values == shots_of_device))
-    measured_vars = (*NORM_INPUT_VARS, "energy_mhd_MJ")
-    columns = flat_columns(ds_device, measured_vars)
-    measured = {var: jnp.asarray(columns[:, column_idx]) for column_idx, var in enumerate(measured_vars)}
-    energy_mhd_MJ = jnp.maximum(measured.pop("energy_mhd_MJ"), MIN_WTOT_MJ)
-    inputs = InputNormalizer.Inputs(**measured, ds_source_idx=jnp.full(len(columns), float(as_device)))
+    input_vars = MEASURED_INPUT_VARS[norm.model_family]
+    columns = flat_columns(ds_device, input_vars)
+    input_values = {var: jnp.asarray(columns[:, column_idx]) for column_idx, var in enumerate(input_vars)}
+    energy_column = flat_columns(ds_device, ["energy_mhd_MJ"])[:, 0]
+    energy_mhd_MJ = jnp.asarray(energy_column)
+    if norm.model_family == "profile":
+        input_values["energy_mhd_MJ"] = energy_mhd_MJ
+        input_values["rho"] = jnp.zeros((len(columns), 1))
+    inputs = INPUTS_BY_FAMILY[norm.model_family](**input_values, ds_source_idx=jnp.full(len(columns), float(as_device)))
     features = jax.vmap(norm)(inputs, energy_mhd_MJ)
     return np.asarray(features)
 
@@ -99,7 +108,7 @@ def _timeslice_features(norm: InputNormalizer, ds: xr.Dataset, shots_of_device: 
 def test_z_score_standardizes_per_device(feature_set):
     """Each fitted device comes out at zero mean and unit std in every slot: the fit sees the vector the network reads"""
     ds = _toy_dataset()
-    norm = make_normalizer(feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm = make_normalizer("power_balance", feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     for device in (0, 1):
         features = _timeslice_features(norm, ds, device, device)
@@ -111,8 +120,8 @@ def test_z_score_standardizes_per_device(feature_set):
 def test_z_score_unfitted_device_passthrough(feature_set):
     """A device absent from the fit keeps the identity statistics, so it gets the plain features of its set"""
     ds = _toy_dataset()
-    norm = make_normalizer(feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
-    norm_plain = make_normalizer(feature_set, "none", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm = make_normalizer("power_balance", feature_set, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_plain = make_normalizer("power_balance", feature_set, "none", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     features = _timeslice_features(norm, ds, 0, 2)
     features_plain = _timeslice_features(norm_plain, ds, 0, 2)
@@ -198,8 +207,8 @@ def test_device_embedding_one_number_per_device():
     The embedding is the one trained part of the normalizer, and no other feature set holds one.
     """
     ds = _toy_dataset()
-    norm = make_normalizer(EMBEDDING_FEATURE_SET, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
-    norm_zero = make_normalizer("dimensionless-zero", "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm = make_normalizer("power_balance", EMBEDDING_FEATURE_SET, "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_zero = make_normalizer("power_balance", "dimensionless-zero", "zscore-local", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
     device_numbers = []
     for device in range(N_DEVICES):
         features = _timeslice_features(norm, ds, 1, device)
@@ -219,8 +228,8 @@ def test_device_embedding_one_number_per_device():
 def test_coral_aligns_source_covariance_to_target():
     """Device 0 is recolored to the covariance of the target device, the target and the unfitted device pass through"""
     ds = _toy_dataset(n_shots=16, n_time=400)
-    norm = make_normalizer("engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
-    norm_plain = make_normalizer("engineering", "none", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm = make_normalizer("power_balance", "engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_plain = make_normalizer("power_balance", "engineering", "none", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     features_source = _timeslice_features(norm_plain, ds, 0, 0)
     features_target = _timeslice_features(norm_plain, ds, TARGET_IDX, TARGET_IDX)
@@ -243,8 +252,8 @@ def test_network_energy_rate_closes_energy_balance(stat_stage):
     and an engineering network output is dW/dt [MW] itself.
     """
     ds = _toy_dataset()
-    norm = make_normalizer("dimensionless-fgw", stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
-    norm_engineering = make_normalizer("engineering", stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm = make_normalizer("power_balance", "dimensionless-fgw", stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm_engineering = make_normalizer("power_balance", "engineering", stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
     inputs = InputNormalizer.Inputs(**{var: float(ds[var][1, 3]) for var in NORM_INPUT_VARS}, ds_source_idx=0.0)
     energy_mhd_MJ = float(ds["energy_mhd_MJ"][1, 3])
     confinement_time_s = 0.04
@@ -264,19 +273,20 @@ def test_network_energy_rate_closes_energy_balance(stat_stage):
     assert norm_engineering.network_energy_rate_MW(-3.0, inputs, energy_mhd_MJ) == -3.0
 
 
-def test_normalize_domain_matches_normalizer():
-    """Data visualization shows the vector the networks read, slot by slot, before and after the stat stage"""
+@pytest.mark.parametrize("feature_set", ["engineering", "dimensionless-debye"])
+@pytest.mark.parametrize("model_family", MODEL_FAMILIES)
+def test_normalize_domain_matches_normalizer(model_family, feature_set):
+    """Data visualization shows the vector the networks of each family read, slot by slot, before and after the stat stage"""
     ds = _toy_dataset()
     device_of_shot = ds["ds_source_idx"].values.astype(int)
     ds = ds.assign_coords(ds_source=("shot", np.array(DEVICE_NAMES)[device_of_shot]))
-    feature_set = "dimensionless-debye"
-    slot_names = [f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[feature_set]]
+    slot_names = [f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[model_family][feature_set]]
 
     # CORAL needs the target device of a study config
     for stat_stage in STAT_STAGES[:-1]:
         suffix = STAT_STAGE_SUFFIXES.get(stat_stage, "")
-        ds_visualized = normalize_domain(ds.copy(deep=True), feature_set, stat_stage, "power_balance")
-        norm = make_normalizer(feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+        ds_visualized = normalize_domain(ds.copy(deep=True), feature_set, stat_stage, model_family)
+        norm = make_normalizer(model_family, feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
         for device in (0, 1):
             features = _timeslice_features(norm, ds, device, device)
             ds_device = ds_visualized.isel(shot=np.flatnonzero(device_of_shot == device))
@@ -455,8 +465,8 @@ def test_normalizer_without_data_matches_fitted_layout(feature_set, stat_stage):
     """A transfer case builds its normalizer without data and restores the pretrain statistics into it."""
     ds = _toy_dataset(n_shots=2 * MIN_CORAL_SHOTS)
 
-    identity = make_normalizer(feature_set, stat_stage, None, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
-    fitted = make_normalizer(feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    identity = make_normalizer("power_balance", feature_set, stat_stage, None, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    fitted = make_normalizer("power_balance", feature_set, stat_stage, ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
 
     _assert_same_layout(identity, fitted)
 
@@ -481,7 +491,7 @@ def test_stats_are_arrays_not_trainable_by_selectors():
     array leaves, so any selector using a broad eqx.filter WOULD pick them up.
     """
     ds = _toy_dataset(n_shots=2 * MIN_CORAL_SHOTS)
-    norm = make_normalizer("engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
+    norm = make_normalizer("power_balance", "engineering", "coral", ds, DEVICE_NAMES, TARGET_IDX, prng_seed=0)
     leaves = eqx.filter(norm, eqx.is_inexact_array)
     # Both stats arrays are pytree leaves (they checkpoint/restore with the model)
     assert leaves.stat_normalizer.means is not None
@@ -502,28 +512,38 @@ def test_feature_fit_arrays_drops_unattributed_rows():
     np.testing.assert_array_equal(source_idx, np.repeat(ds["ds_source_idx"].values[[0, 2, 3]], ds.sizes["time_idx"]).astype(int))
 
 
-# Ranges of the 8 engineering inputs over the four devices, in the order of ENGINEERING_SLOTS
-ENGINEERING_RANGES = ((0.1, 1.2), (0.5, 7.5), (0.65, 1.7), (0.2, 0.6), (1.2, 1.8), (0.1, 2.5), (0.5, 12.0), (0.005, 0.8))
+# Range of each measured input and of the stored energy over the four devices
+INPUT_RANGES = {
+    "ip_MA": (0.1, 1.2),
+    "b_geo": (0.5, 7.5),
+    "geometric_axis_r": (0.65, 1.7),
+    "minor_radius": (0.2, 0.6),
+    "elongation_volumetric": (1.2, 1.8),
+    "n_e_line_average_1e20": (0.1, 2.5),
+    "power_additional_MW": (0.5, 12.0),
+    "triangularity_upper": (0.05, 0.6),
+    "triangularity_lower": (0.05, 0.6),
+    "energy_mhd_MJ": (0.005, 0.8),
+}
 N_PLASMAS = 16
 
 
-def _random_plasmas() -> jnp.ndarray:
-    """Heated plasmas as rows of the 8 engineering inputs, each input log-uniform over its range"""
+def _random_plasmas(model_family: str) -> jnp.ndarray:
+    """Heated plasmas as rows of the measured inputs of a family and the stored energy, each log-uniform over its range"""
     rng = np.random.default_rng(11)
-    log_ranges = np.log(ENGINEERING_RANGES)
-    log_inputs = rng.uniform(log_ranges[:, 0], log_ranges[:, 1], size=(N_PLASMAS, len(ENGINEERING_SLOTS)))
+    log_ranges = np.log([INPUT_RANGES[var] for var in (*MEASURED_INPUT_VARS[model_family], "energy_mhd_MJ")])
+    log_inputs = rng.uniform(log_ranges[:, 0], log_ranges[:, 1], size=(N_PLASMAS, len(log_ranges)))
     return jnp.exp(log_inputs)
 
 
-def _logged_features(engineering_inputs: jnp.ndarray, feature_set: str) -> jnp.ndarray:
-    """Return the vector a network reads at one row of the 8 engineering inputs"""
-    inputs = dict(zip(ENGINEERING_SLOTS, engineering_inputs, strict=True))
-    slot_values = feature_values(feature_set, **inputs)
-    return logged_feature_vector(slot_values)
+def _features(plasma: jnp.ndarray, model_family: str, feature_set: str) -> jnp.ndarray:
+    """Return the vector a network reads at one row of _random_plasmas, or at the columns of all of them"""
+    measured_inputs = dict(zip(MEASURED_INPUT_VARS[model_family], plasma[:-1], strict=True))
+    return family_features(model_family, feature_set, measured_inputs, plasma[-1])
 
 
 def test_bohm_slots_at_iter_baseline():
-    """Every slot of the Bohm sets at the ITER Q = 10 point of Verdoolaege et al. 2021 section 3.2, against values worked by hand
+    """Every slot of the Bohm sets, and beta_n of the profile family, at the ITER Q = 10 point of Verdoolaege et al. 2021 section 3.2, against values worked by hand
 
     n = 9.06e19 [m^-3] and T = 8.6 [keV] at Ip 15 [MA], B_t 5.3 [T], R_geo 6.2 [m], a 2.0 [m], kappa_V 1.7, with 50 [MW] of power.
     The paper gives beta_t 2.24 percent, and nu* 0.014 at q_cyl 1.94, which the slot takes at q_star instead.
@@ -540,12 +560,19 @@ def test_bohm_slots_at_iter_baseline():
     q_star = q_cyl * shaping_over_elongation * aspect_ratio_term
     bohm_time_s = 16.0 * minor_radius**2 * b_geo / (temperature_keV * 1e3)
 
-    inputs = (ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric, n_e_1e20, power_MW, energy_mhd_MJ)
-    slot_values = {}
-    for feature_set in ("dimensionless-fgw", "dimensionless-debye", "dimensionless-atomic"):
-        set_values = feature_values(feature_set, *inputs)
-        assert tuple(set_values) == FEATURE_SET_SLOTS[feature_set]
-        slot_values.update(set_values)
+    dimensionless_sets = ("dimensionless-fgw", "dimensionless-debye", "dimensionless-atomic")
+    slots = [slot for feature_set in dimensionless_sets for slot in FEATURE_SET_SLOTS["power_balance"][feature_set]]
+    slot_values = feature_values(
+        (*slots, "beta_n"),
+        ip_MA=ip_MA,
+        b_geo=b_geo,
+        geometric_axis_r=geometric_axis_r,
+        minor_radius=minor_radius,
+        elongation_volumetric=elongation_volumetric,
+        n_e_line_average_1e20=n_e_1e20,
+        energy_mhd_MJ=energy_mhd_MJ,
+        power_MW=power_MW,
+    )
 
     expected = {
         "q_star": (q_star, 1e-6),
@@ -554,6 +581,7 @@ def test_bohm_slots_at_iter_baseline():
         "rho_star_percent": (100.0 * np.sqrt(2.0 * m_p * 2.0 * temperature_keV * 1e3 / eV) / (b_geo * minor_radius), 1e-6),
         "nu_star": (0.014 * q_star / 1.94, 0.04),
         "beta_t_percent": (2.24, 0.005),
+        "beta_n": (2.24 * minor_radius * b_geo / ip_MA, 0.005),
         "bohm_heating_rate": (bohm_time_s * power_MW / energy_mhd_MJ, 1e-6),
         "greenwald_fraction": (n_e_1e20 * np.pi * minor_radius**2 / ip_MA, 1e-6),
         "debye_length_over_minor_radius": (np.sqrt(epsilon_0 * temperature_keV * 1e3 / (n_e_1e20 * 1e20 * eV)) / minor_radius, 1e-6),
@@ -572,42 +600,39 @@ def test_bohm_slots_at_iter_baseline():
     np.testing.assert_allclose(energy_rate, power_MW - energy_mhd_MJ / confinement_time_s, rtol=1e-6)
 
 
-@pytest.mark.parametrize(
-    ("feature_set", "expected_rank"),
-    [
-        ("engineering", 8),
-        ("dimensionless-fgw", 8),
-        ("dimensionless-debye", 8),
-        ("dimensionless-atomic", 8),
-        ("dimensionless-zero", 7),
-    ],
-)
-def test_feature_set_spans_input_directions(feature_set, expected_rank):
-    """The 7 dimensionless slots leave one direction of the 8 inputs out, and each eighth slot but the constant one restores it"""
+@pytest.mark.parametrize("feature_set", [feature_set for feature_set in FEATURE_SETS if feature_set != EMBEDDING_FEATURE_SET])
+@pytest.mark.parametrize("model_family", MODEL_FAMILIES)
+def test_feature_set_spans_input_directions(model_family, feature_set):
+    """Dimensionless slots leave one direction of the inputs out, and each last slot but the constant one restores it
+
+    That holds without a power and with the triangularities, so no family loses a direction to the slots it drops or adds.
+    """
 
     def _features_of_log_inputs(log_inputs):
-        engineering_inputs = jnp.exp(log_inputs)
-        return _logged_features(engineering_inputs, feature_set)
+        plasma = jnp.exp(log_inputs)
+        return _features(plasma, model_family, feature_set)
 
     jacobian_fn = jax.jacfwd(_features_of_log_inputs)
-    log_plasmas = jnp.log(_random_plasmas())
-    jacobians = jax.vmap(jacobian_fn)(log_plasmas)
+    plasmas = _random_plasmas(model_family)
+    jacobians = jax.vmap(jacobian_fn)(jnp.log(plasmas))
     ranks = np.linalg.matrix_rank(np.asarray(jacobians), tol=1e-6)
-    np.testing.assert_array_equal(ranks, expected_rank)
+    directions_left_out = 1 if feature_set == "dimensionless-zero" else 0
+    np.testing.assert_array_equal(ranks, plasmas.shape[1] - directions_left_out)
 
 
 @pytest.mark.parametrize("feature_set", FEATURE_SETS)
-def test_ohmic_plasma_features_and_gradients_finite(feature_set):
-    """No slot is logged or divided by the power, which is 0 in an ohmic plasma"""
-    plasmas = _random_plasmas()
-    power_idx = ENGINEERING_SLOTS.index("power_MW")
-    ohmic_plasmas = plasmas.at[:, power_idx].set(0.0)
-    features = jax.vmap(_logged_features, in_axes=(0, None))(ohmic_plasmas, feature_set)
-    jacobian_fn = jax.jacfwd(_logged_features)
-    jacobians = jax.vmap(jacobian_fn, in_axes=(0, None))(ohmic_plasmas, feature_set)
+@pytest.mark.parametrize("model_family", MODEL_FAMILIES)
+def test_ohmic_plasma_features_and_gradients_finite(model_family, feature_set):
+    """No slot is logged or divided by the power, which is 0 in an ohmic plasma, or by a triangularity"""
+    input_vars = MEASURED_INPUT_VARS[model_family]
+    zero_vars = [var for var in ("power_additional_MW", "triangularity_upper", "triangularity_lower") if var in input_vars]
+    zero_idx = jnp.array([input_vars.index(var) for var in zero_vars])
+    plasmas = _random_plasmas(model_family).at[:, zero_idx].set(0.0)
+    features = jax.vmap(_features, in_axes=(0, None, None))(plasmas, model_family, feature_set)
+    jacobian_fn = jax.jacfwd(_features)
+    jacobians = jax.vmap(jacobian_fn, in_axes=(0, None, None))(plasmas, model_family, feature_set)
     assert np.isfinite(features).all()
     assert np.isfinite(jacobians).all()
     # The batched call gives the rows of the per-plasma calls, the scalar zero slot included
-    slot_values = feature_values(feature_set, *ohmic_plasmas.T)
-    features_batched = logged_feature_vector(slot_values)
+    features_batched = _features(plasmas.T, model_family, feature_set)
     np.testing.assert_allclose(features_batched, features, rtol=1e-6)

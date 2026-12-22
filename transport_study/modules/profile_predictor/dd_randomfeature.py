@@ -13,9 +13,8 @@ from transport_study.modules.model_types import (
     NN_INIT_DEFAULTS,
     linear_parameter_count,
 )
-from transport_study.modules.normalization import FeatureNormalizer
+from transport_study.modules.normalization import InputNormalizer
 from transport_study.modules.profile_predictor.module import (
-    N_NN_INPUTS,
     Inputs,
     Outputs,
     ProfilePredictor,
@@ -38,14 +37,15 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
 
     No echo state network over time: one timeslice of inputs gives one profile, and no state is carried between timeslices.
     Same input/output contract as ProfilePredictorMLP, but instead of an MLP
-    the physics inputs are expanded through a fixed random reservoir.
+    the network inputs are expanded through a fixed random reservoir.
     The reservoir state of a timeslice is iterated to a washed-out state with a leaky tanh update,
-    and only the linear readout (self.nn, an RtdMLP with depth=0) is trained.
+    and a linear readout (self.nn, an RtdMLP with depth=0) is trained on it.
     The reservoir weights (w_in, w_res, res_bias) are drawn once at init
     and stay frozen: networks holds the readout alone, so trainable_leaves never selects them.
-    So a sample's state never changes during training:
+    So the state of a sample never changes during training, but under the embedding feature set:
     model_init caches every sample's state on the loaders (RESERVOIR_STATE_VAR),
     and a batch carrying it skips the reservoir, which dominated the cost of every step.
+    The device embedding trains through the reservoir, so its states change every step and none is cached.
     """
 
     PARADIGM: ClassVar[str] = "dd"
@@ -53,7 +53,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"reservoir_size": 1}
 
     nn: RtdMLP  # Trainable linear readout
-    w_in: Array  # Fixed random input weights (reservoir_size, N_NN_INPUTS)
+    w_in: Array  # Fixed random input weights (reservoir_size, network inputs)
     w_res: Array  # Fixed random recurrent weights (reservoir_size, reservoir_size)
     res_bias: Array  # Fixed random bias (reservoir_size,)
     n_steps: int = eqx.field(static=True)  # Reservoir update iterations before readout
@@ -72,13 +72,13 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
 
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
-        """Count the parameters of the linear readout, the only trained part"""
+        """Count the parameters of the linear readout, the only trained part beside a device embedding"""
         num_outputs = 2 * N_RHO_POINTS + 2
         return linear_parameter_count(model_init_config["reservoir_size"], num_outputs)
 
     @classmethod
     def init(
-        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: FeatureNormalizer, fit_dl: DataLoader | None
+        cls, model_type: str, model_init_config: dict, rhogrid: ArrayLike, normalizer: InputNormalizer, fit_dl: DataLoader | None
     ) -> "ProfilePredictorRandomFeature":
         rhogrid_tuple = static_rhogrid(rhogrid)
         reservoir_size = model_init_config["reservoir_size"]
@@ -86,7 +86,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
 
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
         key_in, key_res, key_bias, key_out = jax.random.split(prng_key, 4)
-        w_in = input_scaling * jax.random.uniform(key_in, (reservoir_size, N_NN_INPUTS), minval=-1.0, maxval=1.0)
+        w_in = input_scaling * jax.random.uniform(key_in, (reservoir_size, normalizer.n_features), minval=-1.0, maxval=1.0)
         w_res_unscaled = jax.random.normal(key_res, (reservoir_size, reservoir_size))
         w_res = scaled_to_spectral_radius(w_res_unscaled, model_init_config["spectral_radius"])
         res_bias = input_scaling * jax.random.uniform(key_bias, (reservoir_size,), minval=-1.0, maxval=1.0)
@@ -130,7 +130,7 @@ class ProfilePredictorRandomFeature(ProfilePredictor):
         """The washed-out reservoir state of one sample's inputs, normalized like the readout sees them."""
         if isinstance(inputs, xr.Dataset):
             inputs = Inputs.from_dataset(inputs, jnp.array(self.rhogrid))
-        nn_inputs = self.normalizer(inputs.nn_inputs, inputs.ds_source_idx)
+        nn_inputs = self.normalizer(inputs, inputs.energy_mhd_MJ)
         return self.reservoir_state(nn_inputs)
 
     def frozen_fingerprint(self) -> Array:

@@ -10,13 +10,6 @@ from pydantic import Field
 
 from transport_study import PACKAGE_ROOT
 from transport_study.config import CaseAxis, config
-from transport_study.modules.normalization import (
-    EMBEDDING_FEATURE_SET,
-    FEATURE_NORMALIZATIONS,
-    FEATURE_SETS,
-    FEATURE_STAT_STAGES,
-    STAT_STAGES,
-)
 from transport_study.modules.power_balance import models as power_balance_models
 from transport_study.modules.profile_predictor import models as profile_models
 from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
@@ -110,11 +103,8 @@ TRANSPORT_STATE_VARS = ["energy_mhd_MJ", *TRANSPORT_PROFILE_TARGETS, *TRANSPORT_
 
 # Every model type a case of this study can have: the model types of the case grid (MODEL_TYPES), then the prereq pseudo types
 STUDY_MODEL_TYPES = (*MODEL_TYPES, *SUBMODULE_MODEL_TYPES)
-# The submodule cases that train with power_balance_data_normalization instead of the study-wide data_normalization
+# The pseudo types the power balance study owns, which train with its sweeps and losses
 POWER_BALANCE_SUBMODULE_TYPES = ("power_balance", "p_oh", "p_rad")
-# Feature sets of the power balance prereq cases.
-# The embedding set has no transfer case, and the transfer cases of this study restore a transfer finetune of the power balance
-POWER_BALANCE_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if feature_set != EMBEDDING_FEATURE_SET)
 
 # Power balance variants allowed as the sciml-taue-shape stored-energy submodule (the
 # structured ones, so profile-loss gradients flow into physical parameters)
@@ -158,25 +148,14 @@ class TransportStudy(Study):
         num_target_shots_options: Annotated[tuple[int, ...], CaseAxis("num_target_shots")] = Field(
             default_factory=lambda: (0, 1, 3, 10, 32)
         )
-        # Input normalization applied to the dimensionless transport
-        # features, one setting for the whole study run (not a case axis, so
-        # it never appears in case names):
-        # - physics: use the dimensionless features as-is
-        # - physics-coral: per-device CORAL alignment fitted on them
-        # - physics-zscore: per-device z-score fitted on them (mean/std only,
-        #   no covariance alignment)
-        data_normalization: str = "physics"
         # Hyperparameter tuning case configuration
-        # (hyperparam_domain_adaptation and hyperparam_num_target_shots live on CaseGridConfig)
+        # (the hyperparam fields of the shared axes live on CaseGridConfig)
         hyperparam_freeze_submodules: bool = False
         hyperparam_multiobjective: bool = False
         # Which variants back the sciml-taue-shape prereq submodules.
         # Study-wide settings rather than case axes.
         # They change model semantics under unchanged case names, so they are locked.
         power_balance_model_type: str = "sciml-taue-nn"
-        # Feature set and stat stage of the power balance prereq and its p_oh / p_rad
-        power_balance_data_normalization: str = "dimensionless-fgw"
-        power_balance_stat_normalization: str = "none"
         # Whether the power balance prereq case freezes ITS p_oh/p_rad
         # submodules during training (the power balance study default)
         power_balance_freeze_submodules: bool = False
@@ -185,16 +164,13 @@ class TransportStudy(Study):
         FIELD_CHOICES: ClassVar[dict[str, tuple]] = {
             **model_type_field_choices(STUDY_MODEL_TYPES),
             "geometry_builders": VALID_GEOMETRY_BUILDERS,
-            "data_normalization": FEATURE_NORMALIZATIONS,
-            "power_balance_data_normalization": POWER_BALANCE_FEATURE_SETS,
-            "power_balance_stat_normalization": STAT_STAGES,
             "power_balance_model_type": VALID_POWER_BALANCE_MODEL_TYPES,
             "profile_model_type": VALID_PROFILE_MODEL_TYPES,
         }
 
     @dataclass
     class Case(Study.Case):
-        """The transport case, see Study.Case for the shared axes. Normalization is study-wide, never an axis.
+        """One case of the transport study, see Study.Case for the shared axes
 
         model_type:
         - dd-transformer: one attention block over the profiles and input features of the recent steps
@@ -205,7 +181,8 @@ class TransportStudy(Study):
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call
           with NN-predicted transport, source shape and edge parameters
         - power_balance / profile / p_oh / p_rad: the submodule predictors, prereq cases of sciml-taue-shape alone
-          (power_balance itself chains p_oh and p_rad)
+          (power_balance itself chains p_oh and p_rad).
+          They take the feature set and the stat stage of the case, each with the slots of its model family
 
         freeze_submodules: whether the sciml-taue-shape keeps the p_oh / p_rad predictors of its power balance fixed,
         as the power balance study's freeze does.
@@ -237,7 +214,14 @@ class TransportStudy(Study):
         # geometry_builder is deliberately NOT a hyperparam field (like model_type):
         # miller cases get their own hyperparameter sweep and tuned config instead of inheriting the circular one.
         # multiobjective is one, a multiobjective case takes the plain case's tuned config
-        HYPERPARAM_FIELDS = ("domain_adaptation", "freeze_submodules", "multiobjective", "num_target_shots")
+        HYPERPARAM_FIELDS = (
+            "data_normalization",
+            "stat_normalization",
+            "domain_adaptation",
+            "freeze_submodules",
+            "multiobjective",
+            "num_target_shots",
+        )
 
         # The dataclass decorator would null an inherited __hash__
         __hash__ = Study.Case.__hash__
@@ -253,17 +237,22 @@ class TransportStudy(Study):
             target_shot_order: str = BASE_TARGET_SHOT_ORDER,
             multiobjective: bool = False,
             model_size: str = BASE_MODEL_SIZE,
+            data_normalization: str = "dimensionless-fgw",
+            stat_normalization: str = "none",
         ):
             self.freeze_submodules = freeze_submodules
             self.geometry_builder = geometry_builder
             self.multiobjective = multiobjective
-            self.init_common(model_type, training_data, domain_adaptation, num_target_shots, target_shot_order, model_size)
-
-        def stat_stage(self) -> str:
-            # Study-wide settings, not case axes
-            if self.model_type in POWER_BALANCE_SUBMODULE_TYPES:
-                return config.power_balance_stat_normalization
-            return FEATURE_STAT_STAGES[config.data_normalization]
+            self.init_common(
+                model_type,
+                training_data,
+                data_normalization,
+                stat_normalization,
+                domain_adaptation,
+                num_target_shots,
+                target_shot_order,
+                model_size,
+            )
 
         def validate(self):
             super().validate()
@@ -390,8 +379,8 @@ class TransportStudy(Study):
             return scalar_submodule_train_spec(
                 case.model_type,
                 dataloader_config_base,
-                config.power_balance_data_normalization,
-                config.power_balance_stat_normalization,
+                case.data_normalization,
+                case.stat_normalization,
                 case.domain_adaptation,
             )
         if case.model_type == "power_balance":
@@ -402,8 +391,8 @@ class TransportStudy(Study):
             return power_balance_train_spec(
                 config.power_balance_model_type,
                 {**dataloader_config_base, "batch_size": POWER_BALANCE_BATCH_SIZE},
-                config.power_balance_data_normalization,
-                config.power_balance_stat_normalization,
+                case.data_normalization,
+                case.stat_normalization,
                 case.domain_adaptation,
                 config.power_balance_freeze_submodules,
                 multiobjective=False,
@@ -413,7 +402,8 @@ class TransportStudy(Study):
             return profile_train_spec(
                 config.profile_model_type,
                 {**dataloader_config_base, "batch_size": PROFILE_BATCH_SIZE},
-                config.data_normalization,
+                case.data_normalization,
+                case.stat_normalization,
                 case.domain_adaptation,
                 freeze_shapes=PROFILE_SUBMODULE_FREEZE_SHAPES,
                 geometry_builder="circular",
@@ -437,7 +427,8 @@ class TransportStudy(Study):
             dataloader_config["history_vars"] = list(model_class.HISTORY_VARS)
         model_init_config = {
             "model_type": case.model_type,
-            "data_normalization": config.data_normalization,
+            "data_normalization": case.data_normalization,
+            "stat_normalization": case.stat_normalization,
             "domain_adaptation": case.domain_adaptation,
             **model_class.model_init_defaults(case.model_type),
         }

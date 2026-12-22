@@ -1,16 +1,18 @@
 """Input normalization implemented as POPSIM modules
 
-The power balance family reads its network inputs through an InputNormalizer:
-the slots of a feature set (FEATURE_SETS, feature_values, logged_feature_vector),
-computed in-graph from the 7 measured inputs (NORM_INPUT_VARS) and the stored energy,
+Every model reads its network inputs through an InputNormalizer:
+the slots of a feature set (FEATURE_SET_SLOTS, feature_values, logged_feature_vector),
+computed in-graph from the measured inputs of its family (MEASURED_INPUT_VARS) and a stored energy,
 then a stat stage over that vector (STAT_STAGES).
-The feature sets are the engineering inputs and five sets that share 7 dimensionless slots and differ in the eighth network input:
-a dimensional parameter (dimensionless-fgw, dimensionless-debye, and dimensionless-atomic), a 0 (dimensionless-zero),
+The feature sets are the engineering inputs and five sets that share 7 dimensionless slots and differ in one more network input:
+an ignorable parameter (dimensionless-fgw, dimensionless-debye, and dimensionless-atomic), a 0 (dimensionless-zero),
 or a number a small trained network gives each device (dimensionless-embedding).
-Under every set but the engineering one a network predicts in units of the Bohm time (energy_rate_MW).
+Plasmas with the same 7 slots and another ignorable parameter are a one-parameter family of similarity (Luce et al. 2008 section 2.4).
+Under every set but the engineering one a power balance network predicts in units of the Bohm time (energy_rate_MW).
 
-The profile and transport predictors build their dimensionless feature vector themselves
-and hold the stat stage alone (make_feature_normalizer, FEATURE_STAT_STAGES).
+The three model families (MODEL_FAMILIES) read the same sets with few differences.
+The transport family adds the two triangularities, which are dimensionless and enter every set unchanged.
+The profile family adds them too, reads no power, and takes beta_n in place of the stored energy in its engineering set.
 
 Stat stages:
 - none: the features unchanged
@@ -50,18 +52,31 @@ from popsim.module_base import TimeIndepModule
 
 from transport_study.modules import plasma_parameters
 
-# The measured inputs of every power balance model
-NORM_INPUT_VARS = (
+# The measured inputs every family reads
+SHARED_INPUT_VARS = (
     "ip_MA",
     "b_geo",
     "geometric_axis_r",
     "minor_radius",
     "elongation_volumetric",
     "n_e_line_average_1e20",
-    "power_additional_MW",
 )
+# The measured inputs of every power balance model
+NORM_INPUT_VARS = (*SHARED_INPUT_VARS, "power_additional_MW")
+TRIANGULARITY_VARS = ("triangularity_upper", "triangularity_lower")
+# The measured inputs of each model family beside the stored energy
+MEASURED_INPUT_VARS = {
+    "power_balance": NORM_INPUT_VARS,
+    "profile": (*SHARED_INPUT_VARS, *TRIANGULARITY_VARS),
+    "transport": (*NORM_INPUT_VARS, *TRIANGULARITY_VARS),
+}
+MODEL_FAMILIES = tuple(MEASURED_INPUT_VARS)
 # Floor of the stored energy [MJ] a feature or a physics term is computed at, the temperature slots divide by it
 MIN_WTOT_MJ = 0.001
+# Floor of the stored energy [MJ] the features of each family are computed at.
+# The profiles of a transport rollout may imply almost no stored energy at a normal beam power,
+# which would send the power slot far outside the fitted distribution
+MIN_FEATURE_ENERGY_MJ = {"power_balance": MIN_WTOT_MJ, "profile": MIN_WTOT_MJ, "transport": 3e-3}
 
 # A feature whose within-device spread is below this fraction of the target spread
 # is treated as constant for that device.
@@ -94,23 +109,9 @@ STAT_STAGES = ("none", *FITTED_STAT_STAGES)
 IMPUTE_OFFSET_QUANTILE = 0.1
 # A slot whose standard deviation is below this fraction of its mean is constant up to rounding
 CONSTANT_SPREAD_FRAC = 1e-9
-# Stat stage of each method of the profile and transport studies,
-# whose models normalize their dimensionless feature vector themselves and hold the stat stage alone
-FEATURE_STAT_STAGES = {"physics": "none", "physics-coral": "coral", "physics-zscore": "zscore-local"}
-FEATURE_NORMALIZATIONS = tuple(FEATURE_STAT_STAGES)
 
-
-# Slots of the engineering feature set: the measured inputs, a power, and the stored energy
-ENGINEERING_SLOTS = (
-    "ip_MA",
-    "b_geo",
-    "geometric_axis_r",
-    "minor_radius",
-    "elongation_volumetric",
-    "n_e_line_average_1e20",
-    "power_MW",
-    "energy_mhd_MJ",
-)
+# Slots of the engineering feature set of the power balance family: the measured inputs, a power, and the stored energy
+ENGINEERING_SLOTS = (*SHARED_INPUT_VARS, "power_MW", "energy_mhd_MJ")
 # The dimensionless parameters of Verdoolaege et al. 2021 eqs. 1a to 1d, with two changes.
 # The safety factor is q_star, which holds the aspect ratio term q_cyl lacks.
 # The power is in stored energies per Bohm time
@@ -123,8 +124,13 @@ DIMENSIONLESS_SLOTS = (
     "beta_t_percent",
     "bohm_heating_rate",
 )
-# The one remaining direction the 7 dimensionless slots leave out of the 8 engineering ones, in three forms, by feature set
-DIMENSIONAL_SLOTS = {
+# Slots that need a power
+POWER_SLOTS = ("power_MW", "bohm_heating_rate")
+# The ignorable parameter of Luce et al. 2008 section 2.4, in three forms, by feature set.
+# It is the one dimensionless parameter the 7 slots above leave out of the 8 engineering variables,
+# and it alone changes along a family of similar plasmas, as from a small device to a large one.
+# Similarity assumes it has no effect
+IGNORABLE_SLOTS = {
     "dimensionless-fgw": "greenwald_fraction",
     "dimensionless-debye": "debye_length_over_minor_radius",
     "dimensionless-atomic": "temperature_over_rydberg",
@@ -134,24 +140,41 @@ DIMENSIONAL_SLOTS = {
 ZERO_SLOT = "zero"
 # The dimensionless slots, and as the last network input a number the device embedding gives the device (InputNormalizer)
 EMBEDDING_FEATURE_SET = "dimensionless-embedding"
-# Slots of every feature set in order
-FEATURE_SET_SLOTS = {
+# Slots of every feature set in order, in the power balance family
+_POWER_BALANCE_SLOTS = {
     "engineering": ENGINEERING_SLOTS,
-    **{feature_set: (*DIMENSIONLESS_SLOTS, eighth_slot) for feature_set, eighth_slot in DIMENSIONAL_SLOTS.items()},
+    **{feature_set: (*DIMENSIONLESS_SLOTS, eighth_slot) for feature_set, eighth_slot in IGNORABLE_SLOTS.items()},
     "dimensionless-zero": (*DIMENSIONLESS_SLOTS, ZERO_SLOT),
     EMBEDDING_FEATURE_SET: DIMENSIONLESS_SLOTS,
 }
-FEATURE_SETS = tuple(FEATURE_SET_SLOTS)
+FEATURE_SETS = tuple(_POWER_BALANCE_SLOTS)
 
 
-def network_input_count(feature_set: str) -> int:
+def _profile_slots(power_balance_slots: tuple[str, ...]) -> tuple[str, ...]:
+    """Slots of a feature set in the profile family: no power, beta_n in place of the stored energy, and the triangularities"""
+    slots_without_power = [slot for slot in power_balance_slots if slot not in POWER_SLOTS]
+    slots_with_beta = ["beta_n" if slot == "energy_mhd_MJ" else slot for slot in slots_without_power]
+    return (*slots_with_beta, *TRIANGULARITY_VARS)
+
+
+# Slots of every feature set in order, by model family
+FEATURE_SET_SLOTS = {
+    "power_balance": _POWER_BALANCE_SLOTS,
+    "profile": {feature_set: _profile_slots(slots) for feature_set, slots in _POWER_BALANCE_SLOTS.items()},
+    "transport": {feature_set: (*slots, *TRIANGULARITY_VARS) for feature_set, slots in _POWER_BALANCE_SLOTS.items()},
+}
+
+
+def network_input_count(model_family: str, feature_set: str) -> int:
     """Count the inputs of a network under a feature set, its slots and the output of the device embedding where it has one"""
     embedding_count = 1 if feature_set == EMBEDDING_FEATURE_SET else 0
-    return len(FEATURE_SET_SLOTS[feature_set]) + embedding_count
+    return len(FEATURE_SET_SLOTS[model_family][feature_set]) + embedding_count
 
 
-# Longest feature vector, the narrowest hidden layer a sized network of the family takes
-MAX_FEATURE_COUNT = max(network_input_count(feature_set) for feature_set in FEATURE_SETS)
+# Longest feature vector of each family, the narrowest hidden layer a sized network of the family takes
+MAX_FEATURE_COUNT = {
+    model_family: max(network_input_count(model_family, feature_set) for feature_set in FEATURE_SETS) for model_family in MODEL_FAMILIES
+}
 # Sets whose networks predict in units of the Bohm time
 BOHM_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if feature_set != "engineering")
 # Slots a network reads through a logarithm.
@@ -179,65 +202,59 @@ def stored_energy_bohm_time_s(
 
 
 def feature_values(
-    feature_set: str,
+    slots: tuple[str, ...],
     ip_MA: ArrayLike,
     b_geo: ArrayLike,
     geometric_axis_r: ArrayLike,
     minor_radius: ArrayLike,
     elongation_volumetric: ArrayLike,
     n_e_line_average_1e20: ArrayLike,
-    power_MW: ArrayLike,
     energy_mhd_MJ: ArrayLike,
+    power_MW: ArrayLike | None = None,
+    triangularity_upper: ArrayLike | None = None,
+    triangularity_lower: ArrayLike | None = None,
 ) -> dict[str, ArrayLike]:
-    """Return the slots of a feature set by name, in the order of FEATURE_SET_SLOTS, none logged
+    """Return the values of the slots of a feature set by name, in the order of slots, none logged
 
-    power_MW is the power of the power slot: P_aux for a network, the heating power for a scaling law.
+    slots: an entry of FEATURE_SET_SLOTS
+    power_MW: the power of the POWER_SLOTS, P_aux for a network and the heating power for a scaling law, None without such a slot
+    triangularity_upper and triangularity_lower: None without their slots
     energy_mhd_MJ is W_MHD, fast ions included,
     so the temperature T = W / (3 n V) and every slot built on it are not the thermal ones of the ITPA databases.
     energy_mhd_MJ has to be positive: the temperature slots divide by it.
     """
-    slots = FEATURE_SET_SLOTS[feature_set]
-    if feature_set not in BOHM_FEATURE_SETS:
-        engineering_values = {
-            "ip_MA": ip_MA,
-            "b_geo": b_geo,
-            "geometric_axis_r": geometric_axis_r,
-            "minor_radius": minor_radius,
-            "elongation_volumetric": elongation_volumetric,
-            "n_e_line_average_1e20": n_e_line_average_1e20,
-            "power_MW": power_MW,
-            "energy_mhd_MJ": energy_mhd_MJ,
-        }
-        return {slot: engineering_values[slot] for slot in slots}
     volume_m3 = plasma_parameters.volume_elliptic_torus(geometric_axis_r, minor_radius, elongation_volumetric)
     temperature_keV = plasma_parameters.stored_energy_temperature_keV(energy_mhd_MJ, n_e_line_average_1e20, volume_m3)
     q_star = plasma_parameters.q_star(ip_MA, b_geo, geometric_axis_r, minor_radius, elongation_volumetric)
-    epsilon = plasma_parameters.inverse_aspect_ratio(minor_radius, geometric_axis_r)
-    rho_star_percent = plasma_parameters.rho_star_percent(temperature_keV, b_geo, minor_radius, DEUTERIUM_MASS_NUMBER)
-    nu_star = plasma_parameters.nu_star(temperature_keV, n_e_line_average_1e20, q_star, geometric_axis_r, minor_radius)
-    beta_t_percent = plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, b_geo)
-    bohm_time_s = stored_energy_bohm_time_s(
-        energy_mhd_MJ, n_e_line_average_1e20, b_geo, geometric_axis_r, minor_radius, elongation_volumetric
-    )
-    # tau_B P / W, which is P_hat / beta_t^2 of plasma_parameters.normalized_power
-    bohm_heating_rate = bohm_time_s * power_MW / energy_mhd_MJ
-    greenwald_fraction = plasma_parameters.greenwald_fraction(n_e_line_average_1e20, ip_MA, minor_radius)
-    debye_length_over_minor_radius = plasma_parameters.debye_length_over_minor_radius(temperature_keV, n_e_line_average_1e20, minor_radius)
-    temperature_over_rydberg = plasma_parameters.temperature_over_rydberg(temperature_keV)
-    bohm_values = {
-        "q_star": q_star,
-        "epsilon": epsilon,
+    slot_values = {
+        "ip_MA": ip_MA,
+        "b_geo": b_geo,
+        "geometric_axis_r": geometric_axis_r,
+        "minor_radius": minor_radius,
         "elongation_volumetric": elongation_volumetric,
-        "rho_star_percent": rho_star_percent,
-        "nu_star": nu_star,
-        "beta_t_percent": beta_t_percent,
-        "bohm_heating_rate": bohm_heating_rate,
-        "greenwald_fraction": greenwald_fraction,
-        "debye_length_over_minor_radius": debye_length_over_minor_radius,
-        "temperature_over_rydberg": temperature_over_rydberg,
+        "n_e_line_average_1e20": n_e_line_average_1e20,
+        "energy_mhd_MJ": energy_mhd_MJ,
+        "triangularity_upper": triangularity_upper,
+        "triangularity_lower": triangularity_lower,
+        "q_star": q_star,
+        "epsilon": plasma_parameters.inverse_aspect_ratio(minor_radius, geometric_axis_r),
+        "rho_star_percent": plasma_parameters.rho_star_percent(temperature_keV, b_geo, minor_radius, DEUTERIUM_MASS_NUMBER),
+        "nu_star": plasma_parameters.nu_star(temperature_keV, n_e_line_average_1e20, q_star, geometric_axis_r, minor_radius),
+        "beta_t_percent": plasma_parameters.beta_toroidal_percent(energy_mhd_MJ, volume_m3, b_geo),
+        "beta_n": plasma_parameters.beta_n(energy_mhd_MJ, volume_m3, minor_radius, b_geo, ip_MA),
+        "greenwald_fraction": plasma_parameters.greenwald_fraction(n_e_line_average_1e20, ip_MA, minor_radius),
+        "debye_length_over_minor_radius": plasma_parameters.debye_length_over_minor_radius(
+            temperature_keV, n_e_line_average_1e20, minor_radius
+        ),
+        "temperature_over_rydberg": plasma_parameters.temperature_over_rydberg(temperature_keV),
         ZERO_SLOT: 0.0,
     }
-    return {slot: bohm_values[slot] for slot in slots}
+    if power_MW is not None:
+        bohm_time_s = plasma_parameters.bohm_time_s(temperature_keV, b_geo, minor_radius)
+        slot_values["power_MW"] = power_MW
+        # tau_B P / W, which is P_hat / beta_t^2 of plasma_parameters.normalized_power
+        slot_values["bohm_heating_rate"] = bohm_time_s * power_MW / energy_mhd_MJ
+    return {slot: slot_values[slot] for slot in slots}
 
 
 def logged_feature_vector(slot_values: dict[str, ArrayLike]) -> jnp.ndarray:
@@ -249,6 +266,20 @@ def logged_feature_vector(slot_values: dict[str, ArrayLike]) -> jnp.ndarray:
     features = [jnp.log(value) if slot in LOGGED_SLOTS else value for slot, value in slot_values.items()]
     features_broadcast = jnp.broadcast_arrays(*features)
     return jnp.stack(features_broadcast, axis=-1)
+
+
+def family_features(model_family: str, feature_set: str, measured_inputs: Mapping[str, ArrayLike], energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
+    """Return the vector a network of a model family reads before the stat stage, the auxiliary power in the power slot
+
+    measured_inputs: the MEASURED_INPUT_VARS of the family by name
+    energy_mhd_MJ: stored energy [MJ], floored at MIN_FEATURE_ENERGY_MJ
+    """
+    plasma = dict(measured_inputs)
+    power_MW = plasma.pop("power_additional_MW", None)
+    energy_floored_MJ = jnp.maximum(energy_mhd_MJ, MIN_FEATURE_ENERGY_MJ[model_family])
+    slots = FEATURE_SET_SLOTS[model_family][feature_set]
+    slot_values = feature_values(slots, **plasma, power_MW=power_MW, energy_mhd_MJ=energy_floored_MJ)
+    return logged_feature_vector(slot_values)
 
 
 def energy_rate_MW(bohm_rate: ArrayLike, energy_mhd_MJ: ArrayLike, bohm_time_s: ArrayLike) -> ArrayLike:
@@ -543,39 +574,29 @@ def variable_arrays(data: dict[str, ArrayLike] | xr.Dataset) -> dict[str, ArrayL
     return data
 
 
-def measured_feature_matrix(feature_set: str, ds: xr.Dataset) -> np.ndarray:
+def measured_feature_matrix(model_family: str, feature_set: str, ds: xr.Dataset) -> np.ndarray:
     """(N, F) logged feature matrix of every timeslice of a dataset, flattened as flat_columns does
 
-    The stored energy is the measured one, floored at MIN_WTOT_MJ as the models floor their state,
-    and the power is the auxiliary power, so a row is what a network reads at that timeslice before the stat stage.
+    The stored energy is the measured one,
+    so a row is what a network of the family reads at that timeslice before the stat stage.
     """
-    measured_vars = (*NORM_INPUT_VARS, "energy_mhd_MJ")
-    columns = flat_columns(ds, measured_vars)
-    measured = {var: columns[:, column_idx] for column_idx, var in enumerate(measured_vars)}
-    energy_mhd_MJ = np.maximum(measured["energy_mhd_MJ"], MIN_WTOT_MJ)
-    slot_values = feature_values(
-        feature_set,
-        measured["ip_MA"],
-        measured["b_geo"],
-        measured["geometric_axis_r"],
-        measured["minor_radius"],
-        measured["elongation_volumetric"],
-        measured["n_e_line_average_1e20"],
-        measured["power_additional_MW"],
-        energy_mhd_MJ,
-    )
-    features = logged_feature_vector(slot_values)
+    input_vars = MEASURED_INPUT_VARS[model_family]
+    columns = flat_columns(ds, input_vars)
+    measured_inputs = dict(zip(input_vars, columns.T, strict=True))
+    energy_mhd_MJ = flat_columns(ds, ["energy_mhd_MJ"])[:, 0]
+    features = family_features(model_family, feature_set, measured_inputs, energy_mhd_MJ)
     return np.asarray(features)
 
 
 class InputNormalizer(TimeIndepModule):
-    """Network inputs of the power balance family: the logged slots of a feature set, then a stat stage, then the device embedding
+    """Network inputs of a model: the logged slots of a feature set, then a stat stage, then the device embedding
 
-    Every network, those of the p_oh and p_rad components included, reads the same vector:
-    the slots of its feature set at the measured inputs, the auxiliary power, and the stored energy.
+    Every network of a model family, those of the p_oh and p_rad components included, reads the same vector:
+    the slots of its feature set at the measured inputs of the family and a stored energy,
+    the measured one in the profile family and that of the state in the two time-dependent ones.
     The scaling laws of tau_E build their factors themselves, from the same feature set at the heating power and without the stat stage.
-    The feature set is static and the statistics of the stat stage are frozen buffers,
-    so a checkpoint carries the statistics and a restore needs a skeleton of the same feature set and stat stage.
+    The model family and the feature set are static and the statistics of the stat stage are frozen buffers,
+    so a checkpoint carries the statistics and a restore needs a skeleton of the same family, feature set, and stat stage.
 
     Under EMBEDDING_FEATURE_SET the last input is the output of the device embedding,
     a network of EMBEDDING_DEPTH hidden layers that reads which device the sample comes from as a one-hot vector.
@@ -586,8 +607,11 @@ class InputNormalizer(TimeIndepModule):
     stat_normalizer: FeatureNormalizer
     # None under every feature set but EMBEDDING_FEATURE_SET
     device_embedding: eqx.nn.MLP | None
+    model_family: str = eqx.field(static=True)
     feature_set: str = eqx.field(static=True)
 
+    # Inputs of the power balance family.
+    # The profile and transport families define a class with the fields they read beside these
     @chex.dataclass
     class Inputs:
         ip_MA: float  # Plasma current [MA]
@@ -617,30 +641,23 @@ class InputNormalizer(TimeIndepModule):
     @property
     def n_features(self) -> int:
         """Length of the feature vector"""
-        return network_input_count(self.feature_set)
+        return network_input_count(self.model_family, self.feature_set)
 
     def trainable_leaves(self) -> list:
         """Arrays of the device embedding, the one trained part of a normalizer, an empty list without an embedding
 
-        No transfer selection holds them, the embedding set has no transfer case (PowerBalanceStudy.Case.is_impossible)
+        No transfer selection holds them, the embedding set has no transfer case (Study.Case.is_impossible)
         """
         embedding_arrays = eqx.filter(self.device_embedding, eqx.is_inexact_array)
         return jax.tree.leaves(embedding_arrays)
 
-    def __call__(self, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
-        """Feature vector of one plasma at a positive stored energy, the auxiliary power in the power slot"""
-        slot_values = feature_values(
-            self.feature_set,
-            inputs.ip_MA,
-            inputs.b_geo,
-            inputs.geometric_axis_r,
-            inputs.minor_radius,
-            inputs.elongation_volumetric,
-            inputs.n_e_line_average_1e20,
-            inputs.power_additional_MW,
-            energy_mhd_MJ,
-        )
-        features = logged_feature_vector(slot_values)
+    def __call__(self, inputs: object, energy_mhd_MJ: ArrayLike) -> jnp.ndarray:
+        """Feature vector of one plasma at a stored energy
+
+        inputs: the Inputs of the model family, which hold its MEASURED_INPUT_VARS and ds_source_idx
+        """
+        measured_inputs = {var: getattr(inputs, var) for var in MEASURED_INPUT_VARS[self.model_family]}
+        features = family_features(self.model_family, self.feature_set, measured_inputs, energy_mhd_MJ)
         features_normalized = self.stat_normalizer(features, inputs.ds_source_idx)
         if self.device_embedding is None:
             return features_normalized
@@ -668,6 +685,7 @@ class InputNormalizer(TimeIndepModule):
 
 
 def make_normalizer(
+    model_family: str,
     feature_set: str,
     stat_stage: str,
     fit_ds: xr.Dataset | None,
@@ -678,6 +696,7 @@ def make_normalizer(
 ) -> InputNormalizer:
     """Build the InputNormalizer of a case
 
+    model_family: one of MODEL_FAMILIES
     device_names: every device of the global registry in index order, which sets the rows of the statistics and the inputs of the device embedding
     fit_ds: training data the stat stage is fitted on, at the measured stored energy.
     None gives identity statistics with the pytree structure of the fitted ones,
@@ -686,13 +705,13 @@ def make_normalizer(
     prng_seed: seed of the initial device embedding
     device_weights: weight of a timeslice of each named device in the statistics of a global stat stage, 1 for a device not named
     """
-    if feature_set not in FEATURE_SET_SLOTS:
+    if feature_set not in FEATURE_SETS:
         raise ValueError(f"Unknown feature set: {feature_set}. Must be one of {FEATURE_SETS}.")
     fit_data = None
     if fit_ds is not None and stat_stage in FITTED_STAT_STAGES:
-        features = measured_feature_matrix(feature_set, fit_ds)
+        features = measured_feature_matrix(model_family, feature_set, fit_ds)
         fit_data = feature_fit_arrays(fit_ds, features)
-    n_features = len(FEATURE_SET_SLOTS[feature_set])
+    n_features = len(FEATURE_SET_SLOTS[model_family][feature_set])
     named_weights = device_weights or {}
     weight_by_device = np.array([named_weights.get(device, 1.0) for device in device_names])
     stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(device_names), n_features, target_idx, weight_by_device)
@@ -708,4 +727,6 @@ def make_normalizer(
             activation=jax.nn.tanh,
             key=embedding_key,
         )
-    return InputNormalizer(stat_normalizer=stat_normalizer, device_embedding=device_embedding, feature_set=feature_set)
+    return InputNormalizer(
+        stat_normalizer=stat_normalizer, device_embedding=device_embedding, model_family=model_family, feature_set=feature_set
+    )
