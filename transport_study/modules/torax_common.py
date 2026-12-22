@@ -15,6 +15,9 @@ from torax._src.geometry import trapped_fraction as torax_trapped_fraction
 
 from transport_study.modules import plasma_parameters
 from transport_study.modules.model_types import mlp_parameter_count
+from transport_study.modules.torax_overrides import install_torax_overrides
+
+install_torax_overrides()
 
 # For each type of TORAX transport model:
 # the coefficients predicted by the transport network, in the order of the network outputs.
