@@ -9,11 +9,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     LABEL_FONTSIZE,
     LEGEND_FONTSIZE,
-    LEGEND_STYLE,
     TEXT_COLOR,
+    figure_theme,
     style_axis,
 )
 
@@ -57,6 +56,7 @@ def steps_before(step: int, num_steps: int) -> np.ndarray:
     return np.maximum(steps, 0)
 
 
+@figure_theme("dark")
 def plot_buffer_seed(time_s: np.ndarray, start: int, segment_length: int, traces: list[tuple], title: str, output_path: Path) -> None:
     """Plot the measured traces of a shot around a segment start, with the buffer seed and the first step of the segment repeated
 
@@ -65,19 +65,19 @@ def plot_buffer_seed(time_s: np.ndarray, start: int, segment_length: int, traces
     time_ms = 1e3 * time_s
     segment_end = min(start + segment_length, time_s.size)
     segment_steps = np.arange(start, segment_end)
-    fig, axes = plt.subplots(len(traces), 1, figsize=(9, 4.0 * len(traces)), facecolor=BACKGROUND_COLOR, sharex=True, squeeze=False)
+    fig, axes = plt.subplots(len(traces), 1, figsize=(9, 4.0 * len(traces)), sharex=True, squeeze=False)
     for ax, (label, series, buffer_steps, buffer_values) in zip(axes[:, 0], traces, strict=True):
         ax.plot(time_ms, series, color="0.7", linewidth=1.5, label="Measured over the shot")
         ax.plot(time_ms[segment_steps], series[segment_steps], color="tab:green", linewidth=3, label="Training segment")
         ax.plot(time_ms[buffer_steps], buffer_values, "o", color="tab:orange", markersize=5, label="Buffer seed: measured steps")
         first_step_repeated = np.full(buffer_steps.size, series[start])
         ax.plot(time_ms[buffer_steps], first_step_repeated, "x", color="tab:red", markersize=5, label="First step of the segment repeated")
-        ax.axvline(time_ms[start], color=TEXT_COLOR, linestyle=":", linewidth=1)
-        ax.set_ylabel(label, fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+        ax.axvline(time_ms[start], color=TEXT_COLOR.active, linestyle=":", linewidth=1)
+        ax.set_ylabel(label, fontsize=LABEL_FONTSIZE)
         style_axis(ax)
-    axes[0, 0].set_title(title, color=TEXT_COLOR)
-    axes[0, 0].legend(fontsize=LEGEND_FONTSIZE, loc="upper left", **LEGEND_STYLE)
-    axes[-1, 0].set_xlabel("Time [ms]", fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+    axes[0, 0].set_title(title)
+    axes[0, 0].legend(fontsize=LEGEND_FONTSIZE, loc="upper left")
+    axes[-1, 0].set_xlabel("Time [ms]", fontsize=LABEL_FONTSIZE)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=150, facecolor=fig.get_facecolor(), bbox_inches="tight")
+    fig.savefig(output_path, dpi=150, bbox_inches="tight")
     plt.close(fig)

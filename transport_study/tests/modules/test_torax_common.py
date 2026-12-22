@@ -47,6 +47,7 @@ from transport_study.modules.torax_common import (
     transport_provider_mapping,
     validate_transport_model_name,
 )
+from transport_study.plot_style import figure_theme
 from transport_study.tests.device_stores import (
     DEVICE_PATHS,
     load_device_store,
@@ -670,6 +671,7 @@ MAX_CONTOUR_ROWS = 20000
 @pytest.mark.slow
 @pytest.mark.parametrize("device", sorted(DEVICE_PATHS))
 class TestMillerContourOnStores:
+    @figure_theme("dark")
     def test_lcfs_elongation_against_stored_elongation(self, device, request):
         """Compare the contour elongation solved from the plasma volume with the elongation of the reconstructed LCFS"""
         if not DEVICE_PATHS[device].exists():

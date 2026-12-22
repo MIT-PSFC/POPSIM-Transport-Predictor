@@ -17,16 +17,16 @@ import xarray as xr
 
 from transport_study import EPISODE_DIM
 from transport_study.orchestration.case_reports import (
+    PREDICTED_COLOR,
     TITLE_FONTSIZE,
     best_worst_pdf,
     shade_stages,
 )
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     LABEL_FONTSIZE,
-    LEGEND_STYLE,
     TEXT_COLOR,
     TICK_FONTSIZE,
+    ThemedColor,
     style_axis,
 )
 from transport_study.power_balance_transfer.study_metrics import (
@@ -35,6 +35,7 @@ from transport_study.power_balance_transfer.study_metrics import (
 )
 
 REPORT_FILENAME = "best_worst_shots.pdf"
+REL_ERROR_COLOR = ThemedColor("#ff8c1a", "#a3560a")
 
 
 def _result_signal(result_ds: xr.Dataset) -> str:
@@ -107,27 +108,26 @@ def _shot_page(
     device = str(ts_metrics.ds_source[records[0]]) if len(records) else str(shot_res["ds_source"].values)
 
     fig, (ax_traj, ax_err) = plt.subplots(2, 1, figsize=(11, 8), sharex=True)
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
 
     style_axis(ax_traj)
-    ax_traj.plot(res_time[valid], targ[valid], color="white", linewidth=2, linestyle="--", label="Measured")
-    ax_traj.plot(res_time[valid], pred[valid], color="#0095ff", linewidth=2, label="Predicted")
-    ax_traj.set_ylabel(f"{signal.rsplit('_', 1)[0]} [{unit}]", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+    ax_traj.plot(res_time[valid], targ[valid], color=TEXT_COLOR.active, linewidth=2, linestyle="--", label="Measured")
+    ax_traj.plot(res_time[valid], pred[valid], color=PREDICTED_COLOR.active, linewidth=2, label="Predicted")
+    ax_traj.set_ylabel(f"{signal.rsplit('_', 1)[0]} [{unit}]", fontsize=LABEL_FONTSIZE)
 
     style_axis(ax_err)
-    ax_err.plot(record_time, ts_metrics.best("abs")[records], color="#0095ff", linewidth=1.5, label=f"Abs error [{unit}]")
-    ax_err.plot(record_time, ts_metrics.best("rel")[records], color="#ff60ec", linewidth=1.5, label="Rel error")
-    ax_err.set_ylabel("Error", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-    ax_err.set_xlabel("Time [s]", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+    ax_err.plot(record_time, ts_metrics.best("abs")[records], color=PREDICTED_COLOR.active, linewidth=1.5, label=f"Abs error [{unit}]")
+    ax_err.plot(record_time, ts_metrics.best("rel")[records], color=REL_ERROR_COLOR.active, linewidth=1.5, label="Rel error")
+    ax_err.set_ylabel("Error", fontsize=LABEL_FONTSIZE)
+    ax_err.set_xlabel("Time [s]", fontsize=LABEL_FONTSIZE)
 
     # Stage shading on both panels, aux-heated spans on the error panel only
     stage_handles = shade_stages((ax_traj, ax_err), ax_err, ts_metrics, records)
     handles, _ = ax_traj.get_legend_handles_labels()
-    ax_traj.legend(handles=handles + stage_handles, fontsize=TICK_FONTSIZE, loc="upper right", **LEGEND_STYLE)
-    ax_err.legend(fontsize=TICK_FONTSIZE, loc="upper right", **LEGEND_STYLE)
+    ax_traj.legend(handles=handles + stage_handles, fontsize=TICK_FONTSIZE, loc="upper right")
+    ax_err.legend(fontsize=TICK_FONTSIZE, loc="upper right")
 
     title = shot_title(ts_metrics, records, shot, device, title_prefix, unit)
-    fig.suptitle(title, color=TEXT_COLOR, fontsize=TITLE_FONTSIZE)
+    fig.suptitle(title, fontsize=TITLE_FONTSIZE)
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     return fig
 

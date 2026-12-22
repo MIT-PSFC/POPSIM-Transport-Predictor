@@ -18,6 +18,7 @@ from transport_study.orchestration.tables import (
     SEED_SUFFIXES,
     write_summary_comparison_tables,
 )
+from transport_study.plot_style import figure_theme
 from transport_study.power_balance_transfer import study_metrics
 from transport_study.power_balance_transfer.case_reports import shot_pdf
 from transport_study.power_balance_transfer.study_metrics import (
@@ -234,7 +235,8 @@ def test_shot_time_averaged(ts_metrics):
 
 def test_shot_pdf(tmp_path, result_ds, ts_metrics):
     pdf_path = tmp_path / "case_reports" / "best_worst_shots.pdf"
-    shot_pdf(result_ds, ts_metrics, pdf_path)
+    with figure_theme("dark"):
+        shot_pdf(result_ds, ts_metrics, pdf_path)
     assert pdf_path.exists()
     assert pdf_path.stat().st_size > 0
 

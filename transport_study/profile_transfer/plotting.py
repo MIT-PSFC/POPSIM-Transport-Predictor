@@ -52,14 +52,14 @@ from transport_study.orchestration.comparison_figures import (
     mask_select,
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
-from transport_study.plot_style import LABEL_FONTSIZE, TEXT_COLOR
+from transport_study.plot_style import LABEL_FONTSIZE, TEXT_COLOR, ThemedColor
 
 # Label of every model type, as its class declares it
 MODEL_LABELS = model_labels(MODEL_CLASSES)
 
 GEOM_COLORS = {
-    "circular": "#0095ff",
-    "miller": "#ffb347",
+    "circular": ThemedColor("#0095ff", "#0096ff"),
+    "miller": ThemedColor("#ffb347", "#a3560a"),
 }
 
 GEOM_LABELS = {
@@ -202,7 +202,7 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
             unfrozen_shots = np.atleast_1d(unfrozen["num_target_shots"].values)
             shared = sorted(set(frozen_shots.tolist()) & set(unfrozen_shots.tolist()))
 
-            color = TD_COLORS.get(td, TEXT_COLOR)
+            color = TD_COLORS.get(td, TEXT_COLOR).active
             linestyle = da_linestyles.get(da, "-")
             label = f"{TD_LABELS.get(td, td)} / {DA_LABELS.get(da, da)}"
             if len(norms) > 1:
@@ -238,11 +238,10 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
             plt.close(fig)
             continue
         for ax in axes.flat:
-            ax.axhline(0, color=TEXT_COLOR, linewidth=0.8, linestyle=":")
+            ax.axhline(0, color=TEXT_COLOR.active, linewidth=0.8, linestyle=":")
         for row, metric in enumerate(METRIC_LABELS):
             axes[row, 0].set_ylabel(
                 f"Delta {METRIC_LABELS[metric].lower()}\n(frozen - unfrozen)",
-                color=TEXT_COLOR,
                 fontsize=LABEL_FONTSIZE - 1,
             )
         model_label = MODEL_LABELS[model_type]

@@ -26,7 +26,7 @@ from transport_study.orchestration.organize_data import (
 )
 from transport_study.orchestration.study import CaseGridConfig
 from transport_study.orchestration.target_shots import TargetSplit
-from transport_study.plot_style import TEXT_COLOR
+from transport_study.plot_style import figure_theme
 from transport_study.signals import add_hazard
 from transport_study.tests.datasets.synthetic_store import (
     DT,
@@ -41,7 +41,11 @@ from transport_study.tests.device_stores import (
     ratio_histogram,
     save_device_figure,
 )
-from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
+from transport_study.tests.sample_data import (
+    SAMPLE_DIR,
+    SAMPLE_TARGET_SPLITS,
+    requires_sample_data,
+)
 
 OUTPUT_DIR = Path(__file__).parents[1] / "test_outputs" / "orchestration" / "test_organize_data"
 
@@ -502,6 +506,7 @@ POWER_BALANCE_COMPLETE_SIGNALS = (
 @pytest.mark.slow
 @pytest.mark.parametrize("device", sorted(DEVICE_PATHS))
 class TestVolumetricElongationOnStores:
+    @figure_theme("dark")
     def test_volumetric_elongation_against_lcfs_elongation(self, device, request):
         """Compare add_volumetric_elongation from stored volume against LCFS elongation on every complete step"""
         if not DEVICE_PATHS[device].exists():
@@ -532,7 +537,6 @@ class TestVolumetricElongationOnStores:
         ax.set_title(
             f"no value on {100 * share_without_value:.2f} percent of complete steps, "
             f"ratio below 0.9 on {100 * share_ratio_low:.2f} percent",
-            color=TEXT_COLOR,
             fontsize=8,
         )
         save_device_figure(fig, OUTPUT_DIR, request, device, "volumetric elongation from stored volume")

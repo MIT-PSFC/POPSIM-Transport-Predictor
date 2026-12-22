@@ -34,11 +34,12 @@ DECLARED_MODEL_TYPES = [
 def test_model_type_has_label_and_color_of_its_paradigm(model_class, model_type):
     assert model_class.MODEL_TYPES[model_type].strip()
 
-    # Warm hues for a data-driven model type, cool hues for a SciML one
+    # Warm hues for a data-driven model type, cool hues for a SciML one, in each figure theme
     hue_min_deg, hue_max_deg = PARADIGM_HUE_RANGES[model_class.PARADIGM]
-    color_rgb = to_rgb(MODEL_COLORS[model_type])
-    hue_deg = 360.0 * colorsys.rgb_to_hsv(*color_rgb)[0]
-    assert hue_min_deg <= hue_deg < hue_max_deg, f"{model_type}: hue {hue_deg:.0f} outside the {model_class.PARADIGM} range"
+    for color in MODEL_COLORS[model_type]:
+        color_rgb = to_rgb(color)
+        hue_deg = 360.0 * colorsys.rgb_to_hsv(*color_rgb)[0]
+        assert hue_min_deg <= hue_deg < hue_max_deg, f"{model_type}: hue {hue_deg:.0f} outside the {model_class.PARADIGM} range"
 
 
 def test_no_color_for_undeclared_model_type():

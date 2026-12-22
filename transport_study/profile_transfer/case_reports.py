@@ -22,14 +22,13 @@ from PIL import Image
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
 from transport_study.modules.trb_utils import GRAD_RHO_MAX
 from transport_study.orchestration.case_reports import (
+    PREDICTED_COLOR,
     TITLE_FONTSIZE,
     atomic_output,
     best_worst_pdf,
 )
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     LABEL_FONTSIZE,
-    LEGEND_STYLE,
     TEXT_COLOR,
     TICK_FONTSIZE,
     style_axis,
@@ -105,7 +104,6 @@ def _timeslice_panel(
     d_rho = np.diff(rho)
 
     fig, axes = plt.subplots(2, 2, figsize=(11, 8))
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
 
     for col, var in enumerate(PANEL_VARS):
         targ = shot_res[f"{var}_targ"].values
@@ -119,21 +117,23 @@ def _timeslice_panel(
 
         ax_val = axes[0, col]
         style_axis(ax_val)
-        ax_val.fill_between(rho, targ - err, targ + err, color="white", alpha=0.25, linewidth=0)
-        ax_val.plot(rho, targ, color="white", linewidth=2, linestyle="--", label="Measured")
-        ax_val.plot(rho, pred, color="#0095ff", linewidth=2, label="Predicted")
-        ax_val.set_ylabel(VALUE_LABELS[var], color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+        ax_val.fill_between(rho, targ - err, targ + err, color=TEXT_COLOR.active, alpha=0.25, linewidth=0)
+        ax_val.plot(rho, targ, color=TEXT_COLOR.active, linewidth=2, linestyle="--", label="Measured")
+        ax_val.plot(rho, pred, color=PREDICTED_COLOR.active, linewidth=2, label="Predicted")
+        ax_val.set_ylabel(VALUE_LABELS[var], fontsize=LABEL_FONTSIZE)
         if ylims and f"{var}_value" in ylims:
             ax_val.set_ylim(*ylims[f"{var}_value"])
 
         ax_grad = axes[1, col]
         style_axis(ax_grad)
         _shade_ignored_grad_region(ax_grad, rho_mid)
-        ax_grad.fill_between(rho_mid, grad_targ_mid - grad_err_mid, grad_targ_mid + grad_err_mid, color="white", alpha=0.25, linewidth=0)
-        ax_grad.plot(rho_mid, grad_targ_mid, color="white", linewidth=2, linestyle="--", label="Measured")
-        ax_grad.plot(rho_mid, grad_pred, color="#0095ff", linewidth=2, label="Predicted")
-        ax_grad.set_ylabel(GRAD_LABELS[var], color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-        ax_grad.set_xlabel(r"$\rho_{tor,N}$", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+        ax_grad.fill_between(
+            rho_mid, grad_targ_mid - grad_err_mid, grad_targ_mid + grad_err_mid, color=TEXT_COLOR.active, alpha=0.25, linewidth=0
+        )
+        ax_grad.plot(rho_mid, grad_targ_mid, color=TEXT_COLOR.active, linewidth=2, linestyle="--", label="Measured")
+        ax_grad.plot(rho_mid, grad_pred, color=PREDICTED_COLOR.active, linewidth=2, label="Predicted")
+        ax_grad.set_ylabel(GRAD_LABELS[var], fontsize=LABEL_FONTSIZE)
+        ax_grad.set_xlabel(r"$\rho_{tor,N}$", fontsize=LABEL_FONTSIZE)
         if ylims and f"{var}_gradient" in ylims:
             ax_grad.set_ylim(*ylims[f"{var}_gradient"])
         else:
@@ -146,8 +146,8 @@ def _timeslice_panel(
                 )
             )
 
-    axes[0, 0].legend(fontsize=TICK_FONTSIZE, loc="upper right", **LEGEND_STYLE)
-    fig.suptitle(f"{title_prefix}{_record_title(ts_metrics, record_idx)}", color=TEXT_COLOR, fontsize=TITLE_FONTSIZE)
+    axes[0, 0].legend(fontsize=TICK_FONTSIZE, loc="upper right")
+    fig.suptitle(f"{title_prefix}{_record_title(ts_metrics, record_idx)}", fontsize=TITLE_FONTSIZE)
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     return fig
 
@@ -194,7 +194,7 @@ def _shot_ylims(result_ds: xr.Dataset, ts_metrics: CaseTimesliceMetrics, record_
 
 def _fig_to_image(fig: plt.Figure) -> Image.Image:
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=90, facecolor=fig.get_facecolor())
+    fig.savefig(buf, format="png", dpi=90)
     plt.close(fig)
     buf.seek(0)
     return Image.open(buf).convert("RGB")

@@ -24,11 +24,11 @@ from transport_study.modules.profile_predictor.train_configs import (
 )
 from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
 from transport_study.orchestration.case_analysis import (
+    comparison_family_figures,
     log_section,
     run_case_analysis,
     run_subset_analysis,
 )
-from transport_study.orchestration.comparison_figures import comparison_figures
 from transport_study.orchestration.organize_data import (
     PROFILE_SHAPE_VARS,
     PROFILE_TARGET_VARS,
@@ -45,6 +45,7 @@ from transport_study.orchestration.study import (
     model_type_field_choices,
 )
 from transport_study.orchestration.target_shots import BASE_TARGET_SHOT_ORDER
+from transport_study.plot_style import FIGURE_THEMES, figure_theme, theme_figure_dir
 from transport_study.profile_transfer.data_visualization import DataVisualization
 from transport_study.profile_transfer.plotting import (
     COMPARISON_FAMILIES,
@@ -381,11 +382,12 @@ class ProfileStudy(Study):
         collected_metrics = run_case_analysis(self, enable_parallelism, item_names, cases, recompute)
         # Stage-resolved value / gradient / combined chi metrics of every finished case
         metrics_ds = collected_metrics[STAGE_ITEM]
-        for family in COMPARISON_FAMILIES:
-            log_section(family.title)
-            comparison_figures(metrics_ds, LAYOUT, family, self.figure_dir)
+        comparison_family_figures(metrics_ds, LAYOUT, COMPARISON_FAMILIES, self.figure_dir)
         log_section("Shape freezing comparison")
-        freeze_shapes_comparison(metrics_ds, self.figure_dir)
+        for theme in FIGURE_THEMES:
+            theme_dir = theme_figure_dir(self.figure_dir, theme)
+            with figure_theme(theme):
+                freeze_shapes_comparison(metrics_ds, theme_dir)
 
         log_section("Comparison tables")
         results_ds = xr.load_dataset(self.collected_results_path())

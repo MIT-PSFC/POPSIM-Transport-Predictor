@@ -21,6 +21,7 @@ from transport_validation_datasets.machine.generic import normalized_beta
 
 from transport_study import RADIAL_DIM
 from transport_study.modules import plasma_parameters
+from transport_study.plot_style import figure_theme
 from transport_study.tests.device_stores import (
     DEVICE_PATHS,
     load_device_store,
@@ -297,6 +298,7 @@ class TestStoreComparisons:
     The figure carries the spread.
     """
 
+    @figure_theme("dark")
     def test_normalized_beta_against_stored_beta(self, device_store, request):
         """Normalized beta from the stored energy and volume, against the stored one moved from b0 to b_geo"""
         device, ds = device_store
@@ -312,6 +314,7 @@ class TestStoreComparisons:
 
         np.testing.assert_allclose(np.median(ratio_same_field), 1.0, rtol=0.01)
 
+    @figure_theme("dark")
     def test_volume_of_lcfs_elongation_against_reconstruction_volume(self, device_store, request):
         """Volume of the elliptic torus with the stored LCFS elongation in place of the volumetric one it expects"""
         device, ds = device_store
@@ -330,6 +333,7 @@ class TestStoreComparisons:
         # A shaped LCFS holds less area than the ellipse of its height and width, so the elliptic volume is the larger
         assert 1.0 < np.median(ratio_elliptic) < 1.35
 
+    @figure_theme("dark")
     def test_stored_energy_temperature_against_profile_average(self, device_store, request):
         device, ds = device_store
         ds_core = ds.sel({RADIAL_DIM: slice(0.0, 1.0)})
@@ -354,6 +358,7 @@ class TestStoreComparisons:
         # T_i above T_e and fast ions put the stored energy temperature above <T_e>, most on MAST
         assert 0.5 < np.median(ratio_temperature) < 3.5
 
+    @figure_theme("dark")
     def test_power_scales_against_measured_powers(self, device_store, request):
         device, ds = device_store
         # Rows with a positive ohmic power alone: the stored P_oh of DIII-D is 0 on about 4 of 10 fresh equilibria

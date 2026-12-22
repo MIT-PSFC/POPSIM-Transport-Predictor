@@ -13,13 +13,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 
-from transport_study.orchestration.case_reports import TITLE_FONTSIZE, shade_stages
+from transport_study.orchestration.case_reports import (
+    PREDICTED_COLOR,
+    TITLE_FONTSIZE,
+    shade_stages,
+)
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     LABEL_FONTSIZE,
-    LEGEND_STYLE,
-    TEXT_COLOR,
     TICK_FONTSIZE,
+    ThemedColor,
     style_axis,
 )
 from transport_study.power_balance_transfer.case_reports import (  # noqa: F401 case_report_done is part of the ANALYSIS_REPORTS_MODULE contract
@@ -36,11 +38,11 @@ from transport_study.transport_transfer.study_metrics import (
 
 # Chi traces of a page: metric name, label, color, line width
 CHI_TRACES = (
-    ("combined", "Chi (value + gradient)", "#0095ff", 2.0),
-    ("value", "Value chi", "#8dff36", 1.0),
-    ("grad", "Gradient chi", "#ffb347", 1.0),
+    ("combined", "Chi (value + gradient)", PREDICTED_COLOR, 2.0),
+    ("value", "Value chi", ThemedColor("#9afa4f", "#56c004"), 1.0),
+    ("grad", "Gradient chi", ThemedColor("#e08a10", "#a27028"), 1.0),
 )
-DIVERGED_COLOR = "#ff4d4d"
+DIVERGED_COLOR = ThemedColor("#e41312", "#9f0202")
 
 
 def _shot_page(
@@ -60,25 +62,26 @@ def _shot_page(
     device = str(ts_metrics.ds_source[records[0]])
 
     fig, ax = plt.subplots(figsize=(11, 5))
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
     style_axis(ax)
     # Chi is NaN at the stale timeslices, a line through the finite ones only keeps it visible
     for name, label, color, linewidth in CHI_TRACES:
         values = ts_metrics.best(name)[records]
         mask_finite = np.isfinite(values) & (values > 0)
-        ax.plot(record_time[mask_finite], values[mask_finite], color=color, linewidth=linewidth, marker=".", markersize=3, label=label)
+        ax.plot(
+            record_time[mask_finite], values[mask_finite], color=color.active, linewidth=linewidth, marker=".", markersize=3, label=label
+        )
     for diverged_time in record_time[ts_metrics.best("diverged")[records] == 1]:
-        ax.axvline(diverged_time, color=DIVERGED_COLOR, linewidth=0.8, alpha=0.6, zorder=1)
+        ax.axvline(diverged_time, color=DIVERGED_COLOR.active, linewidth=0.8, alpha=0.6, zorder=1)
     ax.set_yscale("log")
-    ax.set_xlabel("Time [s]", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-    ax.set_ylabel("Chi", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+    ax.set_xlabel("Time [s]", fontsize=LABEL_FONTSIZE)
+    ax.set_ylabel("Chi", fontsize=LABEL_FONTSIZE)
 
     stage_handles = shade_stages((ax,), ax, ts_metrics, records)
     handles, _ = ax.get_legend_handles_labels()
-    ax.legend(handles=handles + stage_handles, fontsize=TICK_FONTSIZE, loc="upper right", **LEGEND_STYLE)
+    ax.legend(handles=handles + stage_handles, fontsize=TICK_FONTSIZE, loc="upper right")
 
     title = shot_title(ts_metrics, records, shot, device, title_prefix, title_metrics=(("combined", "chi"), ("rel", "rel err")))
-    fig.suptitle(title, color=TEXT_COLOR, fontsize=TITLE_FONTSIZE)
+    fig.suptitle(title, fontsize=TITLE_FONTSIZE)
     fig.tight_layout(rect=(0, 0, 1, 0.9))
     return fig
 

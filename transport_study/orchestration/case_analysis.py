@@ -23,7 +23,7 @@ from transport_study.orchestration.case_metrics import (
     compute_missing_metric_items,
 )
 from transport_study.orchestration.case_reports import (
-    case_report_dir,
+    case_report_dirs,
     generate_case_report,
 )
 from transport_study.orchestration.comparison_figures import (
@@ -44,6 +44,7 @@ from transport_study.orchestration.tables import (
     write_subset_comparison_tables,
     write_summary_comparison_tables,
 )
+from transport_study.plot_style import FIGURE_THEMES, figure_theme, theme_figure_dir
 
 # Resubmission cap per case and how often the driver rechecks for finished cases
 ANALYSIS_MAX_ATTEMPTS = 3
@@ -53,7 +54,7 @@ ANALYSIS_POLL_INTERVAL_S = 30
 def _analysis_case_done(study, case, item_names: tuple[str, ...], figure_dir: Path) -> bool:
     """Whether a finished case needs no more analysis work for these metric items.
 
-    Each item has its cache, and the report that comes with the stage item is on disk,
+    Each item has its cache, and the report that comes with the stage item is on disk in every figure theme,
     unless the stage cache is the empty 'nothing valid' marker or the case is borrowed (no report here).
     """
     cache_paths = {item_name: study.cached_metric_item_path(case, item_name) for item_name in item_names}
@@ -65,8 +66,8 @@ def _analysis_case_done(study, case, item_names: tuple[str, ...], figure_dir: Pa
     if not stage_ds.data_vars:
         return True
     reports_module = import_module(study.ANALYSIS_REPORTS_MODULE)
-    case_dir = case_report_dir(figure_dir, case)
-    return reports_module.case_report_done(case_dir)
+    report_dirs = case_report_dirs(figure_dir, case)
+    return all(reports_module.case_report_done(case_dir) for case_dir in report_dirs.values())
 
 
 def compute_case_analysis(study, case, item_names: tuple[str, ...]) -> None:
@@ -199,8 +200,9 @@ def _delete_case_analysis(study, cases: list, item_names: tuple[str, ...]) -> No
             item_path = study.metric_item_path(case, item_name)
             item_path.unlink(missing_ok=True)
         if STAGE_ITEM in item_names:
-            case_dir = case_report_dir(study.figure_dir, case)
-            shutil.rmtree(case_dir, ignore_errors=True)
+            report_dirs = case_report_dirs(study.figure_dir, case)
+            for case_dir in report_dirs.values():
+                shutil.rmtree(case_dir, ignore_errors=True)
 
 
 def run_case_analysis(study, enable_parallelism: bool, item_names: tuple[str, ...], cases: list, recompute: bool) -> dict[str, xr.Dataset]:
@@ -221,23 +223,33 @@ def run_case_analysis(study, enable_parallelism: bool, item_names: tuple[str, ..
     return {item_name: collect_metrics(study, item_name) for item_name in study.METRIC_ITEMS}
 
 
+def comparison_family_figures(
+    ds: xr.Dataset, layout: ComparisonLayout, families: tuple[ComparisonFamily, ...], figure_dir: Path, relative_dir: str = ""
+) -> None:
+    """Draw every comparison family in every figure theme (comparison_figures), under relative_dir of the directory of the theme"""
+    for family in families:
+        log_section(f"{family.title}, {relative_dir}" if relative_dir else family.title)
+        for theme in FIGURE_THEMES:
+            theme_dir = theme_figure_dir(figure_dir, theme)
+            with figure_theme(theme):
+                comparison_figures(ds, layout, family, theme_dir / relative_dir)
+
+
 def run_subset_analysis(
     study, subsets_ds: xr.Dataset, subset_layout: ComparisonLayout, families: tuple[ComparisonFamily, ...], table_spec: ComparisonTableSpec
 ) -> None:
-    """Write the comparison figures and tables of the collected subsets item, under the SUBSETS_ITEM directory of the figure dir.
+    """Write the comparison figures and tables of the collected subsets item.
 
-    The figures are those of the families on subset_layout, a column per shot subset.
+    The figures are those of the families on subset_layout, a column per shot subset,
+    under the SUBSETS_ITEM directory of each figure theme, and the tables are under that of the figure dir.
     Nothing is written while no case holds the item.
     """
     if not subsets_ds.data_vars:
         logger.warning("No case holds a subsets item, skipping the shot subset figures and tables")
         return
-    subsets_figure_dir = study.figure_dir / SUBSETS_ITEM
-    for family in families:
-        log_section(f"{family.title} by shot subset")
-        comparison_figures(subsets_ds, subset_layout, family, subsets_figure_dir)
+    comparison_family_figures(subsets_ds, subset_layout, families, study.figure_dir, SUBSETS_ITEM)
     log_section("Shot subset tables")
-    write_subset_comparison_tables(subsets_ds, table_spec, subsets_figure_dir)
+    write_subset_comparison_tables(subsets_ds, table_spec, study.figure_dir / SUBSETS_ITEM)
 
 
 def run_summary_analysis(
@@ -257,6 +269,7 @@ def run_summary_analysis(
     The metric items and reports of the cases (run_case_analysis), then the comparison figures and the per-axis comparison tables,
     the same over the shot subsets (run_subset_analysis),
     and for a study with the lead-time item its figures (comparison_figures.lead_time_figures), under the LEAD_TIME_ITEM directory.
+    Every figure is drawn in every figure theme, under the directory of the theme (plot_style.theme_figure_dir).
     The figures read the collected results, or with figures_from_metrics the collected stage item.
     """
     collected_metrics = run_case_analysis(study, enable_parallelism, item_names, cases, recompute)
@@ -264,9 +277,7 @@ def run_summary_analysis(
     metrics_ds = collected_metrics[STAGE_ITEM]
     results_ds = xr.load_dataset(study.collected_results_path())
     figures_ds = metrics_ds if figures_from_metrics else results_ds
-    for family in families:
-        log_section(family.title)
-        comparison_figures(figures_ds, layout, family, study.figure_dir)
+    comparison_family_figures(figures_ds, layout, families, study.figure_dir)
 
     log_section("Comparison tables")
     write_summary_comparison_tables(results_ds, metrics_ds, table_spec, study.figure_dir)
@@ -276,5 +287,8 @@ def run_summary_analysis(
     if LEAD_TIME_ITEM in collected_metrics:
         log_section("Lead-time figures")
         score_label = import_module(study.ANALYSIS_METRICS_MODULE).LEAD_TIME_SCORE_LABEL
-        lead_time_figure_dir = study.figure_dir / LEAD_TIME_ITEM
-        lead_time_figures(collected_metrics[LEAD_TIME_ITEM], layout, score_label, study.training_segment_steps, lead_time_figure_dir)
+        lead_time_ds = collected_metrics[LEAD_TIME_ITEM]
+        for theme in FIGURE_THEMES:
+            theme_dir = theme_figure_dir(study.figure_dir, theme)
+            with figure_theme(theme):
+                lead_time_figures(lead_time_ds, layout, score_label, study.training_segment_steps, theme_dir / LEAD_TIME_ITEM)

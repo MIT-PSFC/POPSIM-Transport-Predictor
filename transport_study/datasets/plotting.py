@@ -1,4 +1,4 @@
-"""Diagnostic plots of a device store, drawn in the study's working units."""
+"""Diagnostic plots of a device store in the working units of the study, in the dark figure theme"""
 
 from pathlib import Path
 
@@ -8,7 +8,11 @@ import xarray as xr
 from matplotlib.backends.backend_pdf import PdfPages
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
-from transport_study.plot_style import BACKGROUND_COLOR, FACE_COLOR, TEXT_COLOR
+from transport_study.plot_style import (
+    AXES_SURFACE_COLOR,
+    FIGURE_SURFACE_COLOR,
+    figure_theme,
+)
 from transport_study.signals import convert_to_working_units
 
 TITLE_FONTSIZE = 20
@@ -70,6 +74,7 @@ def variable_stats(ds: xr.Dataset) -> dict[str, dict[str, float]]:
     return stats
 
 
+@figure_theme("dark")
 def ds_profile_plot(
     ds: str | xr.Dataset,
     fig_dir: Path | str,
@@ -94,11 +99,9 @@ def ds_profile_plot(
         time = shot_ds_valid["time"].values
 
         fig, axes = plt.subplots(2, 1, figsize=(16, 12), sharex=True)
-        fig.patch.set_facecolor(BACKGROUND_COLOR)
         fig.suptitle(
             f"{title} - {shot}",
             fontsize=TITLE_FONTSIZE,
-            color=TEXT_COLOR,
         )
 
         for ax, (name, cmap, panel_title) in zip(axes, panels, strict=True):
@@ -112,16 +115,13 @@ def ds_profile_plot(
                 nan_overlay[:, mask_nan_timestep] = 1.0
                 ax.pcolormesh(time, rho, nan_overlay, cmap="Reds", alpha=0.8, shading="nearest")
 
-            ax.set_ylabel(r"$\rho_{tor,N}$", fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
-            ax.set_title(panel_title, fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+            ax.set_ylabel(r"$\rho_{tor,N}$", fontsize=LABEL_FONTSIZE)
+            ax.set_title(panel_title, fontsize=LABEL_FONTSIZE)
             cbar = plt.colorbar(mesh, ax=ax)
-            cbar.ax.tick_params(labelsize=TICK_FONTSIZE, colors=TEXT_COLOR)
-            ax.set_facecolor(FACE_COLOR)
-            ax.tick_params(axis="both", labelsize=TICK_FONTSIZE, colors=TEXT_COLOR)
+            cbar.ax.tick_params(labelsize=TICK_FONTSIZE)
+            ax.tick_params(axis="both", labelsize=TICK_FONTSIZE)
             ax.set_xlim(time.min(), time.max())
-            for spine in ax.spines.values():
-                spine.set_color(TEXT_COLOR)
-        axes[-1].set_xlabel("Time [s]", fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+        axes[-1].set_xlabel("Time [s]", fontsize=LABEL_FONTSIZE)
 
         fig.tight_layout()
         fig.savefig(Path(fig_dir) / f"{shot}_profiles.png", dpi=150)
@@ -220,7 +220,7 @@ def _plot_summary_panel(ax, shot_ds, panel, ylims):
     for var in panel["left_vars"]:
         if var in shot_ds:
             ax.plot(shot_ds["time"], shot_ds[var], label=var, color=panel["left_colors"].get(var))
-    ax.set_ylabel(panel["left_label"], fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+    ax.set_ylabel(panel["left_label"], fontsize=LABEL_FONTSIZE)
     if ylims.get("left") is not None:
         ax.set_ylim(ylims["left"])
 
@@ -240,8 +240,8 @@ def _plot_summary_panel(ax, shot_ds, panel, ylims):
         for var in panel["right_vars"]:
             if var in shot_ds:
                 ax_right.plot(shot_ds["time"], shot_ds[var], label=var, color=panel["right_colors"].get(var), linestyle="--")
-        ax_right.set_ylabel(panel["right_label"], fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
-        ax_right.tick_params(axis="y", labelsize=TICK_FONTSIZE, colors=TEXT_COLOR)
+        ax_right.set_ylabel(panel["right_label"], fontsize=LABEL_FONTSIZE)
+        ax_right.tick_params(axis="y", labelsize=TICK_FONTSIZE)
         if ylims.get("right") is not None:
             ax_right.set_ylim(ylims["right"])
         axes.append(ax_right)
@@ -251,8 +251,7 @@ def _plot_summary_panel(ax, shot_ds, panel, ylims):
 def _shot_summary_page(shot_ds, shot, title, all_ylims):
     """Build one page of input-signal time traces for a single shot"""
     fig, axes = plt.subplots(len(_SUMMARY_PANEL_DEFS), 1, figsize=(11, 16), sharex=True)
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
-    fig.suptitle(f"{title} - shot {shot}", fontsize=TITLE_FONTSIZE, color=TEXT_COLOR)
+    fig.suptitle(f"{title} - shot {shot}", fontsize=TITLE_FONTSIZE)
 
     all_axes = []
     for ax, panel, ylims in zip(axes, _SUMMARY_PANEL_DEFS, all_ylims, strict=True):
@@ -260,23 +259,16 @@ def _shot_summary_page(shot_ds, shot, title, all_ylims):
         if ax.get_legend_handles_labels()[0]:
             ax.legend(
                 fontsize=LEGEND_FONTSIZE,
-                facecolor=BACKGROUND_COLOR,
-                edgecolor=BACKGROUND_COLOR,
+                edgecolor="none",
                 loc="upper left",
             )
 
-    axes[-1].set_xlabel("Time [s]", fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+    axes[-1].set_xlabel("Time [s]", fontsize=LABEL_FONTSIZE)
 
     for ax in all_axes:
-        ax.set_facecolor(FACE_COLOR)
-        ax.tick_params(axis="both", labelsize=TICK_FONTSIZE, colors=TEXT_COLOR)
+        ax.tick_params(axis="both", labelsize=TICK_FONTSIZE)
     for ax in axes:
         ax.grid(True, color="gray", linestyle="--", linewidth=0.1)
-        try:
-            for text in ax.get_legend().get_texts():
-                text.set_color(TEXT_COLOR)
-        except AttributeError:
-            pass
 
     fig.tight_layout()
     return fig
@@ -298,10 +290,8 @@ def _summary_stats_page(ds, title):
     ]
 
     fig, ax = plt.subplots(figsize=(11, 8.5))
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
-    ax.set_facecolor(BACKGROUND_COLOR)
     ax.axis("off")
-    fig.suptitle(f"{title} - Summary Statistics", fontsize=TITLE_FONTSIZE, color=TEXT_COLOR)
+    fig.suptitle(f"{title} - Summary Statistics", fontsize=TITLE_FONTSIZE)
 
     table = ax.table(
         cellText=rows,
@@ -314,13 +304,14 @@ def _summary_stats_page(ds, title):
     table.scale(1, 1.2)
     for (row, _col), cell in table.get_celld().items():
         cell.set_edgecolor("gray")
-        cell.get_text().set_color(TEXT_COLOR)
-        cell.set_facecolor(FACE_COLOR if row > 0 else BACKGROUND_COLOR)
+        surface_color = AXES_SURFACE_COLOR if row > 0 else FIGURE_SURFACE_COLOR
+        cell.set_facecolor(surface_color.active)
 
     fig.tight_layout()
     return fig
 
 
+@figure_theme("dark")
 def ds_summary_report(
     ds: str | xr.Dataset,
     pdf_path: Path | str,

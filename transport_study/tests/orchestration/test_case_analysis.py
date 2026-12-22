@@ -21,7 +21,7 @@ from transport_study.orchestration.case_analysis import (
     run_case_analysis_parallel,
 )
 from transport_study.orchestration.case_metrics import RESULT_METRIC_ITEMS
-from transport_study.orchestration.case_reports import case_report_dir
+from transport_study.orchestration.case_reports import case_report_dirs
 from transport_study.orchestration.slurm_utils import RELAUNCH_GRACE_S, JobEnd
 from transport_study.orchestration.study import STAGE_ITEM, write_netcdf_atomic
 from transport_study.tests.stubs import StubCase, mark_analysis_done
@@ -332,9 +332,10 @@ def test_recompute_deletes_items_and_reports_of_named_cases_alone(study_with_fir
     study = study_with_first_item
     for case in study.cases:
         mark_analysis_done(study, case)
-        report_path = case_report_dir(study.figure_dir, case) / "report.pdf"
-        report_path.parent.mkdir(parents=True)
-        report_path.touch()
+        report_dirs = case_report_dirs(study.figure_dir, case)
+        for report_dir in report_dirs.values():
+            report_dir.mkdir(parents=True)
+            (report_dir / "report.pdf").touch()
     named_cases, other_cases = study.cases[:2], study.cases[2:]
 
     _delete_case_analysis(study, named_cases, (STAGE_ITEM,))
@@ -342,5 +343,6 @@ def test_recompute_deletes_items_and_reports_of_named_cases_alone(study_with_fir
     for case in study.cases:
         kept = case in other_cases
         assert study.metric_item_path(case, STAGE_ITEM).exists() == kept
-        assert case_report_dir(study.figure_dir, case).exists() == kept
+        report_dirs = case_report_dirs(study.figure_dir, case)
+        assert all(report_dir.exists() == kept for report_dir in report_dirs.values())
         assert study.metric_item_path(case, "first").exists()

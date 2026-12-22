@@ -7,6 +7,7 @@ import xarray as xr
 from transport_study.orchestration.comparison_figures import comparison_figures
 from transport_study.orchestration.shot_subsets import SUBSET_NAMES
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
+from transport_study.plot_style import figure_theme
 from transport_study.power_balance_transfer.plotting import (
     COMPARISON_FAMILIES,
     LAYOUT,
@@ -108,6 +109,7 @@ def results_ds() -> xr.Dataset:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("family", COMPARISON_FAMILIES, ids=lambda family: family.name)
+@figure_theme("dark")
 def test_comparison_figures(results_ds, tmp_path, family):
     comparison_figures(results_ds, LAYOUT, family, tmp_path)
     family_dir = tmp_path / "comparison" / family.name

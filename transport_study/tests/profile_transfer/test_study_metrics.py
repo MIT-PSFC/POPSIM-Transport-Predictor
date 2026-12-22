@@ -15,6 +15,7 @@ from transport_study import RADIAL_DIM
 from transport_study.config import RHO_GRID
 from transport_study.orchestration.case_analysis import _analysis_case_done
 from transport_study.orchestration.case_metrics import compute_missing_metric_items
+from transport_study.orchestration.case_reports import case_report_dirs
 from transport_study.orchestration.seed_results import aggregate_seed_results
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.orchestration.study import STAGE_ITEM
@@ -169,10 +170,12 @@ class TestStageItemCache:
         compute_missing_metric_items(study, case, item_names, ts_metrics)
         assert not _analysis_case_done(study, case, item_names, study.figure_dir)
 
-        # The GIFs are rendered first and the PDF last, so the PDF alone marks a finished report
-        case_dir = study.figure_dir / "case_reports" / str(case)
-        case_dir.mkdir(parents=True)
-        (case_dir / "shot_1_evolution.gif").touch()
-        assert not _analysis_case_done(study, case, item_names, study.figure_dir)
-        (case_dir / "best_worst_timeslices.pdf").touch()
+        # The GIFs are rendered first and the PDF last, so the PDF alone marks a finished report,
+        # and the case is done with the report of every theme
+        report_dirs = case_report_dirs(study.figure_dir, case)
+        for case_dir in report_dirs.values():
+            case_dir.mkdir(parents=True)
+            (case_dir / "shot_1_evolution.gif").touch()
+            assert not _analysis_case_done(study, case, item_names, study.figure_dir)
+            (case_dir / "best_worst_timeslices.pdf").touch()
         assert _analysis_case_done(study, case, item_names, study.figure_dir)

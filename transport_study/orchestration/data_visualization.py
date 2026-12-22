@@ -26,12 +26,13 @@ from transport_study.orchestration.target_shots import (
     target_shot_split,
 )
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     DEVICE_COLORS,
-    FACE_COLOR,
-    LEGEND_STYLE,
+    FIGURE_THEMES,
     TEXT_COLOR,
+    ThemedColor,
+    figure_theme,
     style_axis,
+    theme_figure_dir,
 )
 
 TITLE_FONTSIZE = 22
@@ -70,6 +71,16 @@ def stage_var_groups(
     return var_groups
 
 
+def _missing_theme_paths(figure_dir: Path | str, relative_path: str) -> dict[str, Path]:
+    """Return the path of a data visualization figure in each figure theme that does not hold it yet"""
+    missing_paths = {}
+    for theme in FIGURE_THEMES:
+        fig_path = theme_figure_dir(figure_dir, theme) / "data_visualization" / relative_path
+        if not fig_path.exists():
+            missing_paths[theme] = fig_path
+    return missing_paths
+
+
 def _td(devices: list[str]) -> TrainingData:
     """Build a TrainingData from an explicit device list (no underscore splitting)."""
     return TrainingData(sources=list(devices))
@@ -95,9 +106,7 @@ def hazard_extrapolation_plot(
         x_var: Variable on the x-axis (default "ip_MA").
         y_var: Variable on the y-axis (default "energy_mhd_MJ").
     """
-    fig, ax = plt.subplots(figsize=(8, 6))
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
-    ax.set_facecolor(FACE_COLOR)
+    _, ax = plt.subplots(figsize=(8, 6))
 
     all_x = []
     all_y = []
@@ -145,7 +154,7 @@ def hazard_extrapolation_plot(
             scatter = ax.scatter(
                 all_x[sub_mask],
                 all_y[sub_mask],
-                c=[DEVICE_COLORS.get(source, TEXT_COLOR)],
+                c=[DEVICE_COLORS.get(source, TEXT_COLOR).active],
                 marker=marker,
                 label=f"{ds_type} - {source}",
                 s=size,
@@ -155,26 +164,18 @@ def hazard_extrapolation_plot(
             )
             handles.append(scatter)
 
-    ax.set_xlabel(x_var, fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
-    ax.set_ylabel(y_var, fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
+    ax.set_xlabel(x_var, fontsize=LABEL_FONTSIZE)
+    ax.set_ylabel(y_var, fontsize=LABEL_FONTSIZE)
     ax.set_title(
         f"Hazard Extrapolation in {x_var}-{y_var} Space",
         fontsize=TITLE_FONTSIZE,
-        color=TEXT_COLOR,
     )
 
     if handles:
-        legend = ax.legend(title="Split / Data Source", loc="upper left", framealpha=0.9)
-        legend.get_title().set_color(TEXT_COLOR)
-        for text in legend.get_texts():
-            text.set_color(TEXT_COLOR)
-        legend.get_frame().set_facecolor(FACE_COLOR)
-        legend.get_frame().set_edgecolor(TEXT_COLOR)
+        ax.legend(title="Split / Data Source", loc="upper left", framealpha=0.9)
 
-    ax.tick_params(axis="both", colors=TEXT_COLOR, labelsize=TICK_FONTSIZE)
+    ax.tick_params(axis="both", labelsize=TICK_FONTSIZE)
     ax.grid(True, color="gray", linestyle="--", linewidth=0.3)
-    for spine in ax.spines.values():
-        spine.set_color(TEXT_COLOR)
     ax.set_xlim(0, x_max)
     ax.set_ylim(0, y_max)
 
@@ -194,14 +195,10 @@ def domain_plot(
     input-variable spaces, colored by data source, with IQR ellipse and convex hull."""
 
     fig, axes = plt.subplots(2, 2, figsize=(12, 10), layout="constrained")
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
 
     # Median value per shot (across time_idx) for the scatter points.
     for var in {var for group in var_groups for var in group}:
         ds[f"{var}_median"] = ds[var].median(dim="time_idx", skipna=True)
-
-    for ax in axes.flatten():
-        ax.set_facecolor(FACE_COLOR)
 
     for i, (x_var, y_var) in enumerate(var_groups):
         x_vals = np.atleast_1d(ds[f"{x_var}_median"].values).flatten()
@@ -221,7 +218,7 @@ def domain_plot(
         ax = axes[i // 2, i % 2]
         for source in np.unique(source_vals):
             device_mask = source_vals == source
-            color = DEVICE_COLORS.get(source, TEXT_COLOR)
+            color = DEVICE_COLORS.get(source, TEXT_COLOR).active
             ax.scatter(
                 x_vals[device_mask],
                 y_vals[device_mask],
@@ -290,16 +287,14 @@ def domain_plot(
                     # Skip hull if computation fails (e.g. collinear points)
                     pass
 
-        ax.set_xlabel(x_var, fontsize=DOMAIN_LABEL_FONTSIZE, color=TEXT_COLOR)
-        ax.set_ylabel(y_var, fontsize=DOMAIN_LABEL_FONTSIZE, color=TEXT_COLOR)
-        ax.tick_params(axis="both", colors=TEXT_COLOR, labelsize=TICK_FONTSIZE)
+        ax.set_xlabel(x_var, fontsize=DOMAIN_LABEL_FONTSIZE)
+        ax.set_ylabel(y_var, fontsize=DOMAIN_LABEL_FONTSIZE)
+        ax.tick_params(axis="both", labelsize=TICK_FONTSIZE)
         ax.grid(True, color="gray", linestyle="--", linewidth=0.3)
-        for spine in ax.spines.values():
-            spine.set_color(TEXT_COLOR)
 
     handles, labels = axes[0, 0].get_legend_handles_labels()
     if handles:
-        legend = fig.legend(
+        fig.legend(
             handles,
             labels,
             title="Data Source",
@@ -309,13 +304,8 @@ def domain_plot(
             fontsize=LEGEND_FONTSIZE * 1.2,
             title_fontsize=LEGEND_FONTSIZE * 1.2,
         )
-        legend.get_title().set_color(TEXT_COLOR)
-        for text in legend.get_texts():
-            text.set_color(TEXT_COLOR)
-        legend.get_frame().set_facecolor(FACE_COLOR)
-        legend.get_frame().set_edgecolor(TEXT_COLOR)
 
-    fig.suptitle(title, fontsize=TITLE_FONTSIZE, color=TEXT_COLOR)
+    fig.suptitle(title, fontsize=TITLE_FONTSIZE)
     Path(save_path).parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -323,9 +313,9 @@ def domain_plot(
 
 # Marker, size, and color of the target shots a target shot order figure does not pick
 UNPICKED_ROLE_STYLES = {
-    "dropped": ("x", 14, "#5a5a5a"),
-    "pool": ("o", 10, "#9a9a9a"),
-    "test": ("*", 40, "#ff4d4d"),
+    "dropped": ("x", 14, ThemedColor("#5a5a5a", "#b5b5b5")),
+    "pool": ("o", 10, ThemedColor("#9a9a9a", "#7a7a7a")),
+    "test": ("*", 40, ThemedColor("#ff4d4d", "#d62020")),
 }
 # Picked shots are colored by pick rank, the first pick darkest
 PICK_RANK_CMAP = "plasma"
@@ -340,7 +330,7 @@ def target_shot_order_figure(ds_power_balance: xr.Dataset, shot_counts: list[int
     shot number against hazard with the pivot cuts (dashed),
     and P_aux against stored energy, which splits ohmic from heated shots.
     Test shots are red stars, unpicked pool shots grey dots, and dropped shots grey crosses.
-    The pivot is circled in white.
+    The pivot is circled in the text color.
     Picked shots are squares colored by pick rank, the first pick darkest,
     and numbered in a column of at most MAX_NUMBERED_PICKS picks.
     ds_power_balance holds hazard, energy_mhd_MJ_p95, power_additional_MW, and the SPAN_SIGNALS of the spanning order.
@@ -358,7 +348,6 @@ def target_shot_order_figure(ds_power_balance: xr.Dataset, shot_counts: list[int
     position_by_shot = {shot: position for position, shot in enumerate(shots.tolist())}
 
     fig, axes = plt.subplots(len(planes), len(shot_counts), figsize=(3.8 * len(shot_counts), 3.4 * len(planes)), squeeze=False)
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
     for col, num_target_shots in enumerate(shot_counts):
         target_split = TargetSplit(num_target_shots, target_shot_order)
         train_shots, _ = target_shot_split(ds_power_balance, target_split)
@@ -372,8 +361,8 @@ def target_shot_order_figure(ds_power_balance: xr.Dataset, shot_counts: list[int
             for role, (marker, size, color) in UNPICKED_ROLE_STYLES.items():
                 mask_role = mask_unpicked & (roles == role)
                 if mask_role.any():
-                    ax.scatter(x_values[mask_role], y_values[mask_role], c=color, marker=marker, s=size, linewidths=0.8, label=role)
-            ax.scatter(x_values[mask_pivot], y_values[mask_pivot], facecolors="none", edgecolors="white", s=120, label="pivot")
+                    ax.scatter(x_values[mask_role], y_values[mask_role], c=color.active, marker=marker, s=size, linewidths=0.8, label=role)
+            ax.scatter(x_values[mask_pivot], y_values[mask_pivot], facecolors="none", edgecolors=TEXT_COLOR.active, s=120, label="pivot")
             ax.scatter(
                 x_values[picked_idx],
                 y_values[picked_idx],
@@ -383,29 +372,27 @@ def target_shot_order_figure(ds_power_balance: xr.Dataset, shot_counts: list[int
                 vmax=max(picked_idx.size, 2),
                 marker="s",
                 s=30,
-                edgecolors="white",
+                edgecolors=TEXT_COLOR.active,
                 linewidths=0.4,
                 label="picked",
             )
             if picked_idx.size <= MAX_NUMBERED_PICKS:
                 for rank, idx in zip(pick_rank, picked_idx, strict=True):
-                    ax.annotate(
-                        str(rank), (x_values[idx], y_values[idx]), color=TEXT_COLOR, fontsize=8, xytext=(3, 3), textcoords="offset points"
-                    )
-            ax.set_xlabel(x_label, color=TEXT_COLOR)
+                    ax.annotate(str(rank), (x_values[idx], y_values[idx]), fontsize=8, xytext=(3, 3), textcoords="offset points")
+            ax.set_xlabel(x_label)
             if col == 0:
-                ax.set_ylabel(y_label, color=TEXT_COLOR)
-        axes[0, col].axhline(hazard[mask_pivot][0], color=TEXT_COLOR, linestyle="--", linewidth=0.8)
+                ax.set_ylabel(y_label)
+        axes[0, col].axhline(hazard[mask_pivot][0], color=TEXT_COLOR.active, linestyle="--", linewidth=0.8)
         if config.target_test_side != "any":
-            axes[0, col].axvline(config.target_pivot_shot, color=TEXT_COLOR, linestyle="--", linewidth=0.8)
+            axes[0, col].axvline(config.target_pivot_shot, color=TEXT_COLOR.active, linestyle="--", linewidth=0.8)
         shot_noun = "shot" if num_target_shots == 1 else "shots"
-        axes[0, col].set_title(f"{num_target_shots} target {shot_noun}", color=TEXT_COLOR)
-    axes[0, 0].legend(loc="upper left", **LEGEND_STYLE)
+        axes[0, col].set_title(f"{num_target_shots} target {shot_noun}")
+    axes[0, 0].legend(loc="upper left")
     pivot_title = f"pivot {config.target_pivot_shot}, test side {config.target_test_side}"
-    fig.suptitle(f"{config.target_device} training shots, {target_shot_order} order, {pivot_title}", color=TEXT_COLOR)
+    fig.suptitle(f"{config.target_device} training shots, {target_shot_order} order, {pivot_title}")
     fig.tight_layout()
     fig_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(fig_path, dpi=200, facecolor=fig.get_facecolor())
+    fig.savefig(fig_path, dpi=200)
     plt.close(fig)
 
 
@@ -456,40 +443,37 @@ class DataVisualizationBase:
         3. One plot putting the target device (test split) in context of all source
            devices (train split), if a target dataset is available.
         """
-        save_dir = Path(figure_dir) / "data_visualization" / "hazard_extrapolation"
         sources = source_devices(config.dataset_paths, config.target_device)
         target = config.target_device
 
         # 1. Each source device on its own.
         for source in sources:
-            fig_path = save_dir / f"{source}_hazard_extrapolation.png"
-            if fig_path.exists():
+            fig_paths = _missing_theme_paths(figure_dir, f"hazard_extrapolation/{source}_hazard_extrapolation.png")
+            if not fig_paths:
                 continue
             train_parts, val_ds = get_train_val_datasets(training_data=_td([source]), study_type=cls.STUDY_TYPE)
-            hazard_extrapolation_plot(
-                save_path=fig_path,
-                ds_list=[*train_parts, val_ds],
-                ds_type_list=[*["train"] * len(train_parts), "val"],
-            )
+            split_names = [*["train"] * len(train_parts), "val"]
+            for theme, fig_path in fig_paths.items():
+                with figure_theme(theme):
+                    hazard_extrapolation_plot(fig_path, [*train_parts, val_ds], split_names)
 
         # 2. All source devices combined.
         if len(sources) > 1:
-            fig_path = save_dir / f"{'_'.join(sources)}_hazard_extrapolation.png"
-            if not fig_path.exists():
+            fig_paths = _missing_theme_paths(figure_dir, f"hazard_extrapolation/{'_'.join(sources)}_hazard_extrapolation.png")
+            if fig_paths:
                 train_parts, val_ds = get_train_val_datasets(training_data=_td(sources), study_type=cls.STUDY_TYPE)
-                hazard_extrapolation_plot(
-                    save_path=fig_path,
-                    ds_list=[*train_parts, val_ds],
-                    ds_type_list=[*["train"] * len(train_parts), "val"],
-                )
+                split_names = [*["train"] * len(train_parts), "val"]
+                for theme, fig_path in fig_paths.items():
+                    with figure_theme(theme):
+                        hazard_extrapolation_plot(fig_path, [*train_parts, val_ds], split_names)
 
         # 3. Target device (test set) in context of all source training data.
         if target and config.dataset_paths.get(target):
             if not sources:
                 logger.warning("No source devices available, skipping target-in-context hazard plot.")
                 return
-            fig_path = save_dir / f"target_{target}_in_context_hazard_extrapolation.png"
-            if not fig_path.exists():
+            fig_paths = _missing_theme_paths(figure_dir, f"hazard_extrapolation/target_{target}_in_context_hazard_extrapolation.png")
+            if fig_paths:
                 # num_target_shots=0 keeps the target purely in the test split so it reads
                 # as one distinct target dataset against the source training data.
                 train_parts, test_ds = get_train_test_datasets(
@@ -498,11 +482,10 @@ class DataVisualizationBase:
                     target_split=TargetSplit(0),
                     study_type=cls.STUDY_TYPE,
                 )
-                hazard_extrapolation_plot(
-                    save_path=fig_path,
-                    ds_list=[*train_parts, test_ds],
-                    ds_type_list=[*["train"] * len(train_parts), "test"],
-                )
+                split_names = [*["train"] * len(train_parts), "test"]
+                for theme, fig_path in fig_paths.items():
+                    with figure_theme(theme):
+                        hazard_extrapolation_plot(fig_path, [*train_parts, test_ds], split_names)
 
     @classmethod
     def target_shot_orders(cls, figure_dir: Path | str):
@@ -515,44 +498,42 @@ class DataVisualizationBase:
         shot_counts = sorted(n for n in config.num_target_shots_options if n > 0)
         if not target or not shot_counts:
             return
-        save_dir = Path(figure_dir) / "data_visualization" / "target_shot_orders"
-        fig_paths = {order: save_dir / f"{target}_order_{order}.png" for order in config.target_shot_orders}
-        if all(fig_path.exists() for fig_path in fig_paths.values()):
+        order_fig_paths = {
+            order: _missing_theme_paths(figure_dir, f"target_shot_orders/{target}_order_{order}.png") for order in config.target_shot_orders
+        }
+        if not any(order_fig_paths.values()):
             return
 
         # The split is decided on the power balance view in every study (see orchestration/target_shots.py)
         ds_power_balance = get_ds(target, "power_balance_transfer")
-        for order, fig_path in fig_paths.items():
-            if not fig_path.exists():
-                target_shot_order_figure(ds_power_balance, shot_counts, order, fig_path)
+        for order, fig_paths in order_fig_paths.items():
+            for theme, fig_path in fig_paths.items():
+                with figure_theme(theme):
+                    target_shot_order_figure(ds_power_balance, shot_counts, order, fig_path)
 
     @classmethod
     def domain_overlap(cls, figure_dir: Path | str):
         """Show how the input parameter space of every device overlaps, per normalization."""
-        save_dir = Path(figure_dir) / "data_visualization" / "domain_overlap"
-
         # Each study plots exactly the feature sets and stat stages its VAR_GROUPS declares
         figure_paths = {}
         for feature_set, stat_stage in cls.VAR_GROUPS:
             figure_name = feature_set if stat_stage == "none" else f"{feature_set}_{stat_stage}"
-            figure_paths[(feature_set, stat_stage)] = save_dir / f"domain_overlap_{figure_name}.png"
-        if all(fig_path.exists() for fig_path in figure_paths.values()):
+            figure_paths[(feature_set, stat_stage)] = _missing_theme_paths(figure_dir, f"domain_overlap/domain_overlap_{figure_name}.png")
+        if not any(figure_paths.values()):
             return
 
         combined = _combined_raw_dataset(cls.STUDY_TYPE)
 
-        for (feature_set, stat_stage), fig_path in figure_paths.items():
-            if fig_path.exists():
+        for (feature_set, stat_stage), fig_paths in figure_paths.items():
+            if not fig_paths:
                 continue
             method = feature_set if stat_stage == "none" else f"{feature_set}, {stat_stage}"
             try:
                 ds_combined = combined.copy(deep=True)
                 ds_norm = normalize_domain(ds_combined, feature_set, stat_stage, cls.FEATURE_SPACE)
-                domain_plot(
-                    ds=ds_norm,
-                    var_groups=cls.VAR_GROUPS[(feature_set, stat_stage)],
-                    title=f"Domain overlap ({method})",
-                    save_path=fig_path,
-                )
+                var_groups = cls.VAR_GROUPS[(feature_set, stat_stage)]
+                for theme, fig_path in fig_paths.items():
+                    with figure_theme(theme):
+                        domain_plot(ds_norm, var_groups, f"Domain overlap ({method})", fig_path)
             except Exception:
                 logger.exception(f"Skipping domain overlap plot for '{method}' normalization")

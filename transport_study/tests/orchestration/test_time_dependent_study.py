@@ -20,11 +20,10 @@ from transport_study import TIME_COORD
 from transport_study.config import config
 from transport_study.orchestration.seed_results import SEED_HISTORY_FILE
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     LABEL_FONTSIZE,
     LEGEND_FONTSIZE,
-    LEGEND_STYLE,
     TEXT_COLOR,
+    figure_theme,
     style_axis,
 )
 from transport_study.power_balance_transfer.power_balance_study import (
@@ -243,15 +242,15 @@ def test_predicted_states_cover_training_shots_and_starts_plot(
     _plot_segment_starts(shots, segment_keys, start_positions, starts, mask_measured, alpha_blend, alpha_coin, state_var, output_path)
 
 
+@figure_theme("dark")
 def _plot_segment_starts(
     shots, segment_keys, start_positions, starts, mask_measured, alpha_blend, alpha_coin, state_var: str, output_path: Path
 ):
     """Measured and predicted state variable of every training shot, with the starts of its segments"""
     fig, axes = plt.subplots(len(shots), 1, figsize=(9, 3.2 * len(shots)), squeeze=False)
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
     for ax, shot in zip(axes[:, 0], shots, strict=True):
         mask_shot = np.array([key == shot["key"] for key in segment_keys])
-        ax.plot(shot["times_ms"], shot["measured"], color=TEXT_COLOR, label="Measured")
+        ax.plot(shot["times_ms"], shot["measured"], color=TEXT_COLOR.active, label="Measured")
         ax.plot(shot["times_ms"], shot["predicted"], color="#ffc21a", label="Whole-shot rollout of the live model")
         mask_shot_blended = mask_shot & ~mask_measured
         mask_shot_measured = mask_shot & mask_measured
@@ -268,12 +267,12 @@ def _plot_segment_starts(
             zorder=3,
             label=f"Start left on the measurement, alpha_coin {alpha_coin}",
         )
-        ax.set_ylabel(state_var, color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-        ax.set_title(f"Whole-shot loader {shot['key'][0]}, shot row {shot['key'][1]}", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+        ax.set_ylabel(state_var, fontsize=LABEL_FONTSIZE)
+        ax.set_title(f"Whole-shot loader {shot['key'][0]}, shot row {shot['key'][1]}", fontsize=LABEL_FONTSIZE)
         style_axis(ax)
-    axes[-1, 0].set_xlabel("Time [ms]", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-    axes[0, 0].legend(fontsize=LEGEND_FONTSIZE, **LEGEND_STYLE)
+    axes[-1, 0].set_xlabel("Time [ms]", fontsize=LABEL_FONTSIZE)
+    axes[0, 0].legend(fontsize=LEGEND_FONTSIZE)
     fig.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_path, dpi=150, facecolor=fig.get_facecolor())
+    fig.savefig(output_path, dpi=150)
     plt.close(fig)

@@ -1,4 +1,7 @@
-"""Device stores of PTPS_DATASET_PATHS and the ratio figures of the slow tests that compare a conversion with them"""
+"""Device stores of PTPS_DATASET_PATHS and the ratio figures of the slow tests that compare a conversion with them
+
+A test draws its figure inside figure_theme("dark"), whose surface the series colors are chosen for.
+"""
 
 from pathlib import Path
 
@@ -9,11 +12,8 @@ import xarray as xr
 
 from transport_study.config import env_dataset_paths
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     LABEL_FONTSIZE,
     LEGEND_FONTSIZE,
-    LEGEND_STYLE,
-    TEXT_COLOR,
     style_axis,
 )
 from transport_study.signals import convert_to_working_units, store_signals_for
@@ -33,7 +33,7 @@ def load_device_store(device: str, study_signals: list[str]) -> xr.Dataset:
 
 
 def ratio_histogram(ax, ratios_by_label: dict[str, np.ndarray], xlabel: str, log_ratio: bool) -> None:
-    """Draw the histogram of one or two ratios on a dark axis, the median of each in its legend entry"""
+    """Draw the histogram of one or two ratios, the median of each in its legend entry"""
     style_axis(ax)
     colors = SERIES_COLORS[: len(ratios_by_label)]
     for color, (label, ratio) in zip(colors, ratios_by_label.items(), strict=True):
@@ -44,17 +44,16 @@ def ratio_histogram(ax, ratios_by_label: dict[str, np.ndarray], xlabel: str, log
         bins = np.linspace(low, high, HISTOGRAM_BINS)
         median = np.median(ratio_finite)
         ax.hist(values, bins=bins, histtype="step", linewidth=2, color=color, label=f"{label}, median {median:.3g}")
-    ax.set_xlabel(f"log10 {xlabel}" if log_ratio else xlabel, color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-    ax.set_ylabel("Timeslices", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-    ax.legend(fontsize=LEGEND_FONTSIZE, **LEGEND_STYLE)
+    ax.set_xlabel(f"log10 {xlabel}" if log_ratio else xlabel, fontsize=LABEL_FONTSIZE)
+    ax.set_ylabel("Timeslices", fontsize=LABEL_FONTSIZE)
+    ax.legend(fontsize=LEGEND_FONTSIZE)
 
 
 def save_device_figure(fig, output_dir: Path, request: pytest.FixtureRequest, device: str, title: str) -> None:
     """Write the figure of one device as <output_dir>/<class of the test>/<method of the test>/<device>.png"""
     figure_dir = output_dir / request.cls.__name__ / request.node.originalname
     figure_dir.mkdir(parents=True, exist_ok=True)
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
-    fig.suptitle(f"{device}: {title}", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE + 2)
+    fig.suptitle(f"{device}: {title}", fontsize=LABEL_FONTSIZE + 2)
     fig.tight_layout()
     fig.savefig(figure_dir / f"{device}.png", dpi=120)
     plt.close(fig)

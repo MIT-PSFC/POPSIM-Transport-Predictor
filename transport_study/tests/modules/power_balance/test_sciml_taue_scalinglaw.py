@@ -24,7 +24,7 @@ from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
     REFERENCE_PLASMA,
     TaueScalingLaw,
 )
-from transport_study.plot_style import BACKGROUND_COLOR, LEGEND_STYLE, TEXT_COLOR, style_axis
+from transport_study.plot_style import TEXT_COLOR, figure_theme, style_axis
 
 OUTPUT_DIR = Path(__file__).parents[2] / "test_outputs" / "modules" / "power_balance" / "test_sciml_taue_scalinglaw"
 
@@ -229,6 +229,7 @@ def test_blend_network_starts_at_equal_weights_and_learns_from_every_device():
 
 
 @pytest.mark.slow
+@figure_theme("dark")
 def test_converted_laws_against_published_laws_figure():
     """Plot the untrained tau_E of each Bohm set over that of the published laws, for random plasmas of every device
 
@@ -239,7 +240,6 @@ def test_converted_laws_against_published_laws_figure():
     fig, axes = plt.subplots(
         len(laws), len(BOHM_FEATURE_SETS), figsize=(4 * len(BOHM_FEATURE_SETS), 3.2 * len(laws)), sharex="row", sharey=True
     )
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
     for col, feature_set in enumerate(BOHM_FEATURE_SETS):
         for device in DEVICE_RANGES:
             plasmas = _random_plasmas(device)
@@ -248,16 +248,16 @@ def test_converted_laws_against_published_laws_figure():
             for row, output_name in enumerate(laws):
                 ratio = converted[output_name] / published[output_name]
                 axes[row, col].scatter(published[output_name], ratio, s=5, label=device)
-        axes[0, col].set_title(feature_set, color=TEXT_COLOR)
+        axes[0, col].set_title(feature_set)
     for row, law_label in enumerate(laws.values()):
-        axes[row, 0].set_ylabel(f"{law_label}, converted / published", color=TEXT_COLOR)
+        axes[row, 0].set_ylabel(f"{law_label}, converted / published")
         for ax in axes[row]:
             ax.set_xscale("log")
             ax.xaxis.set_minor_formatter(NullFormatter())
-            ax.axhline(1.0, color=TEXT_COLOR, linewidth=0.8)
-            ax.set_xlabel(f"published {law_label} [s]", color=TEXT_COLOR)
+            ax.axhline(1.0, color=TEXT_COLOR.active, linewidth=0.8)
+            ax.set_xlabel(f"published {law_label} [s]")
             style_axis(ax)
-    axes[0, 0].legend(**LEGEND_STYLE)
+    axes[0, 0].legend()
     fig.tight_layout()
     fig_dir = OUTPUT_DIR / "test_converted_laws_against_published_laws_figure"
     fig_dir.mkdir(parents=True, exist_ok=True)

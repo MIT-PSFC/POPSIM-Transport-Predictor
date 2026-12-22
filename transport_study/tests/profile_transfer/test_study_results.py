@@ -8,7 +8,11 @@ from transport_study import PACKAGE_ROOT
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.orchestration.study import STAGE_ITEM
 from transport_study.profile_transfer.profile_study import ProfileStudy
-from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
+from transport_study.tests.sample_data import (
+    SAMPLE_DIR,
+    SAMPLE_TARGET_SPLITS,
+    requires_sample_data,
+)
 
 
 @pytest.mark.slow()
@@ -69,10 +73,6 @@ class TestCmodToCmod:
         )
 
         study = ProfileStudy(study_config)
-        figure_dir = study.figure_dir
-
-        # Ensure data visualization figures exist
-        assert any((figure_dir / "data_visualization" / "domain_overlap").glob("*.png")), "Data visualization figures were not generated"
 
         # Stage-resolved metrics collected and cached for every finished case
         metrics_path = study.collected_metrics_path(STAGE_ITEM)
@@ -84,19 +84,19 @@ class TestCmodToCmod:
         # Cases whose predictions are all-NaN (diverged) are skipped by collect_metrics
         assert 0 < metrics_ds.sizes["case_idx"] <= len(finished_cases)
 
-        # Comparison figures for every family
-        for family in (
-            "model_comparison",
-            "training_dataset_comparison",
-            "domain_adaptation_comparison",
-        ):
-            family_dir = figure_dir / "comparison" / family
-            assert any(family_dir.glob("*.png")), f"No {family} figures were generated"
+        # The figures of every theme sit below its directory
+        for figure_dir in (study.figure_dir / "dark_mode", study.figure_dir / "light_mode"):
+            domain_overlap_dir = figure_dir / "data_visualization" / "domain_overlap"
+            assert any(domain_overlap_dir.glob("*.png")), f"No data visualization figures in {domain_overlap_dir}"
 
-        # Per-case reports: best/worst timeslice PDF and profile evolution GIFs
-        # for every case that produced valid metrics (case_idx indexes study.cases)
-        for case_idx in metrics_ds["case_idx"].values:
-            case = study.cases[int(case_idx)]
-            case_dir = figure_dir / "case_reports" / str(case)
-            assert (case_dir / "best_worst_timeslices.pdf").exists(), f"Missing best/worst PDF for case {case}"
-            assert any(case_dir.glob("shot_*_evolution.gif")), f"Missing evolution GIFs for case {case}"
+            for family in ("model_comparison", "training_dataset_comparison", "domain_adaptation_comparison"):
+                family_dir = figure_dir / "comparison" / family
+                assert any(family_dir.glob("*.png")), f"No {family} figures in {family_dir}"
+
+            # Per-case reports: best/worst timeslice PDF and profile evolution GIFs
+            # for every case that produced valid metrics (case_idx indexes study.cases)
+            for case_idx in metrics_ds["case_idx"].values:
+                case = study.cases[int(case_idx)]
+                case_dir = figure_dir / "case_reports" / str(case)
+                assert (case_dir / "best_worst_timeslices.pdf").exists(), f"Missing best/worst PDF in {case_dir}"
+                assert any(case_dir.glob("shot_*_evolution.gif")), f"Missing evolution GIFs in {case_dir}"

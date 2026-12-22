@@ -4,7 +4,7 @@ Each study's ANALYSIS_REPORTS_MODULE exports two names:
     case_report_done(case_dir): whether the case's report files are on disk
     render_case_report(result_ds, ts_metrics, case_dir): write them
 Everything else lives here:
-the skip checks, the best / worst PDF assembly, and the stage shading of the trajectory pages.
+the skip checks, the figure themes, the best / worst PDF assembly, and the stage shading of the trajectory pages.
 """
 
 from collections.abc import Callable, Generator, Sequence
@@ -21,17 +21,24 @@ from matplotlib.patches import Patch
 
 from transport_study.orchestration.case_metrics import StagedTimesliceMetrics
 from transport_study.orchestration.study import Study
-from transport_study.plot_style import BACKGROUND_COLOR, TEXT_COLOR
+from transport_study.plot_style import (
+    FIGURE_THEMES,
+    ThemedColor,
+    figure_theme,
+    theme_figure_dir,
+)
 
 N_BEST_WORST = 10
 TITLE_FONTSIZE = 12
 
 STAGE_SHADE_COLORS = {
-    "rampup": "#4d94ff",
-    "flattop": "#8dff36",
-    "rampdown": "#ff4d4d",
+    "rampup": ThemedColor("#4d94ff", "#377fee"),
+    "flattop": ThemedColor("#8dff36", "#5abd11"),
+    "rampdown": ThemedColor("#ff4d4d", "#9f0a0b"),
 }
-AUX_SHADE_COLOR = "#ffb347"
+AUX_SHADE_COLOR = ThemedColor("#ffb347", "#a17232")
+# A predicted trace, beside the measured one in the text color
+PREDICTED_COLOR = ThemedColor("#0095ff", "#0096ff")
 
 
 def stage_spans(times: np.ndarray, mask: np.ndarray) -> list[tuple[float, float]]:
@@ -59,14 +66,14 @@ def shade_stages(stage_axes: Sequence, aux_ax, ts_metrics: StagedTimesliceMetric
         spans = stage_spans(record_time, ts_metrics.stage[records] == stage)
         for start, end in spans:
             for ax in stage_axes:
-                ax.axvspan(start, end, color=color, alpha=0.10, linewidth=0, zorder=0)
+                ax.axvspan(start, end, color=color.active, alpha=0.10, linewidth=0, zorder=0)
         if spans:
-            stage_handles.append(Patch(facecolor=color, alpha=0.35, label=stage))
+            stage_handles.append(Patch(facecolor=color.active, alpha=0.35, label=stage))
     aux_spans = stage_spans(record_time, ts_metrics.aux_heated[records])
     for start, end in aux_spans:
-        aux_ax.axvspan(start, end, ymin=0.0, ymax=0.05, color=AUX_SHADE_COLOR, alpha=0.6, linewidth=0, zorder=0)
+        aux_ax.axvspan(start, end, ymin=0.0, ymax=0.05, color=AUX_SHADE_COLOR.active, alpha=0.6, linewidth=0, zorder=0)
     if aux_spans:
-        stage_handles.append(Patch(facecolor=AUX_SHADE_COLOR, alpha=0.6, label="aux heated"))
+        stage_handles.append(Patch(facecolor=AUX_SHADE_COLOR.active, alpha=0.6, label="aux heated"))
     return stage_handles
 
 
@@ -84,8 +91,7 @@ def atomic_output(path: Path) -> Generator[Path, None, None]:
 
 def _message_page(message: str) -> plt.Figure:
     fig = plt.figure(figsize=(8.5, 2.5))
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
-    fig.text(0.5, 0.5, message, ha="center", va="center", color=TEXT_COLOR, fontsize=TITLE_FONTSIZE)
+    fig.text(0.5, 0.5, message, ha="center", va="center", fontsize=TITLE_FONTSIZE)
     return fig
 
 
@@ -105,35 +111,41 @@ def best_worst_pdf(items: np.ndarray, scores: np.ndarray, page_fn: Callable[...,
         if len(finite) == 0:
             logger.warning(f"No finite score among {len(scores)} items for {pdf_path}, writing a one-page report")
             fig = _message_page(f"No finite score among the {len(scores)} items, nothing to rank")
-            pdf.savefig(fig, facecolor=fig.get_facecolor())
+            pdf.savefig(fig)
             plt.close(fig)
         for label, ranked in (("BEST", best), ("WORST", worst)):
             for rank, item_idx in enumerate(ranked, start=1):
                 fig = page_fn(items[item_idx], title_prefix=f"{label} #{rank} - ")
-                pdf.savefig(fig, facecolor=fig.get_facecolor())
+                pdf.savefig(fig)
                 plt.close(fig)
     logger.info(f"Saved best/worst PDF to {pdf_path}")
 
 
-def case_report_dir(figure_dir: Path, case) -> Path:
-    return Path(figure_dir) / "case_reports" / str(case)
+def case_report_dirs(figure_dir: Path, case) -> dict[str, Path]:
+    """Return the directory of the report of a case in each figure theme"""
+    report_dirs = {}
+    for theme in FIGURE_THEMES:
+        theme_dir = theme_figure_dir(figure_dir, theme)
+        report_dirs[theme] = theme_dir / "case_reports" / str(case)
+    return report_dirs
 
 
 def generate_case_report(study: Study, case, figure_dir: Path, result_ds: xr.Dataset, ts_metrics: StagedTimesliceMetrics) -> None:
-    """Render the report of one case from its result file and the per-timeslice scores of it.
+    """Render the report of one case in every figure theme, from its result file and the per-timeslice scores of it.
 
-    A no-op when the report is already on disk (clean_figures wipes the figure dir to force a new one),
+    A no-op for a theme whose report is already on disk (clean_figures wipes the figure dir to force a new one),
     for a borrowed case, whose home study renders the report,
     and without a scored timeslice.
     """
     if study.is_borrowed(case):
         return
-    reports_module = import_module(study.ANALYSIS_REPORTS_MODULE)
-    case_dir = case_report_dir(figure_dir, case)
-    if reports_module.case_report_done(case_dir):
-        logger.info(f"Case report already exists for {case}, skipping")
-        return
     if len(ts_metrics) == 0:
         logger.warning(f"No valid test timeslices for case {case}, skipping case report")
         return
-    reports_module.render_case_report(result_ds, ts_metrics, case_dir)
+    reports_module = import_module(study.ANALYSIS_REPORTS_MODULE)
+    for theme, case_dir in case_report_dirs(figure_dir, case).items():
+        if reports_module.case_report_done(case_dir):
+            logger.info(f"The {theme} case report already exists for {case}, skipping")
+            continue
+        with figure_theme(theme):
+            reports_module.render_case_report(result_ds, ts_metrics, case_dir)

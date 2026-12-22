@@ -127,5 +127,6 @@ def test_every_case_kind_gets_a_report(tmp_path, monkeypatch):
 
         generate_case_report(study, case, tmp_path / "figures", result_ds, ts_metrics)
 
-        pdf_path = tmp_path / "figures" / "case_reports" / case / "best_worst_shots.pdf"
-        assert pdf_path.stat().st_size > 0
+        for theme_dir in ("dark_mode", "light_mode"):
+            pdf_path = tmp_path / "figures" / theme_dir / "case_reports" / case / "best_worst_shots.pdf"
+            assert pdf_path.stat().st_size > 0

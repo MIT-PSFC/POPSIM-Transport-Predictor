@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -25,13 +26,12 @@ from transport_study.modules.segment_starts import (
     NOISE_HORIZON_METHOD,
 )
 from transport_study.plot_style import (
-    BACKGROUND_COLOR,
     DEVICE_COLORS,
     LABEL_FONTSIZE,
     LEGEND_FONTSIZE,
-    LEGEND_STYLE,
     TEXT_COLOR,
     TICK_FONTSIZE,
+    ThemedColor,
     style_axis,
 )
 
@@ -47,11 +47,11 @@ LEGEND_ROW_HEIGHT_IN = 0.25
 DIVERGED_THRESHOLD = 1e3
 
 DA_COLORS = {
-    "none": "#c0c0c0",
-    "weighted": "#ad2cfe",
-    "addition": "#ff2ea6",
-    "transfer": "#00ff5e",
-    "transfer_pretrain": "#00a33c",
+    "none": ThemedColor("#c0c0c0", "#333333"),
+    "weighted": ThemedColor("#ad2cfe", "#74369c"),
+    "addition": ThemedColor("#ff2ea6", "#f241a9"),
+    "transfer": ThemedColor("#00ff5e", "#0fab47"),
+    "transfer_pretrain": ThemedColor("#00a33c", "#126e35"),
 }
 
 DA_LABELS = {
@@ -63,15 +63,15 @@ DA_LABELS = {
 }
 
 # The feature sets of every study (normalization.FEATURE_SETS).
-# Any two are at least 10 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009),
+# In each theme any two are at least 10 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009),
 # and at least 17 apart under normal vision
 NORM_COLORS = {
-    "engineering": "#e60000",
-    "dimensionless-fgw": "#608062",
-    "dimensionless-debye": "#cc913d",
-    "dimensionless-atomic": "#b21ba6",
-    "dimensionless-zero": "#0039e6",
-    "dimensionless-embedding": "#73f3ff",
+    "engineering": ThemedColor("#e60000", "#9e0807"),
+    "dimensionless-fgw": ThemedColor("#608062", "#0fc319"),
+    "dimensionless-debye": ThemedColor("#cc913d", "#aa6e14"),
+    "dimensionless-atomic": ThemedColor("#b21ba6", "#fc3aea"),
+    "dimensionless-zero": ThemedColor("#0039e6", "#1b44c3"),
+    "dimensionless-embedding": ThemedColor("#73f3ff", "#1a929f"),
 }
 
 NORM_LABELS = {
@@ -84,14 +84,14 @@ NORM_LABELS = {
 }
 
 # The stat stages of every study (normalization.STAT_STAGES),
-# any two at least 16 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009)
+# in each theme any two at least 11 apart in OKLab x 100 under protanopia and deuteranopia (Machado et al. 2009)
 STAT_COLORS = {
-    "none": "#c0c0c0",
-    "zscore-local": "#0095ff",
-    "zscore-global": "#694c99",
-    "impute-local": "#ffff00",
-    "impute-global": "#b21600",
-    "coral": "#ff8c1a",
+    "none": ThemedColor("#c0c0c0", "#676767"),
+    "zscore-local": ThemedColor("#0095ff", "#0493fa"),
+    "zscore-global": ThemedColor("#694c99", "#5109c6"),
+    "impute-local": ThemedColor("#ffff00", "#b1b031"),
+    "impute-global": ThemedColor("#b21600", "#990c01"),
+    "coral": ThemedColor("#ff8c1a", "#c86504"),
 }
 
 STAT_LABELS = {
@@ -105,11 +105,11 @@ STAT_LABELS = {
 
 # The target shot orders (see orchestration/target_shots.py)
 ORDER_COLORS = {
-    "ascending": "#c0c0c0",
-    "descending": "#ff8c1a",
-    "chronological": "#66cc66",
-    "inverse-chronological": "#cc66ff",
-    "spanning": "#1ad1ff",
+    "ascending": ThemedColor("#d1d1d1", "#3a3a3a"),
+    "descending": ThemedColor("#c96d15", "#9a550e"),
+    "chronological": ThemedColor("#57d757", "#01ab01"),
+    "inverse-chronological": ThemedColor("#b037ea", "#9b01e7"),
+    "spanning": ThemedColor("#0d8baa", "#0693b6"),
 }
 
 ORDER_LABELS = {
@@ -132,22 +132,25 @@ ORDER_MARKERS = {
 # Every training_data value of the four devices, a single device in its DEVICE_COLORS color.
 # No study draws two sets of one color: a set never holds the target device,
 # so only one set of three devices exists per study, and never both a pair and the pair of the other two devices.
-# Any two colors are at least 18 apart in OKLab x 100 under normal vision
+# In each theme any two colors are at least 18 apart in OKLab x 100 under normal vision
 # and at least 11 apart under protanopia and deuteranopia (Machado et al. 2009)
-_ALL_HISTORIC_COLOR = "#9af566"
+_CMOD_TCV_COLOR = ThemedColor("#ef6ebe", "#950e74")
+_CMOD_MAST_COLOR = ThemedColor("#11b1ff", "#16b4ff")
+_CMOD_D3D_COLOR = ThemedColor("#8958a1", "#b324f5")
+_ALL_HISTORIC_COLOR = ThemedColor("#9af566", "#93b084")
 TD_COLORS = {
     **DEVICE_COLORS,
-    "cmod_tcv": "#ef6ebe",
-    "d3d_mast": "#ef6ebe",
-    "cmod_mast": "#11b1ff",
-    "d3d_tcv": "#11b1ff",
-    "cmod_d3d": "#8958a1",
-    "mast_tcv": "#8958a1",
+    "cmod_tcv": _CMOD_TCV_COLOR,
+    "d3d_mast": _CMOD_TCV_COLOR,
+    "cmod_mast": _CMOD_MAST_COLOR,
+    "d3d_tcv": _CMOD_MAST_COLOR,
+    "cmod_d3d": _CMOD_D3D_COLOR,
+    "mast_tcv": _CMOD_D3D_COLOR,
     "cmod_mast_tcv": _ALL_HISTORIC_COLOR,
     "cmod_d3d_mast": _ALL_HISTORIC_COLOR,
     "cmod_d3d_tcv": _ALL_HISTORIC_COLOR,
     "d3d_mast_tcv": _ALL_HISTORIC_COLOR,
-    "exnihilo": "#d9d9d9",
+    "exnihilo": ThemedColor("#d9d9d9", "#333333"),
 }
 
 TD_LABELS = {
@@ -170,38 +173,38 @@ TD_LABELS = {
 
 # One color per model type, the same in every study.
 # The hue names the paradigm (HSV hue [degrees]): warm for a data-driven model type, cool for a SciML one.
-# Any two model types drawn in one figure are at least 11 apart in OKLab x 100 under protanopia and deuteranopia,
-# and at least 20 apart under normal vision
+# In each theme any two model types drawn in one figure are at least 11 apart in OKLab x 100 under protanopia and deuteranopia,
+# and at least 18 apart under normal vision
 PARADIGM_HUE_RANGES = {"dd": (0.0, 70.0), "sciml": (70.0, 300.0)}
 MODEL_COLORS = {
-    "dd-mlp": "#ebe61b",
-    "dd-transformer": "#f87103",
-    "dd-randomfeature": "#c86556",
-    "dd-reservoir": "#bf0000",
-    "dd-cnn": "#fff4d9",
-    "sciml-taue-scalinglaw": "#29d2c4",
-    "sciml-taue-nn": "#5f8df3",
-    "sciml-shape-pca": "#32cc3f",
-    "sciml-shape-kmeans": "#5df9f4",
-    "sciml-taue-shape": "#8eff61",
-    "sciml-torax-constant": "#cda5e6",
-    "sciml-torax-gyrobohm": "#2795ac",
-    "sciml-torax-qlknn": "#9d5bf4",
+    "dd-mlp": ThemedColor("#ebe61b", "#b5ad02"),
+    "dd-transformer": ThemedColor("#f87103", "#b84100"),
+    "dd-randomfeature": ThemedColor("#c86556", "#981b10"),
+    "dd-reservoir": ThemedColor("#bf0000", "#770100"),
+    "dd-cnn": ThemedColor("#fff4d9", "#9c9175"),
+    "sciml-taue-scalinglaw": ThemedColor("#29d2c4", "#05ad9e"),
+    "sciml-taue-nn": ThemedColor("#5f8df3", "#1241a8"),
+    "sciml-shape-pca": ThemedColor("#32cc3f", "#08910e"),
+    "sciml-shape-kmeans": ThemedColor("#5df9f4", "#41bcba"),
+    "sciml-taue-shape": ThemedColor("#8eff61", "#44c307"),
+    "sciml-torax-constant": ThemedColor("#cda5e6", "#bc56ff"),
+    "sciml-torax-gyrobohm": ThemedColor("#2795ac", "#017a9f"),
+    "sciml-torax-qlknn": ThemedColor("#9d5bf4", "#5d04e2"),
 }
 
 # Boolean case axes: the default value first, then the alternative
-FREEZE_COLORS = {False: "#0095ff", True: "#ff8c1a"}
+FREEZE_COLORS = {False: ThemedColor("#0095ff", "#0096ff"), True: ThemedColor("#ff8c1a", "#a3560a")}
 FREEZE_LABELS = {False: "Unfrozen submodules", True: "Frozen submodules"}
-MULTIOBJECTIVE_COLORS = {False: "#c0c0c0", True: "#c77dff"}
+MULTIOBJECTIVE_COLORS = {False: ThemedColor("#c0c0c0", "#949494"), True: ThemedColor("#c77dff", "#7c42a8")}
 MULTIOBJECTIVE_LABELS = {False: "Single objective", True: "Multiobjective"}
-DEDICATED_P_RAD_COLORS = {True: "#0095ff", False: "#ff8c1a"}
+DEDICATED_P_RAD_COLORS = {True: ThemedColor("#0095ff", "#0096ff"), False: ThemedColor("#ff8c1a", "#a3560a")}
 DEDICATED_P_RAD_LABELS = {True: "Dedicated P_rad", False: "P_rad in tau_E"}
 # The horizon_method axis of the time-dependent studies (segment_starts.HORIZON_METHODS): the measured starts cool, the gtf method warm
 HORIZON_COLORS = {
-    "data": "#8f8f8f",
-    "long": "#52b0ff",
-    "noise": "#30d2ac",
-    "gtf": "#ffc21a",
+    "data": ThemedColor("#8f8f8f", "#353535"),
+    "long": ThemedColor("#52b0ff", "#057fe8"),
+    "noise": ThemedColor("#30d2ac", "#1ca787"),
+    "gtf": ThemedColor("#ffc21a", "#9f7300"),
 }
 HORIZON_LABELS = {
     "data": "Measured start",
@@ -211,13 +214,13 @@ HORIZON_LABELS = {
 }
 # The model_size axis in order of size: the smaller sizes on a blue to green ramp, the default gray, the larger ones warm
 MODEL_SIZE_COLORS = {
-    "smallest": "#3a66e0",
-    "eighth": "#52b0ff",
-    "quarter": "#30d2ac",
-    "half": "#d4f7b4",
-    "default": "#8f8f8f",
-    "double": "#ffc21a",
-    "max": "#ff5a1f",
+    "smallest": ThemedColor("#3a66e0", "#0034c6"),
+    "eighth": ThemedColor("#52b0ff", "#0486f2"),
+    "quarter": ThemedColor("#30d2ac", "#00a78b"),
+    "half": ThemedColor("#d4f7b4", "#293c16"),
+    "default": ThemedColor("#8f8f8f", "#666666"),
+    "double": ThemedColor("#ffc21a", "#bd8b0c"),
+    "max": ThemedColor("#ff5a1f", "#c33505"),
 }
 MODEL_SIZE_LABELS = {
     "smallest": "1/40 of default parameters, or the width floors",
@@ -254,7 +257,7 @@ SUBSET_LABELS = {
 
 
 # The persistence line of the lead-time figures, no model type has a gray
-PERSISTENCE_COLOR = "#c0c0c0"
+PERSISTENCE_COLOR = ThemedColor("#c0c0c0", "#666666")
 # Size of one panel of the lead-time figures [in], a panel per stage
 LEAD_TIME_CELL_SIZE = (3.4, 3.6)
 
@@ -321,7 +324,7 @@ class ComparisonFamily:
     name: str
     series_field: str
     title: str
-    series_colors: dict | None = None
+    series_colors: dict[Any, ThemedColor] | None = None
     model_types: tuple[str, ...] | None = None
     min_series: int = 1
     joining_cases: tuple[JoiningCases, ...] = ()
@@ -382,17 +385,16 @@ def grid_figure(layout: ComparisonLayout) -> tuple[plt.Figure, np.ndarray]:
     n_rows, n_cols = len(layout.row_labels), len(layout.col_labels)
     cell_width, cell_height = layout.cell_size
     fig, axes = plt.subplots(n_rows, n_cols, figsize=(cell_width * n_cols, cell_height * n_rows), sharex=True, squeeze=False)
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
     for row, row_label in enumerate(layout.row_labels.values()):
         for col, col_label in enumerate(layout.col_labels.values()):
             ax = axes[row, col]
             style_axis(ax)
             if row == 0:
-                ax.set_title(col_label, color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+                ax.set_title(col_label, fontsize=LABEL_FONTSIZE)
             if col == 0:
-                ax.set_ylabel(row_label, color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+                ax.set_ylabel(row_label, fontsize=LABEL_FONTSIZE)
             if row == n_rows - 1:
-                ax.set_xlabel("Target shots in training", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+                ax.set_xlabel("Target shots in training", fontsize=LABEL_FONTSIZE)
     return fig, axes
 
 
@@ -448,7 +450,7 @@ def _save_grid(fig, axes, title: str, save_path: Path):
     """
     handles, labels = [], []
     for ax in axes.flat:
-        ax.tick_params(colors=TEXT_COLOR, labelsize=TICK_FONTSIZE)
+        ax.tick_params(labelsize=TICK_FONTSIZE)
         ax_handles, ax_labels = ax.get_legend_handles_labels()
         for handle, label in zip(ax_handles, ax_labels, strict=True):
             if label not in labels:
@@ -457,20 +459,20 @@ def _save_grid(fig, axes, title: str, save_path: Path):
     legend_fraction = LEGEND_MIN_FRACTION
     if handles:
         legend_columns = min(len(labels), LEGEND_MAX_COLUMNS)
-        fig.legend(handles, labels, loc="lower center", ncols=legend_columns, fontsize=LEGEND_FONTSIZE, **LEGEND_STYLE)
+        fig.legend(handles, labels, loc="lower center", ncols=legend_columns, fontsize=LEGEND_FONTSIZE)
         legend_rows = -(-len(labels) // legend_columns)
         legend_height_in = LEGEND_PAD_IN + LEGEND_ROW_HEIGHT_IN * legend_rows
         legend_fraction = max(LEGEND_MIN_FRACTION, legend_height_in / fig.get_figheight())
-    fig.suptitle(title, color=TEXT_COLOR, fontsize=TITLE_FONTSIZE)
+    fig.suptitle(title, fontsize=TITLE_FONTSIZE)
     fig.tight_layout(rect=(0, legend_fraction, 1, 0.96))
     save_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(save_path, dpi=200, facecolor=fig.get_facecolor())
+    fig.savefig(save_path, dpi=200)
     plt.close(fig)
 
 
 def _series_colors(family: ComparisonFamily, series_values: list) -> dict:
     if family.series_colors is not None:
-        return family.series_colors
+        return {value: color.active for value, color in family.series_colors.items()}
     cmap = plt.colormaps["tab10"].resampled(max(len(series_values), 1))
     return {value: cmap(i) for i, value in enumerate(series_values)}
 
@@ -545,7 +547,7 @@ def comparison_figures(ds: xr.Dataset, layout: ComparisonLayout, family: Compari
         for series_value in present:
             series_sub = mask_select(sub, field_mask(sub, family.series_field, series_value))
             shots = series_sub["num_target_shots"].values
-            color = series_colors.get(series_value, "white")
+            color = series_colors.get(series_value, TEXT_COLOR.active)
             label = series_labels.get(series_value, str(series_value))
             for row, row_name in enumerate(layout.row_labels):
                 for col, col_name in enumerate(layout.col_labels):
@@ -599,15 +601,14 @@ def lead_time_figures(
         training_segment_ms = 1e3 * UNIFORM_TIMEBASE_DT * segment_steps
 
         fig, axes = plt.subplots(1, len(stages), figsize=(cell_width * len(stages), cell_height), sharex=True, sharey=True, squeeze=False)
-        fig.patch.set_facecolor(BACKGROUND_COLOR)
         drew = False
         for col, stage in enumerate(stages):
             ax = axes[0, col]
             style_axis(ax)
-            ax.set_title(STAGE_LABELS[stage], color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
-            ax.set_xlabel("Lead time [ms]", color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+            ax.set_title(STAGE_LABELS[stage], fontsize=LABEL_FONTSIZE)
+            ax.set_xlabel("Lead time [ms]", fontsize=LABEL_FONTSIZE)
             ax.set_yscale("log")
-            ax.axvline(training_segment_ms, color=TEXT_COLOR, linestyle=":", linewidth=1.0, alpha=0.6)
+            ax.axvline(training_segment_ms, color=TEXT_COLOR.active, linestyle=":", linewidth=1.0, alpha=0.6)
             stage_sub = sub.sel(stage=stage)
             persistence_drawn = False
             for model_type in coord_values(stage_sub, "model_type"):
@@ -619,12 +620,12 @@ def lead_time_figures(
                     persistence_means = case_ds["persistence_mean"].values
                     persistence_stds = np.zeros_like(persistence_means)
                     persistence_drawn = plot_series(
-                        ax, lead_ms, persistence_means, persistence_stds, PERSISTENCE_COLOR, "Persistence", "--"
+                        ax, lead_ms, persistence_means, persistence_stds, PERSISTENCE_COLOR.active, "Persistence", "--"
                     )
-                color = MODEL_COLORS.get(model_type, "white")
+                color = MODEL_COLORS.get(model_type, TEXT_COLOR).active
                 label = model_labels.get(model_type, str(model_type))
                 drew |= plot_series(ax, lead_ms, case_ds["score_mean"].values, case_ds["score_mean_seed_std"].values, color, label)
-        axes[0, 0].set_ylabel(score_label, color=TEXT_COLOR, fontsize=LABEL_FONTSIZE)
+        axes[0, 0].set_ylabel(score_label, fontsize=LABEL_FONTSIZE)
         if not drew:
             plt.close(fig)
             continue
