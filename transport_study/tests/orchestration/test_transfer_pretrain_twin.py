@@ -1,14 +1,15 @@
-"""The transfer_pretrain twin every transfer case pretrains through (Study.Case.transfer_pretrain_case).
+"""The pretrain twin every transfer case fine-tunes from (Study.Case.transfer_pretrain_case).
 
-The cases without a stat stage share one twin at HYPERPARAM_TARGET_SHOTS.
-A fitted stat stage keeps one twin per num_target_shots, its statistics are fitted on historic + n target shots.
+The cases without a stat stage share one twin, the addition case at 0 target shots.
+A fitted stat stage keeps one transfer_pretrain twin per num_target_shots, its statistics are fitted on historic + n target shots.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Any
 
 import numpy as np
 import pytest
+import xarray as xr
 from popsim.ml.launch import resolve_transition_frac
 
 from transport_study import EPISODE_DIM
@@ -22,11 +23,10 @@ from transport_study.modules.normalization import (
 from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.orchestration.organize_data import (
     TrainingData,
+    get_train_test_datasets,
     get_transfer_pretrain_datasets,
-    merge_parts,
 )
-from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
-from transport_study.orchestration.target_shots import TargetSplit
+from transport_study.orchestration.target_shots import BASE_TARGET_SHOT_ORDER, TARGET_SHOT_ORDERS, TargetSplit
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.tests.datasets.synthetic_store import ONE_TEST_SHOT_SPLIT
 from transport_study.tests.tuned_configs import write_hyperparam_tuned_configs
@@ -77,22 +77,24 @@ def _case(**overrides) -> PowerBalanceStudy.Case:
 def test_twin_target_shots_follow_stat_stage(study, stat_normalization):
     twins = [_case(stat_normalization=stat_normalization, num_target_shots=n).transfer_pretrain_case() for n in (1, 2)]
 
-    assert all(twin.domain_adaptation == "transfer_pretrain" for twin in twins)
     if stat_normalization in FITTED_STAT_STAGES:
+        assert all(twin.domain_adaptation == "transfer_pretrain" for twin in twins)
         assert [twin.num_target_shots for twin in twins] == [1, 2]
     else:
         assert twins[0] == twins[1]
-        assert twins[0].num_target_shots == HYPERPARAM_TARGET_SHOTS
+        assert (twins[0].domain_adaptation, twins[0].num_target_shots) == ("addition", 0)
 
 
 def test_case_grid_holds_one_twin_without_stat_stage_per_combination(study):
     twin_counts = Counter(
-        (case.model_type, case.stat_normalization) for case in study.cases if case.domain_adaptation == "transfer_pretrain"
+        (case.model_type, case.stat_normalization, case.domain_adaptation)
+        for case in study.cases
+        if case.domain_adaptation in ("addition", "transfer_pretrain")
     )
 
     # Both shot counts share the twin without a stat stage, coral has one per shot count
-    assert twin_counts[("dd-mlp", "none")] == 1
-    assert twin_counts[("dd-mlp", "coral")] == 2
+    mlp_twin_counts = {key: count for key, count in twin_counts.items() if key[0] == "dd-mlp"}
+    assert mlp_twin_counts == {("dd-mlp", "none", "addition"): 1, ("dd-mlp", "coral", "transfer_pretrain"): 2}
 
 
 @pytest.mark.parametrize(
@@ -102,8 +104,9 @@ def test_case_grid_holds_one_twin_without_stat_stage_per_combination(study):
         ("transfer", "none", True),
         # Transfer pretrain needs at least one target shot of data to fit a stat stage
         ("transfer_pretrain", "coral", True),
-        # Transfer pretrain needs no target shots of data without a stat stage
-        ("transfer_pretrain", "none", False),
+        # Without a stat stage to fit it repeats the addition case at 0 target shots
+        ("transfer_pretrain", "none", True),
+        ("addition", "none", False),
         # A fitted stat stage needs at least one target shot
         ("weighted", "zscore-local", True),
         ("addition", "zscore-local", True),
@@ -247,28 +250,40 @@ def test_target_only_stage_trains_longer_on_production_decay(synthetic_device_st
     assert exnihilo_schedule == twin_schedule
 
 
-def test_zero_shot_pretrain_datasets(study):
-    """With no target shots the normalizer-fit set is the historic set, and the empty target selection concatenates cleanly."""
-    target_split = TargetSplit(num_target_shots=0)
-    train_parts, normalizer_fit_ds, test_ds = get_transfer_pretrain_datasets(
-        TrainingData(sources=["cmod"]), target_split=target_split, study_type="power_balance_transfer"
-    )
-    train_ds = merge_parts(train_parts)
+def test_both_twins_train_on_same_historic_shots(study):
+    """The addition case at 0 target shots trains and tests on the shots of a transfer_pretrain case, whatever its target shots"""
+    training_data = TrainingData(sources=["cmod"])
+    study_type = "power_balance_transfer"
+    addition_split = TargetSplit(num_target_shots=0)
+    pretrain_split = TargetSplit(num_target_shots=2)
+    addition_parts, addition_test_ds = get_train_test_datasets(training_data, "addition", addition_split, study_type)
+    pretrain_parts, _, pretrain_test_ds = get_transfer_pretrain_datasets(training_data, pretrain_split, study_type)
 
-    assert np.atleast_1d(train_ds["ds_source"].values).tolist() == ["cmod"]
-    assert np.unique(normalizer_fit_ds[EPISODE_DIM].values).tolist() == sorted(train_ds[EPISODE_DIM].values.tolist())
-    assert test_ds.sizes[EPISODE_DIM] == 1
-    assert np.atleast_1d(test_ds["ds_source"].values).tolist() == ["mast"]
+    addition_parts_filled = [part for part in addition_parts if part.sizes[EPISODE_DIM] > 0]
+    assert len(addition_parts_filled) == len(pretrain_parts)
+    for addition_part, pretrain_part in zip(addition_parts_filled, pretrain_parts, strict=True):
+        assert np.atleast_1d(addition_part["ds_source"].values).tolist() == ["cmod"]
+        xr.testing.assert_equal(addition_part, pretrain_part)
+    xr.testing.assert_equal(addition_test_ds, pretrain_test_ds)
+
+
+def test_orders_share_case_on_whole_pool(synthetic_device_stores, tmp_path):
+    """Every order picks the same shots at 0 shots and at the whole pool of 2, so the grid holds those cases once"""
+    study = _study(synthetic_device_stores, tmp_path, num_target_shots_options=(0, 1, 2), target_shot_orders=TARGET_SHOT_ORDERS)
+
+    orders_by_count = defaultdict(set)
+    for case in study.cases:
+        orders_by_count[case.num_target_shots].add(case.target_shot_order)
+    assert orders_by_count == {0: {BASE_TARGET_SHOT_ORDER}, 1: set(TARGET_SHOT_ORDERS), 2: {BASE_TARGET_SHOT_ORDER}}
 
 
 def test_submodule_twins_follow_parent(study):
-    """A sciml-taue-nn twin pretrains on p_oh / p_rad twins at the same shot count, pinned to the hyperparam freeze value."""
+    """A sciml-taue-nn twin restores the p_oh / p_rad twins, pinned to the hyperparam freeze value"""
     twin = _case(model_type="sciml-taue-nn", num_target_shots=2).transfer_pretrain_case()
 
     submodule_twins = [prereq for prereq in twin.prereqs if prereq.model_type in ("p_oh", "p_rad")]
 
     assert sorted(prereq.model_type for prereq in submodule_twins) == ["p_oh", "p_rad"]
     for prereq in submodule_twins:
-        assert prereq.domain_adaptation == "transfer_pretrain"
-        assert prereq.num_target_shots == HYPERPARAM_TARGET_SHOTS
+        assert (prereq.domain_adaptation, prereq.num_target_shots) == ("addition", 0)
         assert prereq.freeze_submodules == config.hyperparam_freeze_submodules

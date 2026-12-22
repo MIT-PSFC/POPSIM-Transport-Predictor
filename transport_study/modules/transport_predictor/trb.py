@@ -112,7 +112,7 @@ class TransportPredictorTRB(TrainRunBuilder):
         """The TransportPredictorEnv of a case, the sciml-taue-shape submodules restored from their prereq cases.
 
         A transfer case builds a skeleton (see trb_utils.module_build_config),
-        restores the whole env from its transfer_pretrain checkpoint,
+        restores the whole env from the checkpoint of its pretrain twin,
         then a sciml-taue-shape case puts back the submodules of its own power_balance / profile prereq cases,
         which ran their own pretrain and finetune on the target device.
         Under skip_data_init it is an unrestored skeleton.

@@ -115,7 +115,7 @@ class PowerBalanceTRB(TrainRunBuilder):
         """The PowerBalanceEnv of a case, its submodules restored from their prereq cases.
 
         A transfer case builds a skeleton (see trb_utils.module_build_config),
-        restores the whole env from its transfer_pretrain checkpoint,
+        restores the whole env from the checkpoint of its pretrain twin,
         then puts back the submodules of its own p_oh / p_rad prereq cases,
         which ran their own pretrain and finetune on the target device.
         Under skip_data_init it is an unrestored skeleton.

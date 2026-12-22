@@ -2,7 +2,7 @@
 
 Every production case trains config.num_seeds times.
 Seed s sets the model initialization and the training shuffle (Study.launch_train),
-restores seed s of every case it restores from (its transfer_pretrain twin, its submodule prereqs),
+restores seed s of every case it restores from (its pretrain twin, its submodule prereqs),
 keeps its best-by-val-loss checkpoint beside the one it resumes from, and writes the test results of the best (seed_result).
 It also writes its validation history to one file beside its checkpoints (SeedHistoryLogger), which its seed result carries on an epoch dim.
 Once every seed has finished, Study.merge_seed_results combines them into the case result (aggregate_seed_results),

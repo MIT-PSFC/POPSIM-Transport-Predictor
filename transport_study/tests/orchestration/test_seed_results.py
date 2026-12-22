@@ -475,7 +475,7 @@ def test_merged_case_without_result_tests_each_seed_and_trains_nothing(make_stub
 
 
 def test_seed_restores_same_seed_of_twin_and_submodules(make_stub_study, monkeypatch):
-    """Seed s of a case restores seed s of its transfer_pretrain twin and of each submodule prereq, not their best seed.
+    """Seed s of a case restores seed s of its pretrain twin and of each submodule prereq, not their best seed.
 
     Before the launch:
     - the twin and the submodule each train 2 seeds, with weights 10 x seed + epoch

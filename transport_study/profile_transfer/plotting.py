@@ -135,7 +135,8 @@ COMPARISON_FAMILIES = (
         MODEL_TYPES_WITH_GEOMETRY,
         min_series=2,
     ),
-    # Without target shots every case takes the base order, so the other orders start at 1 target shot
+    # Without target shots and on the whole training pool every case takes the base order,
+    # so the other orders start at 1 target shot and end before the whole pool
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
     # Only renders in a study that varies the model size, borrowing the tuned-size cases from its primary
     ComparisonFamily("model_size_comparison", "model_size", "Model size comparison", MODEL_SIZE_COLORS, min_series=2),

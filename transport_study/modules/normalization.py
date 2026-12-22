@@ -99,7 +99,7 @@ LOCAL_SCALE_STAGES = ("zscore-local", "impute-local")
 # Stages that shift and scale each slot by one pair of statistics, fitted on every device together
 GLOBAL_STAT_STAGES = ("zscore-global", "impute-global")
 # Stat stages whose statistics are fitted from data.
-# Their transfer cases pretrain through a dedicated transfer_pretrain prereq case,
+# Their transfer cases pretrain through a transfer_pretrain case,
 # whose statistics are fitted on the historic and target data together
 # and inherited through the checkpoint restore (see Study.Case.transfer_pretrain_case)
 FITTED_STAT_STAGES = ("zscore-local", "zscore-global", "impute-local", "impute-global", "coral")

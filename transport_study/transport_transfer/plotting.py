@@ -114,7 +114,8 @@ COMPARISON_FAMILIES = (
     # Only renders in a study that varies the stat stage
     ComparisonFamily("stat_normalization_comparison", "stat_normalization", "Stat stage comparison", STAT_COLORS, min_series=2),
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
-    # Without target shots every case takes the base order, so the other orders start at 1 target shot
+    # Without target shots and on the whole training pool every case takes the base order,
+    # so the other orders start at 1 target shot and end before the whole pool
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
     # Only renders in a study that varies it (hs1_transport_multiobjective)
     ComparisonFamily("multiobjective_comparison", "multiobjective", "Multiobjective comparison", MULTIOBJECTIVE_COLORS, min_series=2),

@@ -82,8 +82,9 @@ def _hyperparam_case(study: PowerBalanceStudy, model_type: str) -> PowerBalanceS
     return case.get_hyperparam_prereq()
 
 
+@requires_sample_data
 def test_power_balance_transfer_cases(tmp_path):
-    """Make sure the case graph is set up correctly (pure logic, no training)."""
+    """Make sure the case graph is set up correctly (no training)"""
     study = PowerBalanceStudy(
         _make_config(
             "xfer_test",
@@ -159,22 +160,25 @@ def test_power_balance_transfer_cases(tmp_path):
         elif case.domain_adaptation == "transfer":
             # A fitted stat stage fits its per-device statistics on the historic and target data of this case,
             # so its twin keeps its target shots.
-            # Without a stat stage there is nothing to fit, so every transfer case shares one twin
+            # Without a stat stage there is nothing to fit, so every transfer case shares the addition case at 0 target shots
             if case.stat_normalization in FITTED_STAT_STAGES:
-                twin_shots = {"num_target_shots": case.num_target_shots, "target_shot_order": case.target_shot_order}
+                twin_fields = {
+                    "domain_adaptation": "transfer_pretrain",
+                    "num_target_shots": case.num_target_shots,
+                    "target_shot_order": case.target_shot_order,
+                }
             else:
-                twin_shots = {"num_target_shots": HYPERPARAM_TARGET_SHOTS, "target_shot_order": BASE_TARGET_SHOT_ORDER}
+                twin_fields = {"domain_adaptation": "addition", "num_target_shots": 0, "target_shot_order": BASE_TARGET_SHOT_ORDER}
             twin = PowerBalanceStudy.Case(
                 model_type=case.model_type,
                 training_data=case.training_data,
                 data_normalization=case.data_normalization,
                 stat_normalization=case.stat_normalization,
-                domain_adaptation="transfer_pretrain",
                 freeze_submodules=case.freeze_submodules,
                 horizon_method=case.horizon_method,
                 gtf_alpha_blend=case.gtf_alpha_blend,
                 gtf_alpha_coin=case.gtf_alpha_coin,
-                **twin_shots,
+                **twin_fields,
             )
             expected_prereqs = [_hyperparam_case(study, case.model_type), twin]
             if case.model_type in ("sciml-taue-nn", "sciml-taue-scalinglaw"):

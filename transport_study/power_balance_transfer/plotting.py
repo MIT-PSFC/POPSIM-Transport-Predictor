@@ -148,7 +148,8 @@ COMPARISON_FAMILIES = (
     # The no-adaptation baseline only exists at num_target_shots = 0 for non-exnihilo training data,
     # so it typically shows up as a single point rather than a trend
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
-    # Without target shots every case takes the base order, so the other orders start at 1 target shot
+    # Without target shots and on the whole training pool every case takes the base order,
+    # so the other orders start at 1 target shot and end before the whole pool
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
     # These only render in a child study that varies them
     ComparisonFamily("freeze_submodules_comparison", "freeze_submodules", "Frozen vs unfrozen submodules", FREEZE_COLORS, min_series=2),

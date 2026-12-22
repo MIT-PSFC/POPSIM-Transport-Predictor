@@ -146,7 +146,7 @@ if TYPE_CHECKING:
 HYPERPARAM_TARGET_SHOTS = 0
 
 # The domain adaptation methods of the case grid, None trains and tests on the same devices (a TOML spells it "none").
-# A case can also be a transfer_pretrain twin, which no grid lists (see Study.Case.transfer_pretrain_case)
+# A case can also be transfer_pretrain, which no grid lists (see Study.Case.transfer_pretrain_case)
 DOMAIN_ADAPTATION_METHODS = (None, "weighted", "addition", "transfer")
 
 # The architecture sizes of the model_size case axis (see model_size_updates).
@@ -694,9 +694,9 @@ class Study:
         - none: train and test on the source devices alone, the hyperparam and baseline cases
         - weighted: the target training shots added with the device weights of weighted_device_shares and make_weighted_device_weights
         - addition: the target training shots added as plain samples
-        - transfer: pretrain on the historic data (the transfer_pretrain twin, see transfer_pretrain_case),
+        - transfer: pretrain on the historic data (the pretrain twin, see transfer_pretrain_case),
           restore it and fine-tune the last layers on the target shots
-        - transfer_pretrain: the twin itself, never a case-grid value
+        - transfer_pretrain: the pretrain twin under a fitted stat stage, never a case-grid value
 
         num_target_shots: target shots in training, never a held-out test shot (orchestration/target_shots.py)
 
@@ -706,6 +706,7 @@ class Study:
         - chronological: the oldest pool shots first
         - inverse-chronological: the newest pool shots first
         - spanning: the shots whose timeslice footprints span the power balance input and output space
+        A grid holds the base order alone at 0 shots and at the whole training pool, where every order picks the same shots
 
         model_size: the architecture size, one of MODEL_SIZES, each a parameter budget set from the training data (model_size_updates)
         """
@@ -716,7 +717,7 @@ class Study:
         stat_normalization: str
         # None, weighted, addition, transfer, or transfer_pretrain
         # (transfer_pretrain is never a case-grid axis value, it arises only as the
-        # pretrain prereq of a transfer case, see transfer_pretrain_case)
+        # pretrain twin of a transfer case under a fitted stat stage, see transfer_pretrain_case)
         domain_adaptation: str | None
         num_target_shots: int  # Target shots included in training (HYPERPARAM_TARGET_SHOTS when domain_adaptation is None)
         # The order the target training shots are added in (see orchestration/target_shots.py),
@@ -818,7 +819,7 @@ class Study:
             return []
 
         def restored_prereqs(self) -> list[Study.Case]:
-            """The prereqs whose checkpoints this case restores: its submodules and its transfer pretrain twin.
+            """The prereqs whose checkpoints this case restores: its submodules and its pretrain twin.
 
             Every other prereq (the hyperparam case, the anchor-delta hyperparam cases) only hands the case its tuned config.
             """
@@ -833,26 +834,22 @@ class Study:
             return self.domain_adaptation == "transfer" or self.training_data.exnihilo
 
         def transfer_pretrain_case(self) -> Study.Case:
-            """The pretrain prereq case this transfer case fine-tunes from.
+            """Return the pretrain twin of this transfer case, the prereq it fine-tunes from
 
-            Every transfer case pretrains through a dedicated transfer_pretrain
-            twin: it trains on historic data only, with checkpoint selection on
+            It trains on historic data only, with checkpoint selection on
             the target test set like every other domain-adaptation case.
 
             A fitted stat stage (normalization.FITTED_STAT_STAGES) must fit its per-device
             statistics on the combined historic + target data of THIS case
             (a shared source-only pretrain would leave the target device's stats at identity),
-            so its twin keeps the num_target_shots of this case and fits the normalizer on historic + target shots.
+            so its twin is a transfer_pretrain case,
+            which keeps the num_target_shots of this case and fits the normalizer on historic + target shots.
             Without a stat stage there is nothing to fit,
-            so all those transfer cases share one twin at HYPERPARAM_TARGET_SHOTS.
+            so all those transfer cases share one twin, the addition case at 0 target shots.
             """
             if self.stat_normalization in FITTED_STAT_STAGES:
                 return self.replace(domain_adaptation="transfer_pretrain")
-            return self.replace(
-                domain_adaptation="transfer_pretrain",
-                num_target_shots=HYPERPARAM_TARGET_SHOTS,
-                target_shot_order=BASE_TARGET_SHOT_ORDER,
-            )
+            return self.replace(domain_adaptation="addition", num_target_shots=0, target_shot_order=BASE_TARGET_SHOT_ORDER)
 
         def replace(self, **changes) -> Study.Case:
             """Rebuild through the real constructor with some fields changed, so validation and prereqs stay consistent."""
@@ -933,6 +930,10 @@ class Study:
                 if pretrains_without_target or scores_unseen_target:
                     return True
 
+            # A transfer_pretrain case without statistics to fit is a duplicate of the addition case at 0 target shots
+            if self.domain_adaptation == "transfer_pretrain" and self.stat_normalization not in FITTED_STAT_STAGES:
+                return True
+
             # No transfer case runs under a global stage, so neither does its pretrain twin
             if self.domain_adaptation in ("transfer", "transfer_pretrain") and self.stat_normalization in GLOBAL_STAT_STAGES:
                 return True
@@ -940,7 +941,7 @@ class Study:
             # A stage fitted per device fits nothing of a target it never saw:
             # a local shift and scale leaves the target as it is beside normalized sources,
             # and CORAL falls back to the identity on every device, a duplicate of the case without a stat stage.
-            # That covers the pretrain twins of a fitted stage too, a twin without one runs at HYPERPARAM_TARGET_SHOTS (see transfer_pretrain_case).
+            # That covers the transfer_pretrain cases too.
             # The da None cases train and score on the sources alone, so their local stages are well-posed and they stay,
             # and a global stage applies the statistics of the sources to a target it never saw
             stage_fits_each_device = self.stat_normalization in FITTED_STAT_STAGES and self.stat_normalization not in GLOBAL_STAT_STAGES
@@ -1225,8 +1226,14 @@ class Study:
 
         cfg is an argument rather than the global config so another config's grid can be rebuilt.
         The Case construction still reads the global config, which only matters through locked fields.
+        A case on the whole training pool of the target trains on the same shots in every order, so it takes the base order.
+        The pool is read from the store, and only for a grid with another order.
         """
         case_axes = cfg.case_axes()
+        target_shot_orders = getattr(cfg, case_axes["target_shot_order"])
+        pool_size = None
+        if set(target_shot_orders) != {BASE_TARGET_SHOT_ORDER}:
+            pool_size = self.training_pool_shots(config.target_device).size
         cases = []
         for axis_values in product(*(getattr(cfg, name) for name in case_axes.values())):
             fields = dict(zip(case_axes, axis_values, strict=True))
@@ -1234,7 +1241,10 @@ class Study:
             source_only = fields["domain_adaptation"] is None and not fields["training_data"].exnihilo
             if source_only and fields["num_target_shots"] != HYPERPARAM_TARGET_SHOTS:
                 continue
-            cases.append(self.Case(**self.Case.pin_inapplicable_axes(fields)))
+            if fields["num_target_shots"] == pool_size:
+                fields["target_shot_order"] = BASE_TARGET_SHOT_ORDER
+            pinned_fields = self.Case.pin_inapplicable_axes(fields)
+            cases.append(self.Case(**pinned_fields))
         return self.finalize_cases(cases)
 
     def finalize_cases(self, cases: list[Case]) -> list[Case]:
@@ -1415,18 +1425,18 @@ class Study:
     def _scale_transfer_lr(self, case: Case, train_config: TrainConfig) -> TrainConfig:
         """lr0 of a transfer finetune, the tuned lr0 / sqrt(the batches per epoch of the historic training set), whatever the finetune's size.
 
-        The historic training set is the one the case's transfer_pretrain twin trains on,
+        The historic training set is the one the pretrain twin of the case trains on,
         every source device's training and validation shots, so the scale is one value per loader family and training data.
-        That set does not depend on the target split, so it is measured on the 0-shot split, one measurement for every rung.
+        That set is the training set of the addition case at 0 target shots, one measurement for every rung.
         The tuned schedule is kept, only its scale changes.
 
         Applied after the tuned-config merge so the swept optimizer_config cannot overwrite it.
         """
-        historic_split = TargetSplit(HYPERPARAM_TARGET_SHOTS)
+        historic_split = TargetSplit(num_target_shots=0)
         historic_dataloader_config = {
             **train_config.dataloader_config,
             "training_data": case.training_data,
-            "domain_adaptation": "transfer_pretrain",
+            "domain_adaptation": "addition",
             **historic_split.dataloader_config(),
         }
         historic_train_config = train_config.model_copy(update={"dataloader_config": historic_dataloader_config})
@@ -2343,7 +2353,7 @@ class Study:
 
         The seed sets the model initialization and the training shuffle.
         It also restores seed s of every case the run restores from,
-        the transfer_pretrain twin (transfer_checkpoint) and each submodule prereq (submodules),
+        the pretrain twin (transfer_checkpoint) and each submodule prereq (submodules),
         so the seed spread holds theirs too.
         Only the direct submodules are repointed, a seed s submodule checkpoint already holds its own seed s submodules.
         Each seed trains into its own checkpoint dir, keeping only its best checkpoint beside the latest one it resumes from.
@@ -2518,7 +2528,7 @@ class Study:
         """Build the trainer of one seed of a case and its test dataloader, with the best checkpoint of the seed restored
 
         The run is built from the seeded train config, so its model init and every restore inside it
-        (the transfer_pretrain twin, the submodules) are the ones seed s trained with.
+        (the pretrain twin, the submodules) are the ones seed s trained with.
         With restore_best_checkpoint False the trainer holds the model as model_init built it, before any training.
         Nothing is written: a missing seed dir raises FileNotFoundError.
         """

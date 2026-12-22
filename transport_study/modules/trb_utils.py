@@ -823,7 +823,7 @@ def module_build_config(model_init_config: dict) -> dict:
     and restores nothing, neither a transfer checkpoint nor a submodule prereq,
     since its caller is gonna restore the whole thing anyway.
     A transfer case builds one too: a fit on its few target shots would be ill-conditioned,
-    and the statistics restored from its transfer_pretrain prereq are the right ones.
+    and the statistics restored from its pretrain twin are the right ones.
     """
     if model_init_config.get("transfer_checkpoint"):
         return {**model_init_config, "skip_data_init": True}
@@ -831,7 +831,7 @@ def module_build_config(model_init_config: dict) -> dict:
 
 
 def transfer_checkpoint_to_restore(model_init_config: dict) -> str | None:
-    """The transfer_pretrain checkpoint a model_init restores its built module from, None for none and for a skip_data_init skeleton."""
+    """The checkpoint of the pretrain twin a model_init restores its built module from, None for none and for a skip_data_init skeleton."""
     if model_init_config.get("skip_data_init", False):
         return None
     return model_init_config.get("transfer_checkpoint")

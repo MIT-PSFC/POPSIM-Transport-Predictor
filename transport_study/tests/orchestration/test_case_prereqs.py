@@ -109,7 +109,8 @@ def test_grid_under_every_set_and_stage(tmp_path, study_cls, model_type):
     stages_with_transfer = [stat_stage for stat_stage in STAT_STAGES if stat_stage not in GLOBAL_STAT_STAGES]
     assert transfer_combinations == set(product(sets_with_transfer, stages_with_transfer))
 
-    twins = [case for case in study.cases if case.domain_adaptation == "transfer_pretrain"]
+    # The grid does not list addition, so an addition case is the twin of the transfer cases without a stat stage
+    twins = [case for case in study.cases if case.domain_adaptation in ("addition", "transfer_pretrain")]
     assert {(twin.data_normalization, twin.stat_normalization) for twin in twins} == transfer_combinations
     unseen_target_cases = [case for case in study.cases if case.domain_adaptation == "weighted" and case.num_target_shots == 0]
     assert {case.stat_normalization for case in unseen_target_cases} == {"none", *GLOBAL_STAT_STAGES}

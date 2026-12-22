@@ -1,6 +1,6 @@
 """A power balance transfer case keeps the p_oh / p_rad submodules of its own prereq cases (PowerBalanceTRB.model_init).
 
-The finetune restores the whole env from its transfer_pretrain checkpoint,
+The finetune restores the whole env from the checkpoint of its pretrain twin,
 which carries the pretrain's submodules, then puts back the submodules its p_oh / p_rad prereqs trained.
 A case without a dedicated P_rad has no p_rad prereq, and its module holds no P_rad submodule.
 """
