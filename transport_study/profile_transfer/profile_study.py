@@ -23,6 +23,7 @@ from transport_study.modules.profile_predictor.train_configs import (
     PROFILE_PREDICTOR_TRB,
 )
 from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
+from transport_study.modules.trb_utils import FRESH_PROFILE
 from transport_study.orchestration.case_analysis import (
     comparison_family_figures,
     log_section,
@@ -160,6 +161,7 @@ def profile_train_spec(
         model_init_config=model_init_config,
         model_class=model_class,
         target_value_count=PROFILE_TARGET_VALUES,
+        loss_timeslices=FRESH_PROFILE,
     )
 
 

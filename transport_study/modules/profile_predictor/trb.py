@@ -308,7 +308,7 @@ class ProfilePredictorTRB(TrainRunBuilder):
             device_names_by_idx(),
             target_device_idx(),
             model_init_config["prng_seed"],
-            model_init_config.get("stat_device_weights"),
+            model_init_config.get("stat_device_shares"),
         )
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
         fit_dl = None if build_config.get("skip_data_init", False) else train_dl

@@ -560,19 +560,6 @@ def get_train_val_datasets(
     return train_parts, val_ds
 
 
-def get_loaded_shot_count(source_ds: str, study_type: str = "profile_transfer") -> int:
-    """Episode count get_ds actually yields for this device.
-
-    This is the shot count the training set really sees, after max_ds_size
-    truncation and study-type filtering (e.g. dropping shots without fresh
-    profiles), unlike the raw on-disk shot count. Requires loading the dataset
-    from disk, so it is not free, but it is only needed once per device when
-    building a train config.
-    """
-    ds = get_ds(source_ds, study_type)
-    return int(ds.sizes[EPISODE_DIM])
-
-
 def _split_target_shots(target_split: TargetSplit, study_type: str):
     """Load the target device and split it into training shots and the held-out test set.
 

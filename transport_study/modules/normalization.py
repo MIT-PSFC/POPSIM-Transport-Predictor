@@ -292,20 +292,24 @@ def energy_rate_MW(bohm_rate: ArrayLike, energy_mhd_MJ: ArrayLike, bohm_time_s: 
     return energy_mhd_MJ / bohm_time_s * bohm_rate
 
 
-def _median_shot_spread(values: np.ndarray, shot_key: np.ndarray, weights: np.ndarray) -> float:
-    """Median over the shots of the standard deviation of one slot within a shot, each shot at the weight of its rows"""
+def _median_shot_spread(values: np.ndarray, shot_key: np.ndarray, row_shot_weights: np.ndarray) -> float:
+    """Median over the shots of the standard deviation of one slot within a shot, row_shot_weights the weight of the shot at each row"""
     _, shot_positions = np.unique(shot_key, return_inverse=True)
     row_counts = np.bincount(shot_positions)
     shot_means = np.bincount(shot_positions, weights=values) / row_counts
     squared_deviations = (values - shot_means[shot_positions]) ** 2
     shot_variances = np.bincount(shot_positions, weights=squared_deviations) / row_counts
     shot_stds = np.sqrt(shot_variances)
-    shot_weights = np.bincount(shot_positions, weights=weights) / row_counts
+    shot_weights = np.bincount(shot_positions, weights=row_shot_weights) / row_counts
     return np.quantile(shot_stds, 0.5, weights=shot_weights, method="inverted_cdf")
 
 
-def _slot_offset_and_scale(stat_stage: str, values: np.ndarray, shot_key: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
+def _slot_offset_and_scale(
+    stat_stage: str, values: np.ndarray, shot_key: np.ndarray, weights: np.ndarray, row_shot_weights: np.ndarray
+) -> tuple[float, float]:
     """Offset and scale of one slot from its finite rows, (0, 1) without a row
+
+    A statistic over the rows takes weights, and the median over the shots row_shot_weights.
 
     The impute scale falls back to the standard deviation of the rows where the slot is constant within the median shot,
     as the heating power of a device that is mostly ohmic,
@@ -319,7 +323,7 @@ def _slot_offset_and_scale(stat_stage: str, values: np.ndarray, shot_key: np.nda
     offset, spread = mean, std
     if stat_stage.startswith("impute"):
         offset = np.quantile(values, IMPUTE_OFFSET_QUANTILE, weights=weights, method="inverted_cdf")
-        spread = _median_shot_spread(values, shot_key, weights)
+        spread = _median_shot_spread(values, shot_key, row_shot_weights)
     rounding_spread = CONSTANT_SPREAD_FRAC * abs(mean)
     for scale in (spread, std):
         if scale > rounding_spread:
@@ -328,7 +332,7 @@ def _slot_offset_and_scale(stat_stage: str, values: np.ndarray, shot_key: np.nda
 
 
 def fit_offsets_and_scales(
-    stat_stage: str, features: np.ndarray, source_idx: np.ndarray, shot_idx: np.ndarray, device_weights: np.ndarray
+    stat_stage: str, features: np.ndarray, source_idx: np.ndarray, shot_idx: np.ndarray, n_devices: int, device_shares: np.ndarray | None
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Offset and scale of every slot for each device from an (N, F) feature matrix, both of shape (n_devices, F)
 
@@ -337,16 +341,23 @@ def fit_offsets_and_scales(
     A stage of GLOBAL_STAT_STAGES fits one row on every device together and gives it to all of them, the absent ones included.
     The statistics of a slot ignore its entries that are not finite,
     so an incomplete row still contributes its finite slots.
-    device_weights: (n_devices,) positive weight of a timeslice of each device, which matters to a global stage alone
+    device_shares: (n_devices,) share of each device in the statistics of a global stage, however many rows and shots it has.
+    None weighs every row and every shot alike, as a stage fitted per device does under any shares
     """
-    n_devices = len(device_weights)
     n_features = features.shape[1]
     offsets = np.zeros((n_devices, n_features))
     scales = np.ones((n_devices, n_features))
     # A shot number may occur on two devices
     _, shot_positions = np.unique(shot_idx, return_inverse=True)
     shot_key = shot_positions * n_devices + source_idx
-    row_weights = device_weights[source_idx]
+    row_weights = np.ones(len(features))
+    row_shot_weights = np.ones(len(features))
+    if device_shares is not None:
+        device_row_counts = np.bincount(source_idx, minlength=n_devices)
+        shot_devices = np.unique(shot_key) % n_devices
+        device_shot_counts = np.bincount(shot_devices, minlength=n_devices)
+        row_weights = device_shares[source_idx] / device_row_counts[source_idx]
+        row_shot_weights = device_shares[source_idx] / device_shot_counts[source_idx]
     mask_finite = np.isfinite(features)
     if stat_stage in GLOBAL_STAT_STAGES:
         all_devices = np.arange(n_devices)
@@ -357,7 +368,10 @@ def fit_offsets_and_scales(
     for group_devices, mask_group in fit_groups:
         for slot_idx in range(n_features):
             mask_rows = mask_group & mask_finite[:, slot_idx]
-            offset, scale = _slot_offset_and_scale(stat_stage, features[mask_rows, slot_idx], shot_key[mask_rows], row_weights[mask_rows])
+            values = features[mask_rows, slot_idx]
+            offset, scale = _slot_offset_and_scale(
+                stat_stage, values, shot_key[mask_rows], row_weights[mask_rows], row_shot_weights[mask_rows]
+            )
             offsets[group_devices, slot_idx] = offset
             scales[group_devices, slot_idx] = scale
     return jnp.asarray(offsets), jnp.asarray(scales)
@@ -535,7 +549,7 @@ def make_feature_normalizer(
     n_devices: int,
     n_features: int,
     target_idx: int,
-    device_weights: np.ndarray | None = None,
+    device_shares: np.ndarray | None = None,
 ) -> FeatureNormalizer:
     """Build the stat stage over a feature vector
 
@@ -545,7 +559,7 @@ def make_feature_normalizer(
     The stage none feeds the features to the network unchanged and holds the CORAL identity buffers:
     the class is arbitrary for an identity transform, and fixed here because it names the checkpointed pytree.
     target_idx is the device the coral stage aligns every other device to.
-    device_weights: (n_devices,) weight of a timeslice of each device in the statistics of a global stage, None for equal weights
+    device_shares: (n_devices,) share of each device in the statistics of a global stage, None for equal weights of the timeslices
     """
     if stat_stage == "none":
         return CoralFeatureNormalizer.identity(n_devices, n_features)
@@ -560,9 +574,7 @@ def make_feature_normalizer(
             identity_scales = jnp.ones((n_devices, n_features))
             return ShiftScaleFeatureNormalizer(offsets=identity_offsets, scales=identity_scales)
         features, source_idx, shot_idx = fit_data
-        if device_weights is None:
-            device_weights = np.ones(n_devices)
-        offsets, scales = fit_offsets_and_scales(stat_stage, features, source_idx, shot_idx, device_weights)
+        offsets, scales = fit_offsets_and_scales(stat_stage, features, source_idx, shot_idx, n_devices, device_shares)
         return ShiftScaleFeatureNormalizer(offsets=offsets, scales=scales)
     raise ValueError(f"Unknown stat stage: {stat_stage}. Must be one of {STAT_STAGES}.")
 
@@ -692,7 +704,7 @@ def make_normalizer(
     device_names: tuple[str, ...],
     target_idx: int,
     prng_seed: int,
-    device_weights: Mapping[str, float] | None = None,
+    device_shares: Mapping[str, float] | None = None,
 ) -> InputNormalizer:
     """Build the InputNormalizer of a case
 
@@ -703,7 +715,7 @@ def make_normalizer(
     for a caller about to overwrite the module from a checkpoint (transfer restore).
     target_idx: the device the coral stage aligns every other device to
     prng_seed: seed of the initial device embedding
-    device_weights: weight of a timeslice of each named device in the statistics of a global stat stage, 1 for a device not named
+    device_shares: share of each training device in the statistics of a global stat stage, None for equal weights of the timeslices
     """
     if feature_set not in FEATURE_SETS:
         raise ValueError(f"Unknown feature set: {feature_set}. Must be one of {FEATURE_SETS}.")
@@ -712,9 +724,11 @@ def make_normalizer(
         features = measured_feature_matrix(model_family, feature_set, fit_ds)
         fit_data = feature_fit_arrays(fit_ds, features)
     n_features = len(FEATURE_SET_SLOTS[model_family][feature_set])
-    named_weights = device_weights or {}
-    weight_by_device = np.array([named_weights.get(device, 1.0) for device in device_names])
-    stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(device_names), n_features, target_idx, weight_by_device)
+    shares_by_idx = None
+    if device_shares is not None:
+        # A device without a share has no training data, and NaN shows if it has
+        shares_by_idx = np.array([device_shares.get(device, np.nan) for device in device_names])
+    stat_normalizer = make_feature_normalizer(stat_stage, fit_data, len(device_names), n_features, target_idx, shares_by_idx)
     device_embedding = None
     if feature_set == EMBEDDING_FEATURE_SET:
         embedding_key = jax.random.PRNGKey(prng_seed)

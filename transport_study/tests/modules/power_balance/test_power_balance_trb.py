@@ -29,6 +29,7 @@ from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.modules.trb_utils import (
     ADAMW_DEFAULTS,
     DIVERGED_SCALAR_LIMIT,
+    SCALAR_REL_ERROR_FLOORS,
     make_grouped_exponential_adamw,
 )
 from transport_study.tests.modules.power_balance.small_models import (
@@ -54,6 +55,7 @@ BASE_LOSS_CONFIG = {
     "anchor_weight_power_radiated": 0.1,
     "anchor_huber_deltas": {"power_ohm_MW": 0.5, "power_radiated_MW": 0.5},
     "residual_scales": UNIT_RESIDUAL_SCALES,
+    "training_counts": {device: {"every_timeslice": 100, "fresh_equilibrium": 100} for device in ("cmod", "mast")},
     "device_weights": {},
     "divergence_penalty_val": 1e4,
 }
@@ -104,21 +106,25 @@ def _make_targets(n: int, with_powers: bool = True, ds_source_idx=None) -> dict:
 
 
 def test_anchor_terms_enter_train_loss_for_sciml(loaded_config):
-    inst = PowerBalanceTRB.get_loss_fn(BASE_LOSS_CONFIG).instantaneous_loss
+    # P_rad counts every timeslice, 4 for each fresh reconstruction the Wtot and P_oh terms count
+    training_counts = {device: {"every_timeslice": 400, "fresh_equilibrium": 100} for device in ("cmod", "mast")}
+    inst = PowerBalanceTRB.get_loss_fn({**BASE_LOSS_CONFIG, "training_counts": training_counts}).instantaneous_loss
     targ = _make_targets(4)
 
     loss_match = inst(_make_output(4, p_oh=2.0, p_rad=1.0), targ)
     loss_drift = inst(_make_output(4, p_oh=5.0, p_rad=1.0), targ)
+    loss_drift_rad = inst(_make_output(4, p_oh=2.0, p_rad=4.0), targ)
 
     # Wtot term is zero (pred == targ), so the difference is exactly the
     # P_oh anchor: anchor_weight * huber(5 - 2) at the anchor's own delta
     assert float(loss_match) == 0.0
     assert np.isclose(float(loss_drift), 0.1 * _huber(3.0, 0.5), atol=1e-6)
+    assert np.isclose(float(loss_drift_rad), 0.1 * _huber(3.0, 0.5) / 4, atol=1e-6)
 
 
 def test_training_loss_weighs_relative_misses_alike_across_devices(loaded_config):
     """A 10 percent Wtot miss costs the same training loss on a 0.03 MJ and a 0.6 MJ device,
-    while the validation loss stays the absolute miss [MJ]."""
+    and the validation loss is the relative miss, floored at a small stored energy."""
     typical_energies = {"cmod": 0.03, "mast": 0.6}
     residual_scales = {
         device: {"energy_mhd_MJ": energy, "power_ohm_MW": 1.0, "power_radiated_MW": 1.0} for device, energy in typical_energies.items()
@@ -136,7 +142,9 @@ def test_training_loss_weighs_relative_misses_alike_across_devices(loaded_config
         val_losses[device] = float(val_inst(pred, targ))
 
     assert np.isclose(train_losses["cmod"], train_losses["mast"], rtol=1e-5)
-    assert np.isclose(val_losses["mast"], 20.0 * val_losses["cmod"], rtol=1e-5)
+    energy_floor = SCALAR_REL_ERROR_FLOORS["energy_mhd_MJ"]
+    for device, energy in typical_energies.items():
+        assert np.isclose(val_losses[device], 0.1 * energy / (energy + energy_floor), rtol=1e-5)
 
 
 def test_anchor_terms_absent_from_val_loss():
@@ -157,13 +165,14 @@ def test_val_loss_charges_diverged_wtot_penalty(bad_value):
     pred = eqx.tree_at(lambda output: output.energy_mhd_MJ_pred, _make_output(4), energy_pred)
     targ = _make_targets(4, with_powers=False)
 
+    relative_error = 0.2 / (1.0 + SCALAR_REL_ERROR_FLOORS["energy_mhd_MJ"])
     loss_fresh = float(inst(pred, targ))
-    assert loss_fresh == pytest.approx((0.2 + BASE_LOSS_CONFIG["divergence_penalty_val"]) / 4, rel=1e-6)
+    assert loss_fresh == pytest.approx((relative_error + BASE_LOSS_CONFIG["divergence_penalty_val"]) / 4, rel=1e-6)
 
     # The reconstruction is held over the diverged timeslice, so nothing of it counts
     targ["fresh_equilibrium"] = xr.DataArray(np.array([1.0, 0.0, 1.0, 1.0], dtype=np.float32))
     loss_stale = float(inst(pred, targ))
-    assert loss_stale == pytest.approx(0.2 / 4, rel=1e-6)
+    assert loss_stale == pytest.approx(relative_error / 4, rel=1e-6)
 
 
 def test_anchor_terms_noop_without_power_targets(loaded_config):

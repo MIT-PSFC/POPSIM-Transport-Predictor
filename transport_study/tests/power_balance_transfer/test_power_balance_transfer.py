@@ -10,7 +10,6 @@ import xarray as xr
 from transport_study import PACKAGE_ROOT
 from transport_study.config import config
 from transport_study.modules.normalization import EMBEDDING_FEATURE_SET, FITTED_STAT_STAGES
-from transport_study.modules.power_balance.trb import PowerBalanceTRB
 from transport_study.orchestration.organize_data import get_train_test_datasets
 from transport_study.orchestration.study import HYPERPARAM_TARGET_SHOTS
 from transport_study.orchestration.target_shots import (
@@ -220,16 +219,28 @@ def test_weighted_device_weight(tmp_path):
         num_target_shots=3,
     )
 
-    weights = study.make_weighted_device_weights(case_p_oh, PowerBalanceTRB.STUDY_TYPE)
-    assert set(weights) == {"cmod-low1", "cmod-low2", "cmod-high"}
-    assert all(w > 0 for w in weights.values())
-    # Target gets the largest per-sample weight (few shots, half the budget)
-    assert weights["cmod-high"] > weights["cmod-low1"]
-
-    # The global statistics weigh a timeslice as the loss does
     write_hyperparam_tuned_configs(study)
     train_config = study.make_train_config(case_p_oh)
-    assert train_config.model_init_config["stat_device_weights"] == weights
+    weights = train_config.loss_config["device_weights"]
+    assert set(weights) == {"cmod-low1", "cmod-low2", "cmod-high"}
+    # The target has the fewest shots and the largest share
+    assert weights["cmod-high"] > weights["cmod-low1"]
+    assert set(train_config.model_init_config["stat_device_shares"]) == set(weights)
+
+    # The weights give every device its share of the timeslices each loss counts, P_rad counts all of them
+    for model_type, loss_timeslices in (
+        ("p_oh", "fresh_equilibrium"),
+        ("p_rad", "every_timeslice"),
+        ("sciml-taue-nn", "fresh_equilibrium"),
+    ):
+        config_model = study.make_train_config(case_p_oh.replace_pinned(model_type=model_type))
+        counts = config_model.loss_config["training_counts"]
+        weighted_counts = {
+            device: weight * counts[device][loss_timeslices] for device, weight in config_model.loss_config["device_weights"].items()
+        }
+        total_count = sum(weighted_counts.values())
+        for device, share in config_model.model_init_config["stat_device_shares"].items():
+            np.testing.assert_allclose(weighted_counts[device] / total_count, share)
 
     run_case_seeds(study, case_p_oh)
     assert study.result_path(case_p_oh).exists()

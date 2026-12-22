@@ -24,7 +24,6 @@ from transport_study.modules.trb_utils import (
 from transport_study.orchestration.organize_data import (
     PROFILE_TARGET_VARS,
     get_ds,
-    get_loaded_shot_count,
 )
 from transport_study.profile_transfer.profile_study import ProfileStudy
 from transport_study.tests.sample_data import SAMPLE_DIR, SAMPLE_TARGET_SPLITS, requires_sample_data
@@ -268,22 +267,13 @@ def test_weighted_case_weights_reach_loss_config(study_config):
     train_config = study.make_train_config(weighted_case(study, num_target_shots=10))
 
     weights = train_config.loss_config["device_weights"]
-    # Weights mirror the actual training set: all loaded source shots plus
-    # num_target_shots target shots. Without configured dataset_fractions the
-    # target's share of the loss is sqrt-scaled in its share of the shots
-    n_source = get_loaded_shot_count("cmod-low1", study_type=ProfileStudy.STUDY_TYPE)
-    n_target = 10
-    n_total = n_source + n_target
-    target_fraction = min(0.5, np.sqrt(n_target / n_total))
+    counts = train_config.loss_config["training_counts"]
     assert set(weights) == {"cmod-high", "cmod-low1"}
-    assert weights["cmod-high"] == pytest.approx(target_fraction * n_total / n_target)
-    assert weights["cmod-low1"] == pytest.approx((1 - target_fraction) * n_total / n_source)
-    # Effective contributions split in the configured proportion and the mean
-    # per-sample weight over the training set is exactly 1
-    assert weights["cmod-high"] * n_target == pytest.approx(target_fraction * n_total)
-    assert weights["cmod-high"] * n_target + weights["cmod-low1"] * n_source == pytest.approx(n_total)
-    # Scarce target data must be weighted more heavily than plentiful source data
-    assert weights["cmod-high"] > weights["cmod-low1"]
+    assert counts["cmod-high"]["shots"] == 10
+    # The share of the target in the weighted sum over the fresh profiles is the fourth root of its share of the shots
+    loss_by_device = {device: weight * counts[device]["fresh_profile"] for device, weight in weights.items()}
+    target_share = min(0.5, (10 / (10 + counts["cmod-low1"]["shots"])) ** 0.25)
+    assert loss_by_device["cmod-high"] / sum(loss_by_device.values()) == pytest.approx(target_share)
     # Validation eval must see the same weighting as training
     assert train_config.val_eval_suite_config["loss_config"]["device_weights"] == weights
 

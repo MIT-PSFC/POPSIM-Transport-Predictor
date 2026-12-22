@@ -23,7 +23,7 @@ from transport_study.modules.profile_predictor.models import (
 from transport_study.modules.transport_predictor.models import (
     MODEL_CLASS_BY_TYPE as TRANSPORT_CLASS_BY_TYPE,
 )
-from transport_study.modules.trb_utils import submodule_config_dict
+from transport_study.modules.trb_utils import FRESH_PROFILE, submodule_config_dict
 from transport_study.orchestration.study import (
     PARAMETER_COUNT_MULTIPLES,
     TARGET_VALUES_PER_PARAMETER,
@@ -77,7 +77,9 @@ def _model_train_specs() -> dict[str, ModelTrainSpec]:
         # The transport study builds its specs on a study instance, a class reads only these entries to count its parameters
         case_axes = {"data_normalization": "dimensionless-fgw", "multiobjective": False}
         model_init_config = {"model_type": model_type, **model_class.model_init_defaults(model_type), **case_axes}
-        specs[f"{TransportStudy.STUDY_TYPE}-{model_type}"] = ModelTrainSpec("", {}, model_init_config, model_class, TRANSPORT_TARGET_VALUES)
+        specs[f"{TransportStudy.STUDY_TYPE}-{model_type}"] = ModelTrainSpec(
+            "", {}, model_init_config, model_class, TRANSPORT_TARGET_VALUES, FRESH_PROFILE
+        )
     return specs
 
 

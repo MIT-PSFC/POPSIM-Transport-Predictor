@@ -10,6 +10,7 @@ import xarray as xr
 
 from transport_study.config import StudyConfig, load_config
 from transport_study.modules.power_balance.p_oh.trb import OhmicPowerTRB
+from transport_study.modules.trb_utils import SCALAR_REL_ERROR_FLOORS
 
 # Unit typical values, so the training residual keeps its plain value
 UNIT_RESIDUAL_SCALES = {device: {"energy_mhd_MJ": 1.0, "power_ohm_MW": 1.0, "power_radiated_MW": 1.0} for device in ("cmod", "mast")}
@@ -56,8 +57,9 @@ def test_val_loss_is_delta_free(loaded_config):
     train_small = OhmicPowerTRB.get_loss_fn({"huber_delta": 0.01, "residual_scales": UNIT_RESIDUAL_SCALES})
     train_large = OhmicPowerTRB.get_loss_fn({"huber_delta": 1.0, "residual_scales": UNIT_RESIDUAL_SCALES})
 
-    assert _loss(val_small, 0.3, "cmod", loaded_config) == pytest.approx(0.3)
-    assert _loss(val_large, 0.3, "cmod", loaded_config) == pytest.approx(0.3)
+    relative_error = 0.3 / (1.0 + SCALAR_REL_ERROR_FLOORS["power_ohm_MW"])
+    assert _loss(val_small, 0.3, "cmod", loaded_config) == pytest.approx(relative_error)
+    assert _loss(val_large, 0.3, "cmod", loaded_config) == pytest.approx(relative_error)
     assert _loss(train_small, 0.3, "cmod", loaded_config) != pytest.approx(_loss(train_large, 0.3, "cmod", loaded_config))
 
 

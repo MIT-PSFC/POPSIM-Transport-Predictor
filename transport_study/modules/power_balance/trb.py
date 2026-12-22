@@ -24,7 +24,9 @@ from transport_study.modules.power_balance.sciml_taue_scalinglaw import (
 )
 from transport_study.modules.trb_utils import (
     DIVERGED_SCALAR_LIMIT,
+    FRESH_EQUILIBRIUM,
     TimeAveragedLoss,
+    anchor_count_scale,
     device_names_by_idx,
     freshness_weight,
     get_time_dep_dataloaders,
@@ -34,6 +36,7 @@ from transport_study.modules.trb_utils import (
     normalizer_fit_dataset,
     per_sample_device_values,
     per_sample_residual_scale,
+    relative_error_scale,
     replace_diverged_values,
     restore_from_checkpoint,
     scalar_study_results,
@@ -102,7 +105,7 @@ class PowerBalanceTRB(TrainRunBuilder):
             device_names_by_idx(),
             target_device_idx(),
             build_config["prng_seed"],
-            build_config.get("stat_device_weights"),
+            build_config.get("stat_device_shares"),
         )
         submodules = _prereq_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         return model_class.init(model_type, build_config, normalizer, submodules)
@@ -144,8 +147,9 @@ class PowerBalanceTRB(TrainRunBuilder):
         Training: huber on the Wtot residual divided by the device's typical stored energy
         (loss_config residual_scales, from the case's own training data, see trb_utils.residual_scales),
         so every device weighs alike whatever its scale and the swept huber_delta reads as a fraction of the typical value.
-        Validation: the plain absolute residual [MJ], which reads no delta,
-        so the sweep metric val/loss.mean cannot be gamed by shrinking it.
+        Validation: the relative error of the test suite (trb_utils.relative_error_scale), the headline metric of the study,
+        so a checkpoint is selected on what the study reports.
+        It reads no delta, so the sweep metric val/loss.mean cannot be gamed by shrinking it.
 
         Wtot counts only the timeslices a reconstruction landed on (trb_utils.freshness_weight),
         the stores hold it forward between reconstructions.
@@ -153,7 +157,8 @@ class PowerBalanceTRB(TrainRunBuilder):
         validation averages over each episode's fresh time (TimeAveragedLoss), so a long shot weighs no more than a short one.
 
         The training loss adds the ANCHOR_SIGNALS terms pulling the predicted powers toward the measured signals,
-        weighted by the anchor_weight_* loss_config keys, P_oh at the fresh timeslices only and P_rad at every one.
+        weighted by the anchor_weight_* loss_config keys, P_oh at the fresh timeslices only and P_rad at every one,
+        each scaled to the timeslices the Wtot term counts (trb_utils.anchor_count_scale).
         Each is a huber on the residual over the device's typical value,
         with the delta tuned on the study's hyperparam case of the submodule predicting it (loss_config anchor_huber_deltas).
         Validation stays pure Wtot so the sweep metric is comparable across model types.
@@ -162,7 +167,7 @@ class PowerBalanceTRB(TrainRunBuilder):
 
         A non-finite rollout leaves the training loss non-finite, so popsim masks its sample.
         Validation replaces a diverged Wtot (non-finite or beyond DIVERGED_SCALAR_LIMIT, trb_utils.replace_diverged_values)
-        by the target and charges divergence_penalty_val [MJ] at the fresh timeslices instead,
+        by the target and charges divergence_penalty_val at the fresh timeslices instead,
         so a fully diverged episode scores the penalty itself and the validation loss is non-finite only when the data is.
         """
         device_weights = loss_config.get("device_weights", {})
@@ -180,7 +185,7 @@ class PowerBalanceTRB(TrainRunBuilder):
                 # A diverged rollout is a failure of the model, not a missing measurement,
                 # so validation charges it the penalty instead of passing it through as NaN
                 energy_pred, diverged = replace_diverged_values(pred.energy_mhd_MJ_pred, energy_targ, DIVERGED_SCALAR_LIMIT)
-                errors = jnp.abs(energy_pred - energy_targ)
+                errors = jnp.abs(energy_pred - energy_targ) / relative_error_scale(energy_targ, "energy_mhd_MJ")
                 diverged_weights = wtot_weights * diverged.astype(errors.dtype)
                 return jnp.mean(wtot_weights * errors) + divergence_penalty_val * jnp.mean(diverged_weights)
 
@@ -195,7 +200,8 @@ class PowerBalanceTRB(TrainRunBuilder):
                 anchor_residual = getattr(pred, anchor_signals[signal][0]) - targ[signal].data
                 anchor_scale = per_sample_residual_scale(ds_source_idx, residual_scales, signal)
                 anchor_errors = optax.huber_loss(anchor_residual / anchor_scale, delta=loss_config["anchor_huber_deltas"][signal])
-                anchor_sample_weights = sample_weights * freshness_weight(signal, targ)
+                anchor_scale_counts = anchor_count_scale(ds_source_idx, loss_config["training_counts"], FRESH_EQUILIBRIUM, signal)
+                anchor_sample_weights = sample_weights * anchor_scale_counts * freshness_weight(signal, targ)
                 loss = loss + anchor_weight * jnp.mean(anchor_sample_weights * anchor_errors)
             return loss
 
@@ -205,7 +211,7 @@ class PowerBalanceTRB(TrainRunBuilder):
         # Dividing by their fresh time would weigh each fresh timeslice by 1 / (fresh time of its segment)
         if training:
             return IntegralLoss(loss_fn)
-        return TimeAveragedLoss(loss_fn, "fresh_equilibrium")
+        return TimeAveragedLoss(loss_fn, FRESH_EQUILIBRIUM)
 
     @staticmethod
     def get_loss_fn(loss_config: dict) -> Callable[[Any, Any], jnp.ndarray]:

@@ -28,6 +28,7 @@ from transport_study.modules.transport_predictor.models import (
     SUBMODULE_MODEL_TYPES,
 )
 from transport_study.modules.transport_predictor.module import TRANSPORT_INPUT_VARS
+from transport_study.modules.trb_utils import FRESH_PROFILE
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.organize_data import PROFILE_TARGET_VARS
 from transport_study.orchestration.study import (
@@ -356,7 +357,8 @@ class TransportStudy(TimeDependentStudy):
             # the measured signals while the whole module trains on the
             # profiles: the power balance's Wtot plus its own p_oh/p_rad
             # submodules. A multiobjective case anchors its own Wtot and P_oh with the same weights.
-            # Each residual is relative to the device's typical value (trb_utils.residual_scales), an untuned prior of 0.1 each.
+            # Each residual is relative to the device's typical value (trb_utils.residual_scales), an untuned prior of 0.1 each,
+            # and each term is scaled to the fresh profiles the profile terms count (trb_utils.anchor_count_scale).
             # Training loss only, and a no-op for cases whose target_vars lack the measured signals.
             # The power balance pseudo-types take the power balance study's own weights (POWER_BALANCE_LOSS_DEFAULTS)
             "anchor_weight_energy_mhd": 0.1,
@@ -459,6 +461,7 @@ class TransportStudy(TimeDependentStudy):
             model_init_config=model_init_config,
             model_class=model_class,
             target_value_count=TRANSPORT_TARGET_VALUES,
+            loss_timeslices=FRESH_PROFILE,
         )
 
     ############

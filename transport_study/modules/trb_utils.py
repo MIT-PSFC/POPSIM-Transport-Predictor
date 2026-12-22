@@ -75,6 +75,11 @@ CHI_ERROR_VARS = {
 # P_rad comes from bolometry which may be really slow anyway, just counting it on every timeslice.
 EQUILIBRIUM_SIGNALS = ("energy_mhd_MJ", "power_ohm_MW")
 
+# Names of the timeslices a loss term counts, the keys of training_counts
+EVERY_TIMESLICE = "every_timeslice"
+FRESH_EQUILIBRIUM = "fresh_equilibrium"
+FRESH_PROFILE = "fresh_profile"
+
 # Power balance signals whose training residuals are divided by the device's typical value (residual_scales),
 # so a device with a small stored energy or small powers weighs as much as a large one
 RESIDUAL_SCALE_SIGNALS = ("energy_mhd_MJ", "power_ohm_MW", "power_radiated_MW")
@@ -101,8 +106,28 @@ def per_sample_device_values(ds_source_idx: jnp.ndarray, values_by_device: dict[
 def freshness_weight(signal: str, targ) -> jnp.ndarray | float:
     """A loss step's weight on the measured signal: its fresh_equilibrium flag for an EQUILIBRIUM_SIGNALS entry, else 1."""
     if signal in EQUILIBRIUM_SIGNALS:
-        return targ["fresh_equilibrium"].data
+        return targ[FRESH_EQUILIBRIUM].data
     return 1.0
+
+
+def anchor_count_scale(
+    ds_source_idx: jnp.ndarray, training_counts: dict[str, dict[str, int]], loss_timeslices: str, signal: str
+) -> jnp.ndarray:
+    """Return the scale of an anchor term at every sample, the timeslices the main loss counts on its device over those of the anchor
+
+    An anchor counted more often than the main loss would outweigh it by that ratio.
+    Under this scale an anchor of weight w adds w times its mean error to the mean error of the main loss, on every device.
+    loss_timeslices: the timeslices the main loss counts, a key of training_counts
+    NaN for a device without counts, so a missing entry fails loudly.
+    """
+    anchor_timeslices = FRESH_EQUILIBRIUM if signal in EQUILIBRIUM_SIGNALS else EVERY_TIMESLICE
+    scales = {device: counts[loss_timeslices] / counts[anchor_timeslices] for device, counts in training_counts.items()}
+    return per_sample_device_values(ds_source_idx, scales, jnp.nan)
+
+
+def relative_error_scale(targ, signal: str):
+    """Return |target| plus the SCALAR_REL_ERROR_FLOORS entry of the signal, which its relative error divides by, on any array type"""
+    return abs(targ) + SCALAR_REL_ERROR_FLOORS[signal]
 
 
 def per_sample_sigma_floor(ds_source_idx: jnp.ndarray, sigma_floors: dict[str, dict[str, float]], error_var: str) -> jnp.ndarray:
@@ -325,6 +350,26 @@ def residual_scales(train_parts: list[xr.Dataset]) -> dict[str, dict[str, float]
     return scales
 
 
+def training_counts(power_balance_parts: list[xr.Dataset], profile_parts: list[xr.Dataset]) -> dict[str, dict[str, int]]:
+    """Count the training shots of each device and the timeslices each loss counts on them
+
+    Every view holds the same shots, so an empty list only leaves out the counts of its view.
+    power_balance_parts: training parts of the power balance view, which give EVERY_TIMESLICE and FRESH_EQUILIBRIUM
+    profile_parts: training parts of the profile view, which holds the fresh profiles alone and gives FRESH_PROFILE
+    """
+    counts: dict[str, dict[str, int]] = defaultdict(dict)
+    for device, parts in _parts_by_device(profile_parts).items():
+        counts[device]["shots"] = sum(part.sizes[EPISODE_DIM] for part in parts)
+        counts[device][FRESH_PROFILE] = sum(int(part[TIME_COORD].notnull().sum()) for part in parts)
+    for device, parts in _parts_by_device(power_balance_parts).items():
+        counts[device]["shots"] = sum(part.sizes[EPISODE_DIM] for part in parts)
+        counts[device][EVERY_TIMESLICE] = sum(int(part[TIME_COORD].notnull().sum()) for part in parts)
+        counts[device][FRESH_EQUILIBRIUM] = sum(int((part[FRESH_EQUILIBRIUM] == 1).sum()) for part in parts)
+    for device, device_counts in counts.items():
+        logger.info(f"Training counts of {device}: " + ", ".join(f"{name}={count}" for name, count in device_counts.items()))
+    return dict(counts)
+
+
 def restore_from_checkpoint(module, checkpoint_dir: str):
     """module with every leaf restored from the best checkpoint in checkpoint_dir, module supplies the pytree structure.
 
@@ -386,7 +431,7 @@ def scalar_timeslice_errors(pred: xr.DataArray, targ: xr.DataArray, signal: str)
     mask_pred_valid = xr.apply_ufunc(np.abs, pred) <= DIVERGED_SCALAR_LIMIT
     error_diverged_ts = (~mask_pred_valid).astype(float).where(targ.notnull())
     error_abs_ts = xr.apply_ufunc(np.abs, pred - targ).where(mask_pred_valid)
-    error_rel_ts = error_abs_ts / (xr.apply_ufunc(np.abs, targ) + SCALAR_REL_ERROR_FLOORS[signal])
+    error_rel_ts = error_abs_ts / relative_error_scale(targ, signal)
     return xr.Dataset({"error_abs_ts": error_abs_ts, "error_rel_ts": error_rel_ts, "error_diverged_ts": error_diverged_ts})
 
 

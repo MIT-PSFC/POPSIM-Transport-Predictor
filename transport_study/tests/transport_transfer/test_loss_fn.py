@@ -59,12 +59,15 @@ def _loss_config(**overrides) -> dict:
     """Every device with the same validation and training floors, unit typical values and the anchors' deltas."""
     floors = {var: SIGMA_FLOOR for error_vars in CHI_ERROR_VARS.values() for var in error_vars}
     device_floors = dict.fromkeys(("cmod-low", "cmod-high"), floors)
+    # Unequal counts, so an anchor that misses its scale shows
+    counts = {"every_timeslice": 50, "fresh_equilibrium": 40, "fresh_profile": 10}
     unit_scales = {"energy_mhd_MJ": 1.0, "power_ohm_MW": 1.0, "power_radiated_MW": 1.0}
     return {
         **LOSS_CONFIG,
         "chi_sigma_floors": device_floors,
         "train_chi_sigma_floors": device_floors,
         "residual_scales": dict.fromkeys(("cmod-low", "cmod-high"), unit_scales),
+        "training_counts": dict.fromkeys(("cmod-low", "cmod-high"), counts),
         "anchor_huber_deltas": {"energy_mhd_MJ": 0.5, "power_ohm_MW": 0.5, "power_radiated_MW": 0.5},
         **overrides,
     }
@@ -167,7 +170,8 @@ def test_fresh_mask_zeroes_only_stale_slices():
 
 def test_anchor_terms_follow_equilibrium_freshness():
     """A stale profile slice keeps its anchor loss: with fresh_profile 0 the training loss is exactly the weighted anchor errors,
-    each the huber of the residual over the device's typical value at the anchor's own delta.
+    each the huber of the residual over the device's typical value at the anchor's own delta,
+    times the fresh profiles of the training data over the timeslices the anchor counts there.
     The stored energy and ohmic power anchors count only at a fresh reconstruction (fresh_equilibrium 1),
     the bolometer P_rad anchor at every slice, and the validation loss (no anchors) stays zero."""
     typical = {"energy_mhd_MJ": 0.1, "power_ohm_MW": 2.0, "power_radiated_MW": 0.5}
@@ -190,8 +194,8 @@ def test_anchor_terms_follow_equilibrium_freshness():
     targ["power_ohm_MW"] = xr.DataArray(1.0)
     targ["power_radiated_MW"] = xr.DataArray(0.4)
 
-    equilibrium_anchors = 0.2 * _huber((0.10 - 0.15) / 0.1, 0.5) + 0.3 * _huber((1.5 - 1.0) / 2.0, 0.5)
-    radiated_anchor = 0.5 * _huber((0.9 - 0.4) / 0.5, 0.5)
+    equilibrium_anchors = 10 / 40 * (0.2 * _huber((0.10 - 0.15) / 0.1, 0.5) + 0.3 * _huber((1.5 - 1.0) / 2.0, 0.5))
+    radiated_anchor = 10 / 50 * 0.5 * _huber((0.9 - 0.4) / 0.5, 0.5)
     for fresh_equilibrium, expected in ((1.0, equilibrium_anchors + radiated_anchor), (0.0, radiated_anchor)):
         targ["fresh_equilibrium"] = xr.DataArray(fresh_equilibrium)
         assert float(train_loss(pred, targ)) == pytest.approx(expected, rel=1e-6)

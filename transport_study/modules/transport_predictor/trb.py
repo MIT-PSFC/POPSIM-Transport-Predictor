@@ -22,7 +22,9 @@ from transport_study.modules.transport_predictor.module import (
 )
 from transport_study.modules.trb_utils import (
     CHI_ERROR_VARS,
+    FRESH_PROFILE,
     TimeAveragedLoss,
+    anchor_count_scale,
     chi_profile_loss,
     device_names_by_idx,
     freshness_weight,
@@ -99,7 +101,7 @@ class TransportPredictorTRB(TrainRunBuilder):
                 device_names_by_idx(),
                 target_device_idx(),
                 build_config["prng_seed"],
-                build_config.get("stat_device_weights"),
+                build_config.get("stat_device_shares"),
             )
         submodules = _sciml_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
@@ -162,7 +164,8 @@ class TransportPredictorTRB(TrainRunBuilder):
         and a multiobjective case's stored energy and ohmic power toward the measured signals,
         weighted by the anchor_weight_* loss_config keys.
         They are training only, the stored energy and ohmic power counted at the fresh equilibrium timeslices
-        and P_rad at every one (trb_utils.freshness_weight).
+        and P_rad at every one (trb_utils.freshness_weight),
+        each scaled to the fresh profiles the profile terms count (trb_utils.anchor_count_scale).
         Each is a huber on the residual over the device's typical value (loss_config residual_scales),
         with the delta tuned on the study's hyperparam case of the model predicting it (loss_config anchor_huber_deltas),
         and drops out at trace time for cases whose target_vars lack the signal (the plain transformer and sciml-torax-*).
@@ -198,7 +201,7 @@ class TransportPredictorTRB(TrainRunBuilder):
                 ne_pred, te_pred, diverged = replace_diverged_profiles(pred.ne, pred.te, ne_targ, te_targ)
 
             # Only timeslices with a fresh profile measurement count for the profile terms, values and gradients alike
-            profile_weights = sample_weights * targ["fresh_profile"].data
+            profile_weights = sample_weights * targ[FRESH_PROFILE].data
             channel_losses = []
             for channel, pred_channel, targ_channel in (("n_e_1e20", ne_pred, ne_targ), ("t_e_keV", te_pred, te_targ)):
                 value_error_var, grad_error_var = CHI_ERROR_VARS[channel]
@@ -230,7 +233,8 @@ class TransportPredictorTRB(TrainRunBuilder):
                 anchor_residual = getattr(pred, anchor_signals[signal][0]) - targ[signal].data
                 anchor_scale = per_sample_residual_scale(ds_source_idx, residual_scales, signal)
                 anchor_errors = optax.huber_loss(anchor_residual / anchor_scale, delta=loss_config["anchor_huber_deltas"][signal])
-                anchor_sample_weights = sample_weights * freshness_weight(signal, targ)
+                anchor_scale_counts = anchor_count_scale(ds_source_idx, loss_config["training_counts"], FRESH_PROFILE, signal)
+                anchor_sample_weights = sample_weights * anchor_scale_counts * freshness_weight(signal, targ)
                 loss = loss + anchor_weight * jnp.mean(anchor_sample_weights * anchor_errors)
 
             if training:
@@ -244,7 +248,7 @@ class TransportPredictorTRB(TrainRunBuilder):
         # Training stays an integral, its segments are equal length so dividing by their duration would only rescale the loss.
         if training:
             return IntegralLoss(loss_fn)
-        return TimeAveragedLoss(loss_fn, "fresh_profile")
+        return TimeAveragedLoss(loss_fn, FRESH_PROFILE)
 
     @staticmethod
     def get_loss_fn(loss_config: dict) -> Callable[[Any, Any], jnp.ndarray]:

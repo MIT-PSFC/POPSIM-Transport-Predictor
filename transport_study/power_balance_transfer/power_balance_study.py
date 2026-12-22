@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
 if TYPE_CHECKING:
     from popsim.ml import TrainConfig
@@ -29,6 +29,7 @@ from transport_study.modules.segment_starts import (
     BASE_HORIZON_METHOD,
     BASE_START_NOISE_WIDTH,
 )
+from transport_study.modules.trb_utils import EVERY_TIMESLICE, FRESH_EQUILIBRIUM
 from transport_study.orchestration.case_analysis import run_summary_analysis
 from transport_study.orchestration.study import (
     BASE_MODEL_SIZE,
@@ -63,11 +64,11 @@ POWER_TARGET_VARS = ["power_ohm_MW", "power_radiated_MW"]
 # the same p_oh/p_rad prereq cases for its power balance submodule.
 # fresh_var keeps the training and validation samples to the timeslices where it is 1 (see trb_utils.get_time_dep_dataloaders):
 # P_oh comes from the reconstruction, which the stores hold between reconstructions, P_rad from bolometry
-SCALAR_SUBMODULE_SETTINGS = {
+SCALAR_SUBMODULE_SETTINGS: dict[str, dict[str, Any]] = {
     "p_oh": {
         "train_run_builder": "transport_study.modules.power_balance.p_oh.trb.OhmicPowerTRB",
         "target_vars": ["power_ohm_MW", "ds_source_idx"],
-        "fresh_var": "fresh_equilibrium",
+        "fresh_var": FRESH_EQUILIBRIUM,
     },
     "p_rad": {
         "train_run_builder": "transport_study.modules.power_balance.p_rad.trb.RadiatedPowerTRB",
@@ -116,14 +117,15 @@ POWER_BALANCE_LOSS_DEFAULTS = {
     # Anchor terms keeping the predicted P_oh / P_rad (the sciml submodules, a multiobjective transformer's heads)
     # close to the measured signals while the whole module trains on Wtot.
     # Training loss only, and a no-op for model types whose target_vars carry no power_ohm_MW / power_radiated_MW.
-    # A relative P_oh or P_rad miss weighs a tenth of the same relative Wtot miss, an untuned prior
+    # A relative P_oh or P_rad miss weighs a tenth of the same relative Wtot miss, an untuned prior,
+    # however many timeslices each counts (trb_utils.anchor_count_scale)
     "anchor_weight_power_ohm": 0.1,
     "anchor_weight_power_radiated": 0.1,
-    # Charged per diverged timeslice in validation (trb_utils.replace_diverged_values), in the unit of the validation loss:
-    # [MJ] for Wtot and [MW] for the p_oh / p_rad cases, above any error a kept prediction can score (DIVERGED_SCALAR_LIMIT),
+    # Charged per diverged timeslice in validation (trb_utils.replace_diverged_values).
+    # The largest relative error a kept prediction can score is DIVERGED_SCALAR_LIMIT over the smallest of SCALAR_REL_ERROR_FLOORS, 1e5,
     # so a diverged trial cannot win the sweep.
     # Training has no penalty, popsim masks a sample with a non-finite loss out of its step
-    "divergence_penalty_val": 1e4,
+    "divergence_penalty_val": 1e5,
 }
 
 
@@ -152,6 +154,7 @@ def scalar_submodule_train_spec(
         },
         model_class=COMPONENT_CLASS_BY_TYPE[submodule_type],
         target_value_count=SCALAR_SUBMODULE_TARGET_VALUES,
+        loss_timeslices=settings["fresh_var"] or EVERY_TIMESLICE,
     )
 
 
@@ -212,6 +215,7 @@ def power_balance_train_spec(
         model_init_config=model_init_config,
         model_class=model_class,
         target_value_count=POWER_BALANCE_TARGET_VALUES - submodule_count * SCALAR_SUBMODULE_TARGET_VALUES,
+        loss_timeslices=FRESH_EQUILIBRIUM,
     )
 
 

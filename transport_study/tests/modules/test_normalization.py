@@ -134,37 +134,48 @@ def test_z_score_unfitted_device_passthrough(feature_set):
 def test_impute_statistics_against_hand_count():
     """Offset at the 10th percentile and scale at the median standard deviation within a shot, on 2 devices whose shot numbers overlap
 
-    Device 0 has 3 shots of 10 rows, 0 to 9 times the step 1, 2, and 4 of the shot, device 1 one shot at step 3.
+    Device 0 has 3 shots of 10 rows, 0 to 9 times the step 1, 2, and 4 of the shot, device 1 one shot of 40 rows at step 3.
     The median shot of device 0 is that of step 2, and with every row alike the median of the 4 shots is the lower middle one, step 2 again.
-    A weight of 10 on device 1 gives it more than half of the shot weight, so its step sets the pooled scale.
+    A share of 0.6 gives device 1 more than half of the shot weight, so its step sets the pooled scale,
+    while the share over its many rows would leave it less than half.
     """
     ramp = np.arange(10.0)
-    features = np.concatenate([ramp, 2.0 * ramp, 4.0 * ramp, 3.0 * ramp])[:, np.newaxis]
-    source_idx = np.repeat([0, 0, 0, 1], 10)
-    shot_idx = np.repeat([7, 8, 9, 7], 10)
-    equal_weights = np.ones(3)
+    features = np.concatenate([ramp, 2.0 * ramp, 4.0 * ramp, np.tile(3.0 * ramp, 4)])[:, np.newaxis]
+    source_idx = np.repeat([0, 0, 0, 1], [10, 10, 10, 40])
+    shot_idx = np.repeat([7, 8, 9, 7], [10, 10, 10, 40])
     ramp_std = ramp.std()
 
-    offsets, scales = fit_offsets_and_scales("impute-local", features, source_idx, shot_idx, equal_weights)
-    # The third smallest of the 30 rows of device 0 (0, 0, 0, 1, 2, 2, ...), and the smallest of the 10 rows of device 1
+    offsets, scales = fit_offsets_and_scales("impute-local", features, source_idx, shot_idx, 3, None)
+    # The third smallest of the 30 rows of device 0 (0, 0, 0, 1, 2, 2, ...), and the fourth smallest of the 40 rows of device 1
     np.testing.assert_allclose(offsets[:, 0], [0.0, 0.0, 0.0])
     np.testing.assert_allclose(scales[:, 0], [2.0 * ramp_std, 3.0 * ramp_std, 1.0])
 
     shifted_features = features + 5.0
-    offsets, scales = fit_offsets_and_scales("impute-global", shifted_features, source_idx, shot_idx, equal_weights)
+    offsets, scales = fit_offsets_and_scales("impute-global", shifted_features, source_idx, shot_idx, 3, None)
     np.testing.assert_allclose(offsets[:, 0], 5.0)
     np.testing.assert_allclose(scales[:, 0], 2.0 * ramp_std)
-    device_weights = np.array([1.0, 10.0, 1.0])
-    offsets, scales = fit_offsets_and_scales("impute-global", shifted_features, source_idx, shot_idx, device_weights)
+    device_shares = np.array([0.4, 0.6, np.nan])
+    _, scales = fit_offsets_and_scales("impute-global", shifted_features, source_idx, shot_idx, 3, device_shares)
     np.testing.assert_allclose(scales[:, 0], 3.0 * ramp_std)
-    # A tenth of the total weight 130 is 13: the 0 rows hold 3 + 10
-    np.testing.assert_allclose(offsets[:, 0], 5.0)
 
 
 def test_impute_offset_tenth_percentile():
     features = np.arange(1.0, 101.0)[:, np.newaxis]
-    offsets, _ = fit_offsets_and_scales("impute-local", features, np.zeros(100, dtype=int), np.zeros(100), np.ones(1))
+    offsets, _ = fit_offsets_and_scales("impute-local", features, np.zeros(100, dtype=int), np.zeros(100), 1, None)
     np.testing.assert_allclose(offsets, 10.0)
+
+
+def test_impute_offset_follows_device_shares():
+    """90 rows at 0 hold the 10th percentile of 100 rows, but not once their device has only 5 percent of the weight"""
+    features = np.concatenate([np.zeros(90), np.arange(1.0, 11.0)])[:, np.newaxis]
+    source_idx = np.repeat([0, 1], [90, 10])
+    device_shares = np.array([0.05, 0.95])
+
+    offsets_unweighted, _ = fit_offsets_and_scales("impute-global", features, source_idx, source_idx, 2, None)
+    offsets_weighted, _ = fit_offsets_and_scales("impute-global", features, source_idx, source_idx, 2, device_shares)
+
+    np.testing.assert_allclose(offsets_unweighted, 0.0)
+    np.testing.assert_allclose(offsets_weighted, 1.0)
 
 
 def test_constant_slots_keep_finite_scale():
@@ -178,11 +189,11 @@ def test_constant_slots_keep_finite_scale():
     source_idx = np.zeros(100, dtype=int)
     shot_idx = np.repeat(np.arange(5), 20)
     for stat_stage in STAT_STAGES[1:-1]:
-        _, scales = fit_offsets_and_scales(stat_stage, features, source_idx, shot_idx, np.ones(1))
+        _, scales = fit_offsets_and_scales(stat_stage, features, source_idx, shot_idx, 1, None)
         np.testing.assert_allclose(scales[0], [mostly_ohmic.std(), 1.0], err_msg=stat_stage)
 
 
-def test_global_z_score_weighs_devices_and_reaches_unfitted_device():
+def test_global_z_score_takes_device_shares_and_reaches_unfitted_device():
     """One mean and standard deviation for every device, the weighted ones of the rows of both fitted devices"""
     rng = np.random.default_rng(23)
     rows_0 = rng.normal(1.0, 0.5, 200)
@@ -193,9 +204,10 @@ def test_global_z_score_weighs_devices_and_reaches_unfitted_device():
     shot_idx = np.arange(250)
     rows_0 = np.delete(rows_0, 3)
 
-    offsets, scales = fit_offsets_and_scales("zscore-global", features, source_idx, shot_idx, np.array([1.0, 8.0, 1.0]))
+    device_shares = np.array([1 / 3, 2 / 3, np.nan])
+    offsets, scales = fit_offsets_and_scales("zscore-global", features, source_idx, shot_idx, 3, device_shares)
 
-    # A weight of 8 counts every row of device 1 eight times
+    # A share of 2/3 counts every row of device 1 eight times, 400 rows against the 200 of device 0
     rows_repeated = np.concatenate([rows_0, np.repeat(rows_1, 8)])
     np.testing.assert_allclose(offsets[:, 0], rows_repeated.mean())
     np.testing.assert_allclose(scales[:, 0], rows_repeated.std())
@@ -306,7 +318,7 @@ def test_stat_fits_ignore_entries_not_finite():
     features_with_infinity[3, 1] = -np.inf
     mask_finite_rows = np.arange(len(features)) != 3
 
-    offsets, scales = fit_offsets_and_scales("zscore-local", features_with_infinity, source_idx, shot_idx, np.ones(2))
+    offsets, scales = fit_offsets_and_scales("zscore-local", features_with_infinity, source_idx, shot_idx, 2, None)
     np.testing.assert_allclose(offsets[0, 1], features[mask_finite_rows & (source_idx == 0), 1].mean(), rtol=1e-6)
     np.testing.assert_allclose(offsets[0, 0], features[source_idx == 0, 0].mean(), rtol=1e-6)
     assert np.isfinite(scales).all()

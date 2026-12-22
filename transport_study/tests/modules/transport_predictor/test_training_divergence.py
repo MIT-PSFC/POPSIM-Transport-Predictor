@@ -45,6 +45,7 @@ def test_diverged_segment_masked_not_skipped(synthetic_device_stores, tmp_path, 
     write_hyperparam_tuned_configs(study)
     weighted_case = next(case for case in study.cases if case.domain_adaptation == "weighted")
     trainer, train_dl, _, _ = build_train_run(study.make_train_config(weighted_case))
+    train_dl.set_epoch(0, trainer.train_state.model)
     batch = next(iter(train_dl))
     assert len(batch) - batch.n_padded > 1
     sample_dim = batch.training_metadata.sample_dim

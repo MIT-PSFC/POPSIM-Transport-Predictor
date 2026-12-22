@@ -19,6 +19,7 @@ from transport_study.modules.trb_utils import (
     normalizer_fit_dataset,
     per_sample_device_values,
     per_sample_residual_scale,
+    relative_error_scale,
     replace_diverged_values,
     restore_from_checkpoint,
     scalar_study_results,
@@ -59,7 +60,7 @@ class ScalarPowerTRB(TrainRunBuilder):
             device_names_by_idx(),
             target_device_idx(),
             model_init_config["prng_seed"],
-            model_init_config.get("stat_device_weights"),
+            model_init_config.get("stat_device_shares"),
         )
         module = cls.MODULE_CLS.init(model_init_config["model_type"], model_init_config, normalizer)
         transfer_checkpoint = transfer_checkpoint_to_restore(model_init_config)
@@ -74,11 +75,11 @@ class ScalarPowerTRB(TrainRunBuilder):
         Training: huber on the residual divided by the device's typical power
         (loss_config residual_scales, from the case's own training data, see trb_utils.residual_scales),
         so every device weighs alike whatever its scale and the swept huber_delta reads as a fraction of the typical value.
-        Validation: the plain absolute residual [MW], which reads no delta,
+        Validation: the relative error of the test suite (trb_utils.relative_error_scale), which reads no delta,
         so the sweep metric val/loss.mean cannot be gamed by shrinking it.
         A non-finite prediction leaves the training loss non-finite, so popsim masks its sample.
         Validation replaces a diverged prediction (non-finite or beyond DIVERGED_SCALAR_LIMIT, trb_utils.replace_diverged_values)
-        by the target and charges divergence_penalty_val [MW] instead,
+        by the target and charges divergence_penalty_val instead,
         so the validation loss is non-finite only when the data is.
         """
         device_weights = loss_config.get("device_weights", {})
@@ -93,7 +94,7 @@ class ScalarPowerTRB(TrainRunBuilder):
             power_pred = getattr(pred, f"{signal}_pred")
             if not training:
                 power_pred, diverged = replace_diverged_values(power_pred, power_targ, DIVERGED_SCALAR_LIMIT)
-                errors = jnp.abs(power_pred - power_targ)
+                errors = jnp.abs(power_pred - power_targ) / relative_error_scale(power_targ, signal)
                 diverged_weights = sample_weights * diverged.astype(errors.dtype)
                 return jnp.mean(sample_weights * errors) + divergence_penalty_val * jnp.mean(diverged_weights)
 

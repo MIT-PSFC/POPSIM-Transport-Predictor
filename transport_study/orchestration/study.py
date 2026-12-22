@@ -71,6 +71,7 @@ from transport_study.modules.trb_utils import (
     residual_scales,
     resolve_case_datasets,
     training_chi_sigma_floors,
+    training_counts,
 )
 from transport_study.orchestration.config_lock import (
     CONFIG_LOCK_FILENAME,
@@ -85,7 +86,6 @@ from transport_study.orchestration.lineage import StudyArchive
 from transport_study.orchestration.organize_data import (
     TrainingData,
     device_training_pool_shots,
-    get_loaded_shot_count,
     parse_training_data,
 )
 from transport_study.orchestration.seed_results import (
@@ -596,6 +596,8 @@ class ModelTrainSpec:
     # Independent target values the networks of the model type are sized on (see Study._apply_model_size):
     # the count of its study, less what the submodules of the model are sized on
     target_value_count: int
+    # The timeslices the training loss counts (EVERY_TIMESLICE, FRESH_EQUILIBRIUM, or FRESH_PROFILE of trb_utils)
+    loss_timeslices: str
 
 
 class Study:
@@ -682,7 +684,7 @@ class Study:
 
         domain_adaptation: how the target device enters training
         - none: train and test on the source devices alone, the hyperparam and baseline cases
-        - weighted: the target training shots added with the device weights of make_weighted_device_weights
+        - weighted: the target training shots added with the device weights of weighted_device_shares and make_weighted_device_weights
         - addition: the target training shots added as plain samples
         - transfer: pretrain on the historic data (the transfer_pretrain twin, see transfer_pretrain_case),
           restore it and fine-tune the last layers on the target shots
@@ -1246,75 +1248,51 @@ class Study:
     #############
     # EXECUTION #
     #############
-    def make_weighted_device_weights(self, case: Case, study_type: str) -> dict[str, float]:
-        """Loss weights per device for weighted domain adaptation.
+    @staticmethod
+    def weighted_device_shares(counts_by_device: dict[str, dict[str, int]]) -> dict[str, float]:
+        """Return the share of each training device in the loss of a weighted case, which sum to 1
 
-        Mirrors the actual training-set composition of get_train_test_datasets:
-        every loaded shot of each source device in case.training_data (the
-        historic train and val splits are both concatenated into the combined
-        training set) plus case.num_target_shots target shots, whichever they are.
-        Shot counts come from get_loaded_shot_count, so max_ds_size truncation
-        and study-type filtering are accounted for.
-        study_type is the prep the case's data train run builder loads with,
-        which is not this study's for a prereq trained on another study's view (the transport profile pseudo-type).
-
-        Weights are chosen so that each device's effective contribution to the
-        loss is F_x = W_x * N_x (N_x the device's shot count in the training
-        set, F_x its configured fraction). Typically the target device is
-        weighted most heavily. Weights are scaled so the mean per-sample weight
-        over the training set is 1, keeping the loss magnitude comparable across cases
-
-        When config.dataset_fractions is not set, the target fraction defaults
-        to min(0.5, sqrt(N_target / N_total)) with the remainder split evenly
-        among the sources, so few-shot cases still get a strong boost above
-        their natural share but the boost fades as target shots accumulate.
+        config.dataset_fractions sets them, taken over the devices the case trains on.
+        Without it the share of the target is the fourth root of its share of the training shots, at most 0.5,
+        and the sources split the rest evenly.
+        A single target shot among 2500 so has 14 percent of the loss, 10 have 25 percent, and 137 have 48 percent.
+        A fixed 50 percent would let a few target shots drag the fit toward the low end of the target hazard distribution.
+        Without target shots the sources split the whole loss.
+        counts_by_device: trb_utils.training_counts of the case
         """
         target = config.target_device
-
-        # Shot counts as the training set actually sees them, each loaded once per study since it loads the whole device
-        shot_counts = {}
-        for source in case.training_data.sources:
-            if (source, study_type) not in self._loaded_shot_counts:
-                self._loaded_shot_counts[(source, study_type)] = get_loaded_shot_count(source, study_type=study_type)
-            shot_counts[source] = self._loaded_shot_counts[(source, study_type)]
-        if case.num_target_shots > 0:
-            shot_counts[target] = case.num_target_shots
-        # num_target_shots == 0: no target samples in training, so the target
-        # device gets no weight entry and the sources split the full budget
-
-        total_shots = sum(shot_counts.values())
         if config.dataset_fractions:
-            dataset_fractions = {device: config.dataset_fractions[device] for device in shot_counts}
-        else:
-            num_sources = len(case.training_data.sources)
-            if target in shot_counts:
-                # A fixed 50 percent target budget overweights the few target
-                # shots at intermediate N and drags the fit toward the low
-                # end of the target hazard distribution, so scale the
-                # boost down as target shots accumulate
-                target_fraction = min(0.5, math.sqrt(shot_counts[target] / total_shots))
-                dataset_fractions = {
-                    device: target_fraction if device == target else (1 - target_fraction) / num_sources for device in shot_counts
-                }
-                logger.info(
-                    f"Dataset fractions not provided in config. Target fraction {target_fraction:.3f} "
-                    f"(sqrt-scaled, {shot_counts[target]} of {total_shots} training shots), remainder split evenly among sources."
-                )
-            else:
-                logger.info("Dataset fractions not provided in config. No target shots in training, dividing budget evenly among sources.")
-                dataset_fractions = dict.fromkeys(shot_counts, 1 / num_sources)
+            fractions = {device: config.dataset_fractions[device] for device in counts_by_device}
+            total_fraction = sum(fractions.values())
+            return {device: fraction / total_fraction for device, fraction in fractions.items()}
+        sources = [device for device in counts_by_device if device != target]
+        target_share = 0.0
+        if target in counts_by_device:
+            total_shots = sum(counts["shots"] for counts in counts_by_device.values())
+            target_share = min(0.5, (counts_by_device[target]["shots"] / total_shots) ** 0.25)
+        shares = {device: (1 - target_share) / len(sources) for device in sources}
+        if target in counts_by_device:
+            shares[target] = target_share
+        logger.info("Shares of the weighted loss: " + ", ".join(f"{device}={share:.3f}" for device, share in shares.items()))
+        return shares
 
-        # Renormalize over the devices actually present in this case's training set
-        # (configured fractions may cover devices this case does not use)
-        total_fraction = sum(dataset_fractions.values())
-        dataset_weights = {}
-        for device, N_x in shot_counts.items():
-            F_x = dataset_fractions[device] / total_fraction
-            # Scale by total_shots so sum(W_x * N_x) == total_shots, i.e. the
-            # mean per-sample weight is exactly 1
-            dataset_weights[device] = F_x / N_x * total_shots
+    @staticmethod
+    def make_weighted_device_weights(
+        device_shares: dict[str, float], counts_by_device: dict[str, dict[str, int]], loss_timeslices: str
+    ) -> dict[str, float]:
+        """Return the weight of a timeslice of each device under which the loss of a weighted case has the given device shares
 
-        return dataset_weights
+        The loss sums over the timeslices it counts, and a DIII-D shot holds many times those of a MAST shot,
+        so a weight is the share of the device over its counted timeslices, not over its shots.
+        A timeslice counts once here and once per training segment in the time-dependent losses, whose segments overlap by half,
+        so there the short shots of MAST get less than their share (14 percent for 17) and the other devices slightly more.
+        The weights are scaled to a mean of 1 over the counted timeslices, which keeps the size of the loss comparable across cases.
+        device_shares: weighted_device_shares of the case
+        counts_by_device: trb_utils.training_counts of the case
+        loss_timeslices: the timeslices its training loss counts, a key of training_counts
+        """
+        total_timeslices = sum(counts[loss_timeslices] for counts in counts_by_device.values())
+        return {device: share * total_timeslices / counts_by_device[device][loss_timeslices] for device, share in device_shares.items()}
 
     @functools.cached_property
     def chi_sigma_floors_by_device(self) -> dict[str, dict[str, float]]:
@@ -1352,7 +1330,8 @@ class Study:
         """The loss config entries the training losses take from a case's own training data, never its held-out or test shots.
 
         residual_scales (RESIDUAL_SCALE_LOSS studies) from the power balance view,
-        train_chi_sigma_floors (CHI_VALIDATION_LOSS studies) from the profile view.
+        train_chi_sigma_floors (CHI_VALIDATION_LOSS studies) from the profile view,
+        and the training_counts of the views the study reads.
         Both read the training parts trb_utils.resolve_case_datasets selects, the ones every TRB trains on,
         and every view holds the same shots.
         Cached by that selection (training data, domain adaptation and target split), which many cases share.
@@ -1360,13 +1339,16 @@ class Study:
         target_split = TargetSplit.from_dataloader_config(dataloader_config)
         selection = (str(dataloader_config["training_data"]), dataloader_config["domain_adaptation"], target_split)
         if selection not in self._training_statistics_cache:
-            statistics = {}
+            statistics: dict[str, dict] = {}
+            power_balance_parts: list[xr.Dataset] = []
+            profile_parts: list[xr.Dataset] = []
             if self.RESIDUAL_SCALE_LOSS:
                 power_balance_parts, _, _, _ = resolve_case_datasets(dataloader_config, "power_balance_transfer")
                 statistics["residual_scales"] = residual_scales(power_balance_parts)
             if self.CHI_VALIDATION_LOSS:
                 profile_parts, _, _, _ = resolve_case_datasets(dataloader_config, "profile_transfer")
                 statistics["train_chi_sigma_floors"] = training_chi_sigma_floors(profile_parts)
+            statistics["training_counts"] = training_counts(power_balance_parts, profile_parts)
             self._training_statistics_cache[selection] = statistics
         return self._training_statistics_cache[selection]
 
@@ -1481,23 +1463,21 @@ class Study:
         loss_config = self.base_loss_config(case)
         optimizer_config = self.base_optimizer_config()
         spec = self.model_train_spec(case, dataloader_config_base)
+        # The training losses' statistics of the case's own training data
+        loss_statistics = self.training_loss_statistics(spec.dataloader_config)
+        loss_config.update(loss_statistics)
         if case.domain_adaptation == "weighted":
-            # Loss function reads these from loss_config as "device_weights".
-            # val_eval_suite_config references the same dict, so validation
-            # loss is weighted consistently with training.
-            # "addition" adds the same target shots but as normal samples,
-            # so it deliberately gets no device_weights entry
-            data_trb = get_data_train_run_builder_class(spec.train_run_builder, spec.dataloader_config)
-            device_weights = self.make_weighted_device_weights(case, data_trb.STUDY_TYPE)
-            loss_config["device_weights"] = device_weights
+            # val_eval_suite_config references the same dict, so the validation loss takes the weights of the training loss.
+            # "addition" adds the same target shots but as normal samples, so it deliberately gets no device_weights entry
+            counts = loss_statistics["training_counts"]
+            device_shares = self.weighted_device_shares(counts)
+            loss_config["device_weights"] = self.make_weighted_device_weights(device_shares, counts, spec.loss_timeslices)
             if case.stat_normalization in GLOBAL_STAT_STAGES:
-                # The statistics of a global stage weigh each timeslice as the loss does
-                spec.model_init_config["stat_device_weights"] = dict(device_weights)
+                # The statistics of a global stage give each device its share of the loss
+                spec.model_init_config["stat_device_shares"] = device_shares
         if self.CHI_VALIDATION_LOSS:
             # Read by the chi validation loss, which val_eval_suite_config shares
             loss_config["chi_sigma_floors"] = self.chi_sigma_floors_by_device
-        # The training losses' statistics of the case's own training data
-        loss_config.update(self.training_loss_statistics(spec.dataloader_config))
         anchor_huber_deltas = self.anchor_huber_deltas(case, spec.train_run_builder, spec.dataloader_config["target_vars"])
         if anchor_huber_deltas:
             loss_config["anchor_huber_deltas"] = anchor_huber_deltas
@@ -2772,8 +2752,6 @@ class Study:
         # Measured batches per epoch per loader config,
         # so repeated make_train_config calls do not reread the records (see batches_per_epoch)
         self._batches_per_epoch_cache: dict[str, int] = {}
-        # get_loaded_shot_count per (device, study type), read by make_weighted_device_weights
-        self._loaded_shot_counts: dict[tuple[str, str], int] = {}
         # training_pool_shots per device
         self._training_pool_shots: dict[str, np.ndarray] = {}
         # training_loss_statistics per training-data selection
