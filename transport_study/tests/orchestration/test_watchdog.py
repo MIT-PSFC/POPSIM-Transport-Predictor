@@ -247,17 +247,19 @@ def test_pending_cancel_refunds_train_attempt(spillover_study, monkeypatch, atte
     assert spillover_study.train_attempts[train_job_name] == attempts_after
 
 
-def test_agent_pending_cancel_skips_refund(spillover_study, monkeypatch):
-    """launch_sweep tops agents back up on its own, so cancelling a pending agent refunds nothing."""
+def test_agent_pending_cancel_forgets_submissions(spillover_study, monkeypatch):
+    """An agent cancelled while pending never failed, and the attempts of the training job stay as they are"""
     case = spillover_study.cases[0]
     train_job_name = spillover_study.train_job_name(case, 0)
     spillover_study.train_attempts[train_job_name] = 2
     agent_job_name = spillover_study.agent_job_name(case)
+    spillover_study.agent_submit_times[agent_job_name] = [0.0, 0.0]
 
     calls = run_one_pass(monkeypatch, spillover_study, {agent_job_name: WATCHDOG_PENDING_S})
 
     assert calls.cancels == [(agent_job_name, ",".join(SPILLOVER_PARTITIONS), "PENDING")]
     assert spillover_study.train_attempts[train_job_name] == 2
+    assert agent_job_name not in spillover_study.agent_submit_times
 
 
 def test_squeue_failure_skips_pending_watchdog(spillover_study, monkeypatch):

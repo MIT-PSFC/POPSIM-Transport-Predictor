@@ -1,6 +1,7 @@
-"""Study.reset_study: refused under a queued job of the study, and the old working dir survives a failed lineage check."""
+"""Study.reset_study: refused under a queued job of the study, and the old working dir survives a failed lineage check or sweep cleanup."""
 
 import pytest
+from wandb.errors import CommError
 
 from transport_study.config import reset_config
 from transport_study.orchestration import study as study_module
@@ -81,3 +82,21 @@ def test_reset_restores_an_interrupted_reset_before_checking_the_lineage(tmp_pat
     with pytest.raises(RuntimeError, match="no config lock"):
         PowerBalanceStudy.reset_study(cfg)
     assert (working_dir / "results" / "stale.nc").exists()
+
+
+def test_reset_keeps_working_dir_when_sweeps_stay(tmp_path, monkeypatch):
+    """A reset that cannot delete the wandb sweeps fails and leaves the working dir as it was, ready to be reset again"""
+    cfg = _config(tmp_path, wandb_entity="stub-entity")
+    working_dir = _stale_working_dir(cfg)
+    monkeypatch.setattr(study_module, "get_running_job_names", lambda: set())
+
+    def fail_to_clean(projects):
+        raise CommError("wandb unreachable")
+
+    monkeypatch.setattr(study_module, "run_clean_sweeps", fail_to_clean)
+    reset_config()
+    with pytest.raises(CommError):
+        PowerBalanceStudy.reset_study(cfg)
+    assert (working_dir / "results" / "stale.nc").exists()
+    assert not (working_dir / CONFIG_LOCK_FILENAME).exists()
+    assert not working_dir.with_name(f"{cfg.study_name}{study_module.PREVIOUS_WORKING_DIR_SUFFIX}").exists()

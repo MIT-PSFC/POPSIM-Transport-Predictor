@@ -5,7 +5,7 @@ import sys
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import wandb
 from loguru import logger
@@ -27,6 +27,13 @@ API_TIMEOUT_S = 64
 
 # Metric the sweeps optimize. Also used to tell hyperband-pruned trials apart
 SWEEP_METRIC = "val/loss.mean"
+
+# Entry of a sweep config holding the stamp of the config lock its study had when it created the sweep.
+# A sweep of the same project under another stamp ran another setup, so it is never read
+SWEEP_STAMP_KEY = "name"
+
+# States a sweep can be canceled from, wandb refuses to cancel a sweep that ended
+CANCELABLE_SWEEP_STATES = ("RUNNING", "PENDING", "PAUSED")
 
 # What a failed wandb read raises: requests errors from the paginators,
 # CommError from every call wandb wraps in normalize_exceptions (a 429 among them, in its exc)
@@ -53,10 +60,10 @@ def _is_rate_limit(error: Exception) -> bool:
 
 
 def retry_rate_limited(fn):
-    """Retry a wandb API read that raised HTTP 429, with exponential backoff.
+    """Retry a function that raised HTTP 429 from the wandb API, with exponential backoff.
 
     Only 429 is retried, everything else propagates unchanged. The wrapped
-    function must be safe to rerun from the top (all readers here are).
+    function must be safe to rerun from the top (the readers and the sweep cleanup here are).
     """
 
     @functools.wraps(fn)
@@ -82,11 +89,11 @@ def wandb_entity() -> str:
     return config.wandb_entity
 
 
-def _project_runs(project: str) -> list:
-    """Every run of a project, empty when the project does not exist yet."""
+def _project_runs(project: str, filters: dict | None = None) -> list:
+    """Every run of a project that matches the wandb filters, empty when the project does not exist yet."""
     entity = wandb_entity()
     try:
-        return list(wandb.Api(timeout=API_TIMEOUT_S).runs(f"{entity}/{project}"))
+        return list(wandb.Api(timeout=API_TIMEOUT_S).runs(f"{entity}/{project}", filters=filters))
     except ValueError:
         # wandb raises ValueError for a project that does not exist
         logger.warning(f"No wandb project found for {project}")
@@ -104,24 +111,53 @@ def _project_sweeps(project: str) -> list:
         return []
 
 
-@retry_rate_limited
-def get_completed_runs(project: str) -> list[Any]:
-    """Runs that count toward the hyperparam_sweeps trial target.
+def _stamped_sweeps(project: str, stamp: str) -> list:
+    """Every sweep of a project created under the config lock with this stamp"""
+    return [sweep for sweep in _project_sweeps(project) if sweep.config.get(SWEEP_STAMP_KEY) == stamp]
 
-    A trial counts if it reported the sweep metric at least once: finished
-    runs plus hyperband-pruned ones. Pruning is the intended fate of most
-    trials, so pruned runs must count (and be kept) or the sweep would need
-    many times hyperparam_sweeps trials to reach the target.
-    Metric-less crashed/failed runs carry no information and are deleted.
+
+def _stamped_runs(project: str, stamp: str) -> list:
+    """Every trial of the sweeps of a project created under the config lock with this stamp"""
+    sweep_ids = [sweep.id for sweep in _stamped_sweeps(project, stamp)]
+    if len(sweep_ids) == 0:
+        return []
+    return _project_runs(project, filters={"sweep": {"$in": sweep_ids}})
+
+
+class SweepTrials(NamedTuple):
+    """Progress of the sweep of a project (get_sweep_trials)
+
+    completed_runs: the trials that count toward the hyperparam_sweeps trial target
+    last_progress_at: Unix time the last trial finished or was preempted, minus infinity before the first one
     """
+
+    completed_runs: list[Any]
+    last_progress_at: float
+
+
+@retry_rate_limited
+def get_sweep_trials(project: str, stamp: str) -> SweepTrials:
+    """Read the progress of the sweep a project holds under the stamp of the config lock
+
+    Only a finished trial counts.
+    A trial pruned by hyperband finishes too: the agent ends it at the next epoch (popsim CooperativeStopAgent).
+    A crashed or failed trial was killed or raised, so another one replaces it.
+    Without a value of the sweep metric it carries no information and is deleted,
+    with one it stays for the bayes search.
+    """
+    now = datetime.now(UTC)
     completed_runs = []
-    for run in _project_runs(project):
+    last_progress_at = -math.inf
+    for run in _stamped_runs(project, stamp):
         run_state = run.state
-        if run_state == "finished" or (run_state in ["crashed", "failed"] and SWEEP_METRIC in run.summary):
+        if run_state == "finished":
             completed_runs.append(run)
-        elif run_state in ["crashed", "failed"]:
+        if run_state in ("finished", "preempting", "preempted"):
+            ended_at = now.timestamp() - _heartbeat_age_s(run, now)
+            last_progress_at = max(last_progress_at, ended_at)
+        elif run_state in ("crashed", "failed") and SWEEP_METRIC not in run.summary:
             run.delete()
-    return completed_runs
+    return SweepTrials(completed_runs, last_progress_at)
 
 
 def is_trained_to_completion(run) -> bool:
@@ -194,10 +230,10 @@ def _lowest_finite_value(logged_values: list[float]) -> float:
 
 @retry_rate_limited
 def get_best_train_config(completed_runs: list, reference_train_config: TrainConfig) -> TrainConfig | None:
-    """Train config of the best trial of completed_runs (get_completed_runs), None when no trial is eligible.
+    """Train config of the best trial of completed_runs (get_sweep_trials), None when no trial is eligible.
 
     Only trials trained to completion with a finite sweep metric are eligible.
-    A crashed or hyperband-pruned trial never completed a full training run.
+    A hyperband-pruned trial never completed a full training run.
     Each trial ranks by the lowest val/loss.mean it logged,
     the value the bayes search fits and the checkpoint a production run is tested at.
     wandb returns a run config as JSON, where every dict key is a string.
@@ -242,8 +278,8 @@ def get_best_train_config(completed_runs: list, reference_train_config: TrainCon
 
 
 @retry_rate_limited
-def get_sweep_id(project: str) -> str | None:
-    """Id of the project's active sweep, None when it has none.
+def get_sweep_id(project: str, stamp: str) -> str | None:
+    """Id of the active sweep a project holds under the stamp of the config lock, None when it has none.
 
     A failed read raises SweepReadError instead of reading as "no sweep".
     The caller would create a duplicate sweep, and two active sweeps abort the next pass.
@@ -251,13 +287,13 @@ def get_sweep_id(project: str) -> str | None:
     Several active sweeps raise ValueError, no choice between them is safe.
     """
     try:
-        project_sweeps = _project_sweeps(project)
+        study_sweeps = _stamped_sweeps(project, stamp)
     except WANDB_READ_ERRORS as e:
         if _is_rate_limit(e):
             raise
         raise SweepReadError(f"Could not read the sweeps of {project}: {e}") from e
 
-    active_sweeps = [s for s in project_sweeps if s.state in ["RUNNING", "PENDING"]]
+    active_sweeps = [s for s in study_sweeps if s.state in ["RUNNING", "PENDING"]]
     if len(active_sweeps) > 1:
         raise ValueError(
             f"Multiple active sweeps found for project {project}, cannot determine which to launch. "
@@ -270,8 +306,8 @@ def get_sweep_id(project: str) -> str | None:
 
 
 @retry_rate_limited
-def has_live_agent_run(project: str, stall_s: float) -> bool:
-    """Whether any run in the project is actively being trained right now.
+def has_live_agent_run(project: str, stamp: str, stall_s: float) -> bool:
+    """Whether any trial of the sweep a project holds under the stamp of the config lock is actively being trained right now.
 
     A run stays "running" server-side until wandb's own heartbeat timeout
     trips, so a node that died mid-trial without a clean exit would still
@@ -279,32 +315,35 @@ def has_live_agent_run(project: str, stall_s: float) -> bool:
     top of state=="running" catches that case too.
     """
     now = datetime.now(UTC)
-    for run in _project_runs(project):
+    for run in _stamped_runs(project, stamp):
         heartbeat_age_s = _heartbeat_age_s(run, now)
         if run.state == "running" and heartbeat_age_s < stall_s:
             return True
     return False
 
 
+@retry_rate_limited
 def run_clean_sweeps(projects: Iterable[str]):
-    """Cancel every sweep of each project, then delete the project's runs."""
+    """Cancel every active sweep of each project whatever its stamp, then delete the runs of the project
+
+    A failed read, cancel, or delete raises, so no caller goes on beside a sweep that is still there.
+    """
     entity = wandb_entity()
     for project in projects:
-        try:
-            project_sweeps = _project_sweeps(project)
-            for sweep in project_sweeps:
-                logger.info(f"Cancelling sweep {sweep.id} for project {project}")
-                # The interpreter's own wandb CLI, PATH may resolve to another install
-                result = subprocess.run(
-                    [sys.executable, "-m", "wandb", "sweep", "--cancel", f"{entity}/{project}/{sweep.id}"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if result.returncode != 0:
-                    logger.error(f"Cancelling sweep {sweep.id} for project {project} failed: {result.stderr}")
-            if project_sweeps:
-                for run in _project_runs(project):
-                    run.delete()
-        except WANDB_READ_ERRORS as e:
-            logger.warning(f"wandb read failed for project {project}, skipping its sweep cleanup: {e}")
+        project_sweeps = _project_sweeps(project)
+        for sweep in project_sweeps:
+            if sweep.state not in CANCELABLE_SWEEP_STATES:
+                continue
+            logger.info(f"Cancelling sweep {sweep.id} for project {project}")
+            # The interpreter's own wandb CLI, PATH may resolve to another install
+            result = subprocess.run(
+                [sys.executable, "-m", "wandb", "sweep", "--cancel", f"{entity}/{project}/{sweep.id}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"Cancelling sweep {sweep.id} for project {project} failed: {result.stderr}")
+        if project_sweeps:
+            for run in _project_runs(project):
+                run.delete()

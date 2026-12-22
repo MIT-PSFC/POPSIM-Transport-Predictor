@@ -123,12 +123,13 @@ from transport_study.orchestration.target_shots import (
     TargetSplit,
 )
 from transport_study.orchestration.wandb_utils import (
+    SWEEP_STAMP_KEY,
     WANDB_READ_ERRORS,
     SweepHistoryPendingError,
     SweepReadError,
     get_best_train_config,
-    get_completed_runs,
     get_sweep_id,
+    get_sweep_trials,
     has_live_agent_run,
     is_trained_to_completion,
     run_clean_sweeps,
@@ -1193,7 +1194,9 @@ class Study:
             # Only this study's own sweeps, a borrowed hyperparam case's sweep belongs to its home study
             own_hyperparam_cases = [case for case in self.cases if case.is_hyperparam_case() and not self.is_borrowed(case)]
             if config.wandb_entity is None:
-                logger.warning("No wandb entity is set (PTPS_WANDB_ENTITY), so the study's wandb sweeps are left in place")
+                logger.warning(
+                    "No wandb entity is set (PTPS_WANDB_ENTITY), so the study's wandb sweeps are left in place. A fresh config lock ignores them"
+                )
             else:
                 run_clean_sweeps({self.wandb_project_name(case) for case in own_hyperparam_cases})
             for case in own_hyperparam_cases:
@@ -1749,7 +1752,7 @@ class Study:
                 continue
             self._next_agent_check[job_name] = now + config.sweep_poll_interval_s
             try:
-                agent_live = has_live_agent_run(self.wandb_project_name(case), AGENT_HEARTBEAT_STALL_S)
+                agent_live = has_live_agent_run(self.wandb_project_name(case), self.lock.stamp, AGENT_HEARTBEAT_STALL_S)
             except WANDB_READ_ERRORS as e:
                 logger.warning(f"wandb read failed for agent job {job_name}, checking it again at the next poll: {e}")
                 continue
@@ -1774,8 +1777,8 @@ class Study:
         instead of cycling to the back every 30 min. A cancelled pending job
         never started training, so its launch attempt is refunded, otherwise a
         busy partition alone could burn MAX_TRAIN_ATTEMPTS and abort the study
-        without a single actual training failure. Agent jobs need no refund,
-        launch_sweep tops agents back up to the remaining trial count on its own.
+        without a single actual training failure. The agent jobs of a case share one name,
+        so a cancel forgets every submission of the case (_check_failed_agents).
         """
         fallback = ",".join(p for p in (*config.spillover_partitions, *config.cpu_fallback_partitions) if p and p != config.partition)
         watched = [(fallback, cases)] if fallback else []
@@ -1807,6 +1810,8 @@ class Study:
                     if job_name in train_job_names:
                         attempts = self.train_attempts.get(job_name, 0)
                         self.train_attempts[job_name] = max(attempts - 1, 0)
+                    else:
+                        self.agent_submit_times.pop(job_name, None)
 
     def training_devices(self, case: Case) -> TrainingDevices:
         """Where the case's training and sweep agents may run (gpu_only_model_types, cpu_only_model_types), GPU only without a cpu_partition."""
@@ -1934,16 +1939,18 @@ class Study:
             unfinished = [case for case in unfinished if not self.result_path(case).exists()]
 
     def _launch_ready_cases(self, to_launch: list[tuple[Case, list[int]]], skip_tuning: bool):
-        """Give each ready seed a partition from the pass's launch_slots and launch it, in DEVICE_LAUNCH_ORDER.
+        """Give each ready seed a partition from the pass's launch_slots and launch it, in the order of _launch_rank.
 
-        A CPU-capable case only takes the primary GPUs the GPU-only cases of this pass leave beyond cpu_capable_buffer_gpus,
+        The cases still tuning go first, since the most cases wait on them.
+        Each reads its wandb project (about 20 s), which every training launch of the pass waits on.
+        Among them, and then among the cases that only train,
+        a CPU-capable case only takes the primary GPUs the GPU-only cases leave beyond cpu_capable_buffer_gpus,
         and the CPU slots the CPU-only cases leave.
         So it still tries the primary after a GPU-only case found it full, since its GPU buffer may be the smaller one.
         A seed finding no partition holds the remaining cases of its kind asking at least its memory until the next pass,
         and a CPU-capable one finding none holds those CPU-only cases too, since the CPU partitions have no room that size.
         A smaller job of the kind may still fit, so it keeps trying.
         A case that cannot train yet (still tuning, or its prereqs unmet) holds its other seeds.
-        The cases still tuning go last, each reads its wandb project (about 20 s) before any training launch could wait on it.
         """
         launch_order = sorted(to_launch, key=lambda case_seeds: self._launch_rank(case_seeds[0]))
         # The smallest memory request of each kind that found no partition this pass
@@ -1966,9 +1973,9 @@ class Study:
                     break
 
     def _launch_rank(self, case: Case) -> tuple[bool, int]:
-        """Where a ready case goes in a pass's launch order, the cases still tuning last, each kind in DEVICE_LAUNCH_ORDER."""
+        """Where a ready case goes in a pass's launch order, the cases still tuning first, each kind in DEVICE_LAUNCH_ORDER."""
         devices = self.training_devices(case)
-        return self._reads_sweep(case), DEVICE_LAUNCH_ORDER.index(devices)
+        return not self._reads_sweep(case), DEVICE_LAUNCH_ORDER.index(devices)
 
     def _reads_sweep(self, case: Case) -> bool:
         """Whether the case is a hyperparam case without its tuned config yet
@@ -2034,7 +2041,7 @@ class Study:
         # run_unfinished_cases holds the case until then, whether this read succeeds or not
         self._next_sweep_poll[str(case)] = time.monotonic() + config.sweep_poll_interval_s
         try:
-            completed_runs = get_completed_runs(self.wandb_project_name(case))
+            completed_runs, last_progress_at = get_sweep_trials(self.wandb_project_name(case), self.lock.stamp)
             finished_runs = [r for r in completed_runs if is_trained_to_completion(r)]
             min_finished = math.ceil(MIN_FINISHED_FRACTION * config.hyperparam_sweeps)
             if len(completed_runs) < config.hyperparam_sweeps or len(finished_runs) < min_finished:
@@ -2048,6 +2055,7 @@ class Study:
                     enable_parallelism=enable_parallelism,
                     n_completed_runs=len(completed_runs),
                     n_finished_runs=len(finished_runs),
+                    last_progress_at=last_progress_at,
                     partition=partition,
                 )
                 return False
@@ -2072,7 +2080,7 @@ class Study:
                 logger.info(f"Found {running_jobs} running agent jobs, waiting for them to complete before proceeding")
                 return False
         # Read again now that no agent runs, an agent that exited since the first read would be missing from it
-        final_runs = get_completed_runs(self.wandb_project_name(case))
+        final_runs, _ = get_sweep_trials(self.wandb_project_name(case), self.lock.stamp)
         # The train config launch_sweep builds the trials from, which holds the types wandb drops
         reference_train_config = self.make_train_config(case)
         try:
@@ -2110,6 +2118,7 @@ class Study:
         enable_parallelism: bool = False,
         n_completed_runs: int = 0,
         n_finished_runs: int = 0,
+        last_progress_at: float = -math.inf,
         partition: str | None = None,
     ):
         """Launch a wandb hyperparameter sweep for the given case.
@@ -2118,10 +2127,11 @@ class Study:
         each agent running one trial (count=1), so no trial past the targets is ever started.
         Outstanding is the larger of the two remaining targets, both net of the agents already running:
         trials to reach hyperparam_sweeps completed runs,
-        and trials to reach the finished-run quota (min_finished) once crashes left it short.
+        and trials to reach the quota of trials trained to completion (min_finished) once pruning left it short.
         The cap is the partition's open slots in the pass's launch_slots (LaunchSlots.available),
         and config.max_running_agents agents running or pending per sweep,
         so the bayes search takes in finished trials before it suggests the next ones.
+        n_completed_runs, n_finished_runs, last_progress_at: progress of the sweep (_ensure_hyperparams_ready)
         """
         self._require_local(case)
         train_config = self.make_train_config(case)
@@ -2142,26 +2152,28 @@ class Study:
         )
         wandb_project_name = self.wandb_project_name(case)
         try:
-            sweep_id = get_sweep_id(wandb_project_name)
+            sweep_id = get_sweep_id(wandb_project_name, self.lock.stamp)
         except SweepReadError as e:
             logger.warning(f"{e}\nHolding the agent launches for case {case} until the next pass")
             return
+        agent_job_name = self.agent_job_name(case)
+        submit_times = self.agent_submit_times.setdefault(agent_job_name, [])
         # One training run per agent
         kwargs_agent = {"count": 1, "entity": config.wandb_entity}
 
         if not sweep_id:
             logger.info(f"No existing sweep found for case {case}, creating a new sweep")
-            sweep_config = self.sweep_config(case.model_type)
+            sweep_config = {**self.sweep_config(case.model_type), SWEEP_STAMP_KEY: self.lock.stamp}
             sweep_id = wandb.sweep(sweep_config, entity=config.wandb_entity, project=wandb_project_name)
 
         if enable_parallelism:
             if partition is None:
                 partition = config.partition
-            agent_job_name = self.agent_job_name(case)
             running_agents = count_running_jobs(agent_job_name)
             if running_agents is None:
                 logger.info(f"Could not query the agent jobs, holding the agent launches for case {case} until the next pass")
                 return
+            self._check_failed_agents(case, running_agents, last_progress_at)
             min_finished = math.ceil(MIN_FINISHED_FRACTION * config.hyperparam_sweeps)
             outstanding_for_count = config.hyperparam_sweeps - n_completed_runs - running_agents
             outstanding_for_finished = min_finished - n_finished_runs - running_agents
@@ -2187,9 +2199,37 @@ class Study:
                 if job_id is None:
                     break
                 self.launch_slots.take(partition, mem)
+                submit_time = time.time()
+                submit_times.append(submit_time)
         else:
+            self._check_failed_agents(case, 0, last_progress_at)
             logger.info("Launching agent serially")
+            submit_time = time.time()
+            submit_times.append(submit_time)
             launch_agent(train_config, sweep_id, kwargs_agent=kwargs_agent)
+
+    def _check_failed_agents(self, case: Case, n_running_agents: int, last_progress_at: float):
+        """Raise once more agents of the case failed since its last trial that made progress than one outage can end at once
+
+        An agent failed if it left the queue and no trial finished or was preempted since its submission.
+        That covers a trial that crashes and a job that never starts one.
+        Only the agents this process submitted count, so a study launched again after a fix starts from none,
+        and so does the next orchestrator of a study that was stopped here by several outages.
+        n_running_agents: agents of the case still in the queue
+        last_progress_at: Unix time the last trial finished or was preempted (wandb_utils.SweepTrials)
+        """
+        agent_job_name = self.agent_job_name(case)
+        submit_times = self.agent_submit_times.setdefault(agent_job_name, [])
+        submit_times[:] = [submit_time for submit_time in submit_times if submit_time > last_progress_at]
+        n_failed_agents = len(submit_times) - n_running_agents
+        most_agents_at_once = min(config.max_running_agents, config.hyperparam_sweeps)
+        n_failed_allowed = max(MAX_TRAIN_ATTEMPTS, most_agents_at_once)
+        if n_failed_agents > n_failed_allowed:
+            raise RuntimeError(
+                f"{n_failed_agents} sweep agents of case {case} failed since its last finished trial, at most {n_failed_allowed} may. "
+                f"Their logs are in {Path(self.log_dir) / 'logs_sweep'}, "
+                f"the trials in wandb project {self.wandb_project_name(case)}"
+            )
 
     def launch_train(self, case: Case, seed: int, enable_parallelism: bool = False, partition: str | None = None):
         """Launch the job of one seed of the given case.
@@ -2570,6 +2610,7 @@ class Study:
         clean_models : bool | None
             If True, delete any existing trained models in the working directory before running.
             Also deletes the results and the config lock, so the study starts over under the current config.
+            Its sweeps carry the stamp of the deleted lock, so every model type is tuned again.
         clean_results : bool | None
             If True, delete any existing results in the working directory before running.
             Keeps the models and the config lock: a case whose seeds were merged tests the kept best checkpoint of each seed again,
@@ -2708,7 +2749,7 @@ class Study:
                 f"Study {config.study_name} has jobs queued or running, cancel them before resetting it:\n" + "\n".join(study_job_names)
             )
         # The old working dir is set aside while the fresh study checks its lineage,
-        # so a parent that was not reset first, or a locked field that differs, leaves it in place.
+        # so a parent that was not reset first, a locked field that differs, or sweeps that cannot be deleted leave it in place.
         # A set-aside dir without a working dir is a reset that was interrupted, still the study
         working_dir = Path(config.working_dir_base) / config.study_name
         previous_dir = working_dir.with_name(f"{config.study_name}{PREVIOUS_WORKING_DIR_SUFFIX}")
@@ -2719,6 +2760,8 @@ class Study:
             working_dir.rename(previous_dir)
         try:
             study = cls(config)
+            # The old sweeps go before the old dir, so a failed wandb cleanup restores the study to reset it again
+            study.setup_directories(clean_sweeps=True)
         except BaseException:
             shutil.rmtree(working_dir, ignore_errors=True)
             if working_dir.exists():
@@ -2727,8 +2770,6 @@ class Study:
             if previous_dir.exists():
                 previous_dir.rename(working_dir)
             raise
-        # The old sweeps go before the old dir, so a failed wandb cleanup leaves the study intact to reset again
-        study.setup_directories(clean_sweeps=True)
         shutil.rmtree(previous_dir, ignore_errors=True)
 
     def __init__(self, cfg: str | Path | CaseGridConfig):
@@ -2749,6 +2790,8 @@ class Study:
         # Latest-checkpoint epoch per seed (train job name) as of its last launch.
         # A relaunch whose checkpoint advanced past this is a resume making progress, not a failure
         self.train_attempt_epochs: dict[str, int | None] = {}
+        # Submission times of the sweep agents of each case (agent job name) since its last finished or preempted trial (_check_failed_agents)
+        self.agent_submit_times: dict[str, list[float]] = {}
         # Measured batches per epoch per loader config,
         # so repeated make_train_config calls do not reread the records (see batches_per_epoch)
         self._batches_per_epoch_cache: dict[str, int] = {}

@@ -41,6 +41,7 @@ from transport_study.orchestration.seed_results import (
 )
 from transport_study.orchestration.slurm_utils import RELAUNCH_GRACE_S
 from transport_study.orchestration.study import write_netcdf_atomic
+from transport_study.orchestration.wandb_utils import SWEEP_STAMP_KEY
 from transport_study.tests.stubs import StubCase, with_seed_attrs
 
 
@@ -199,7 +200,8 @@ def _capture_launch_train(monkeypatch) -> dict[str, TrainConfig]:
 
 def test_launch_train_seeds_its_init_shuffle_and_checkpoint_dir(make_stub_study, monkeypatch):
     """Each seed trains its own initialization and shuffle into its own checkpoint dir, keeping one checkpoint,
-    and sweep trials keep one checkpoint too."""
+    and sweep trials keep one checkpoint too.
+    A new sweep carries the stamp of the config lock, without which no pass would find it again."""
     case = StubCase("case.stub")
     study = make_stub_study([case], num_seeds=4)
     base_config = _stub_train_config()
@@ -215,10 +217,17 @@ def test_launch_train_seeds_its_init_shuffle_and_checkpoint_dir(make_stub_study,
     def fake_launch_agent(train_config, sweep_id, kwargs_agent=None):
         captured["sweep"] = train_config
 
-    monkeypatch.setattr(study_module, "get_sweep_id", lambda _project: "stub-sweep-id")
+    def fake_create_sweep(sweep_config, entity, project):
+        captured["sweep_config"] = sweep_config
+        return "stub-sweep-id"
+
+    monkeypatch.setattr(study_module, "get_sweep_id", lambda _project, _stamp: None)
+    monkeypatch.setattr(study, "sweep_config", lambda _model_type: {"method": "bayes"})
+    monkeypatch.setattr(study_module.wandb, "sweep", fake_create_sweep)
     monkeypatch.setattr(study_module, "launch_agent", fake_launch_agent)
     study.launch_sweep(case, enable_parallelism=False)
     assert captured["sweep"].checkpoint_max_to_keep == 1
+    assert captured["sweep_config"] == {"method": "bayes", SWEEP_STAMP_KEY: study.lock.stamp}
 
 
 def _train_seed(study, case, seed: int, epoch_losses: dict[int, float]) -> int:

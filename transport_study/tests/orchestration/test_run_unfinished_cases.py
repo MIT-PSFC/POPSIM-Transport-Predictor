@@ -5,6 +5,7 @@ and no training job for the case already in flight. Blocked cases wait without
 being visited (which previously spammed the logs every pass).
 """
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -25,7 +26,7 @@ from transport_study.orchestration.slurm_utils import (
     TrainingDevices,
 )
 from transport_study.orchestration.study import Study, write_netcdf_atomic
-from transport_study.orchestration.wandb_utils import HISTORY_SERVE_WAIT_S
+from transport_study.orchestration.wandb_utils import HISTORY_SERVE_WAIT_S, SweepTrials
 from transport_study.tests.orchestration.fake_wandb import (
     REFERENCE_TRAIN_CONFIG,
     FakeRun,
@@ -227,7 +228,7 @@ def test_tuning_case_reads_its_sweep_once_per_poll_interval(make_stub_study, mon
 
     read_times: list[float] = []
 
-    def read_sweep(project):
+    def read_sweep(project, stamp):
         read_times.append(fake_clock.t)
         if len(read_times) == 1:
             raise requests.ConnectionError("wandb unreachable")
@@ -235,9 +236,9 @@ def test_tuning_case_reads_its_sweep_once_per_poll_interval(make_stub_study, mon
             result_path = study.result_path(case_a)
             result_path.parent.mkdir(parents=True, exist_ok=True)
             result_path.touch()
-        return []
+        return SweepTrials([], -math.inf)
 
-    monkeypatch.setattr(study_module, "get_completed_runs", read_sweep)
+    monkeypatch.setattr(study_module, "get_sweep_trials", read_sweep)
 
     study.run_unfinished_cases(skip_tuning=False, enable_parallelism=True)
 
@@ -254,7 +255,7 @@ def test_sweep_finalization_waits_for_unserved_trial_history(make_stub_study, mo
     run_older = FakeRun("older", [0.5], ended_s_ago=2 * HISTORY_SERVE_WAIT_S)
     run_last_unserved = FakeRun("last", [0.2], served_rows=0)
     sweep_runs = [run_older, run_last_unserved]
-    monkeypatch.setattr(study_module, "get_completed_runs", lambda project: sweep_runs)
+    monkeypatch.setattr(study_module, "get_sweep_trials", lambda project, stamp: SweepTrials(sweep_runs, -math.inf))
 
     assert not study._finalize_sweep(case_a, enable_parallelism=False, completed_runs=sweep_runs)
     assert not study.tuned_config_path(case_a).exists()
@@ -334,6 +335,63 @@ def test_seed_finished_between_two_passes_is_not_relaunched(make_stub_study, mon
     study.run_unfinished_cases(skip_tuning=True, enable_parallelism=True)
 
     assert launches == [study.train_job_name(case_a, 0)]
+
+
+def test_study_stops_after_more_failed_agents_than_one_outage_ends(make_stub_study, monkeypatch, fake_clock):
+    """4 agents run at once, so 4 may fail and the fifth failure stops the study, counted again from each trial that made progress"""
+    case_a = StubCase(name="case.a", hyperparam=True)
+    study = make_stub_study([case_a], max_running_agents=4, hyperparam_sweeps=100)
+    agent_job_name = study.agent_job_name(case_a)
+
+    # 4 agents killed at once, then 4 more in the queue
+    study.agent_submit_times[agent_job_name] = [10.0] * 4 + [20.0] * 4
+    study._check_failed_agents(case_a, n_running_agents=4, last_progress_at=-math.inf)
+    # One of the second round fails too
+    with pytest.raises(RuntimeError, match="5 sweep agents"):
+        study._check_failed_agents(case_a, n_running_agents=3, last_progress_at=-math.inf)
+
+    # A trial of the second round finished after both rounds were submitted
+    study._check_failed_agents(case_a, n_running_agents=0, last_progress_at=30.0)
+    assert study.agent_submit_times[agent_job_name] == []
+
+
+def test_failing_agents_stop_study(make_stub_study, monkeypatch, fake_clock, quiet_scheduler):
+    """Agents that leave no trial, as with a broken environment, are relaunched a limited number of times"""
+    case_a = StubCase(name="case.a", hyperparam=True)
+    study = make_stub_study([case_a], max_running_agents=4, hyperparam_sweeps=100)
+    set_queue_snapshots(monkeypatch, [])
+    monkeypatch.setattr(study, "check_data_requirements", lambda case: True)
+    monkeypatch.setattr(study, "make_train_config", lambda case: STUB_TRAIN_CONFIG)
+    monkeypatch.setattr(study_module, "get_sweep_trials", lambda project, stamp: SweepTrials([], -math.inf))
+    monkeypatch.setattr(study_module, "get_sweep_id", lambda project, stamp: "stub_sweep")
+    monkeypatch.setattr(study_module, "count_running_jobs", lambda job_name: 0)
+    agent_launch_times = []
+
+    def launch_agent_job(*args, **kwargs):
+        agent_launch_times.append(fake_clock.t)
+        return len(agent_launch_times)
+
+    monkeypatch.setattr(study_module, "launch_agent_parallel", launch_agent_job)
+
+    with pytest.raises(RuntimeError, match="sweep agents of case"):
+        study.run_unfinished_cases(skip_tuning=False, enable_parallelism=True)
+
+    # The first round is forgiven as an outage, the second is not
+    assert len(agent_launch_times) == 8
+
+
+def test_tuning_case_launches_before_ready_seeds(make_stub_study, monkeypatch):
+    """A CPU-capable case still tuning goes ahead of a GPU-only case that only trains"""
+    case_train = StubCase(name="case.a", model_type="gpu_type")
+    case_tuning = StubCase(name="case.b", model_type="flexible_type", hyperparam=True)
+    study = make_stub_study([case_train, case_tuning], partition="gpu", cpu_partition="cpu", gpu_only_model_types=("gpu_type",))
+    monkeypatch.setattr(study, "launch_slots", open_launch_slots("gpu")())
+    launches = []
+    monkeypatch.setattr(study, "run_case", lambda case, seed, **kwargs: launches.append(str(case)))
+
+    study._launch_ready_cases([(case_train, [0]), (case_tuning, [0])], skip_tuning=False)
+
+    assert launches == ["case.b", "case.a"]
 
 
 def test_cases_launch_gpu_only_then_cpu_only_then_cpu_capable(make_stub_study, monkeypatch):

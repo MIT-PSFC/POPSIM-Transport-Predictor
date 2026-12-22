@@ -1,15 +1,24 @@
-"""The tuned config comes from the sweep trial with the lowest val loss it ever logged, among trials trained to completion."""
+"""Which sweep trials count, which of them gives the tuned config, and the cleanup of the sweeps of a study"""
+
+import time
+from types import SimpleNamespace
 
 import pytest
 
+from transport_study.orchestration import wandb_utils
 from transport_study.orchestration.wandb_utils import (
     HISTORY_SERVE_WAIT_S,
     SweepHistoryPendingError,
     get_best_train_config,
+    get_sweep_id,
+    get_sweep_trials,
+    run_clean_sweeps,
 )
 from transport_study.tests.orchestration.fake_wandb import (
     REFERENCE_TRAIN_CONFIG,
+    FakeApi,
     FakeRun,
+    fake_sweep,
 )
 
 
@@ -59,3 +68,56 @@ def test_unserved_history_holds_ranking_until_wait_passes():
     assert best_config.project == "ranked"
     best_config = get_best_train_config([run_stuck_in_part], REFERENCE_TRAIN_CONFIG)
     assert best_config.project == "stuck_in_part"
+
+
+def _serve_project(monkeypatch, sweeps: list, runs: list):
+    """Let every wandb read of wandb_utils see one project with these sweeps and runs"""
+    fake_api = FakeApi(sweeps, runs)
+    monkeypatch.setattr(wandb_utils, "wandb_entity", lambda: "stub-entity")
+    monkeypatch.setattr(wandb_utils.wandb, "Api", lambda timeout: fake_api)
+
+
+def test_only_finished_trials_of_stamp_count(monkeypatch):
+    """A pruned trial counts, a killed one does not even with a metric, and a sweep under another stamp is not read"""
+    runs = [
+        FakeRun("trained", [0.5], ended_s_ago=300.0, sweep_name="new"),
+        FakeRun("pruned", [0.9], pruned=True, ended_s_ago=200.0, sweep_name="new"),
+        FakeRun("cut", [0.8], state="preempted", ended_s_ago=100.0, sweep_name="new"),
+        FakeRun("killed", [0.1], state="crashed", ended_s_ago=10.0, sweep_name="new"),
+        FakeRun("killed_before_validation", [], state="failed", sweep_name="new"),
+        FakeRun("old_setup", [0.01], ended_s_ago=5.0, sweep_name="old"),
+        FakeRun("old_setup_failed", [], state="failed", sweep_name="old"),
+    ]
+    _serve_project(monkeypatch, [fake_sweep("new", "stamp_b"), fake_sweep("old", "stamp_a")], runs)
+
+    trials = get_sweep_trials("stub_project", "stamp_b")
+
+    assert [run.id for run in trials.completed_runs] == ["trained", "pruned"]
+    # The preempted trial is the last that made progress, the killed one ended later
+    assert time.time() - trials.last_progress_at == pytest.approx(100.0, abs=5.0)
+    assert [run.id for run in runs if run.deleted] == ["killed_before_validation"]
+    assert get_sweep_id("stub_project", "stamp_b") == "new"
+    assert get_sweep_id("stub_project", "stamp_c") is None
+
+
+@pytest.mark.parametrize("cancel_returncode", [0, 1])
+def test_clean_sweeps_cancels_active_sweeps_or_raises(monkeypatch, cancel_returncode):
+    """wandb refuses to cancel an ended sweep, so only active ones are canceled, and a failed cancel keeps every run"""
+    runs = [FakeRun("trial", [0.5], sweep_name="active")]
+    _serve_project(monkeypatch, [fake_sweep("active", "stamp_a"), fake_sweep("ended", "stamp_a", state="CANCELED")], runs)
+    canceled_paths = []
+
+    def cancel_sweep(command, **kwargs):
+        canceled_paths.append(command[-1])
+        return SimpleNamespace(returncode=cancel_returncode, stderr="stub error")
+
+    monkeypatch.setattr(wandb_utils.subprocess, "run", cancel_sweep)
+
+    if cancel_returncode == 0:
+        run_clean_sweeps(["stub_project"])
+    else:
+        with pytest.raises(RuntimeError, match="stub error"):
+            run_clean_sweeps(["stub_project"])
+
+    assert canceled_paths == ["stub-entity/stub_project/active"]
+    assert runs[0].deleted == (cancel_returncode == 0)
