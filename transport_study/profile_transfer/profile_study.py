@@ -26,6 +26,7 @@ from transport_study.modules.torax_common import VALID_GEOMETRY_BUILDERS
 from transport_study.modules.trb_utils import FRESH_PROFILE
 from transport_study.orchestration.case_analysis import (
     comparison_family_figures,
+    figure_inputs_changed_at,
     log_section,
     run_case_analysis,
     run_subset_analysis,
@@ -384,18 +385,19 @@ class ProfileStudy(Study):
         collected_metrics = run_case_analysis(self, enable_parallelism, item_names, cases, recompute)
         # Stage-resolved value / gradient / combined chi metrics of every finished case
         metrics_ds = collected_metrics[STAGE_ITEM]
-        comparison_family_figures(metrics_ds, LAYOUT, COMPARISON_FAMILIES, self.figure_dir)
+        inputs_changed_at = figure_inputs_changed_at(self)
+        comparison_family_figures(metrics_ds, LAYOUT, COMPARISON_FAMILIES, self.figure_dir, inputs_changed_at)
         log_section("Shape freezing comparison")
         for theme in FIGURE_THEMES:
             theme_dir = theme_figure_dir(self.figure_dir, theme)
             with figure_theme(theme):
-                freeze_shapes_comparison(metrics_ds, theme_dir)
+                freeze_shapes_comparison(metrics_ds, theme_dir, inputs_changed_at)
 
         log_section("Comparison tables")
         results_ds = xr.load_dataset(self.collected_results_path())
         write_comparison_tables(results_ds, metrics_ds, self.figure_dir)
 
-        run_subset_analysis(self, collected_metrics[SUBSETS_ITEM], SUBSET_LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC)
+        run_subset_analysis(self, collected_metrics[SUBSETS_ITEM], SUBSET_LAYOUT, COMPARISON_FAMILIES, TABLE_SPEC, inputs_changed_at)
 
 
 if __name__ == "__main__":

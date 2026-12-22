@@ -59,6 +59,7 @@ class StubCase:
     data_normalization: str = "dimensionless-fgw"
     stat_normalization: str = "none"
     domain_adaptation: str | None = None
+    num_target_shots: int = 0
     target_shot_order: str = BASE_TARGET_SHOT_ORDER
     model_size: str = BASE_MODEL_SIZE
     # A hyperparam case also owns sweep agent jobs

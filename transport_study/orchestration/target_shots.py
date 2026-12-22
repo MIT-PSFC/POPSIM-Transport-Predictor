@@ -46,6 +46,9 @@ from transport_study.modules.normalization import NORM_INPUT_VARS
 TARGET_SHOT_ORDERS = ("ascending", "descending", "chronological", "inverse-chronological", "spanning")
 # The base extrapolation, suppressed from case names
 BASE_TARGET_SHOT_ORDER = "ascending"
+# Coord of the collected results and metrics: whether every order picks the training shots of the case,
+# at 0 target shots and on the whole training pool, where a grid holds the base order alone
+EVERY_ORDER_COORD = "every_order"
 
 # The power balance inputs and its output
 SPAN_SIGNALS = (*NORM_INPUT_VARS, "energy_mhd_MJ")

@@ -1,5 +1,7 @@
 """Tests for the generic per-axis comparison table writer and the shot subset tables it writes"""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -63,6 +65,24 @@ def test_group_table_content_and_numeric_ordering(tmp_path):
     assert table_path.read_text() == expected
 
 
+def test_column_without_value_left_out_of_table(tmp_path):
+    """A column stays while one row of the table holds a value, a column of dashes alone goes"""
+    spec = replace(SPEC, columns=(("metric", "metric"), ("empty", "empty"), ("partial", "partial")))
+    df = _example_frame().assign(empty=np.nan, partial=[np.nan, np.nan, 3.0, np.nan])
+    write_case_comparison_tables(df, spec, tmp_path)
+
+    table_lines = (tmp_path / "tables" / "num_target_shots" / "a_x.b_b1.md").read_text().splitlines()
+    assert table_lines[4:] == [
+        "| num_target_shots | metric | partial |",
+        "|---|---|---|",
+        "| 0 | 1 | - |",
+        "| 5 | - | - |",
+        "| 10 | 0.5 | 3 |",
+    ]
+    csv_columns = pd.read_csv(tmp_path / "tables" / "case_stats.csv").columns
+    assert "empty" in csv_columns
+
+
 def test_singleton_groups_skipped(tmp_path):
     write_case_comparison_tables(_example_frame(), SPEC, tmp_path)
 
@@ -78,8 +98,8 @@ def test_empty_frame_writes_nothing(tmp_path):
 
 SUBSET_SPEC = ComparisonTableSpec(
     axis_names=("model_type",),
-    case_field_order=("model_type", "b", "num_target_shots"),
-    field_tokens={"model_type": "{}", "b": "b_{}", "num_target_shots": "targ_{}"},
+    case_field_order=("model_type", "training_data", "domain_adaptation", "num_target_shots"),
+    field_tokens={"model_type": "{}", "training_data": "td_{}", "domain_adaptation": "da_{}", "num_target_shots": "targ_{}"},
     columns=(("score", "score_mean_all"),),
     stage_metrics=("score",),
     headline_metric="score",
@@ -88,7 +108,7 @@ SUBSET_SPEC = ComparisonTableSpec(
 
 
 def _collected_subsets() -> xr.Dataset:
-    """Collected subsets item of two main model types and a prereq type, b a coord shared by every case.
+    """Collected subsets item of two main model types and a prereq type, training_data and domain_adaptation coords shared by every case.
 
     At the "all" stage the score of case c over subset k is 10 c + k, and 99 at every other stage.
     The subset holds 2 k shots in every case, so none in the first subset.
@@ -115,23 +135,27 @@ def _collected_subsets() -> xr.Dataset:
             "stage": list(STAGE_AGG_NAMES),
             "model_type": ("case_idx", ["m1", "m2", "prereq"]),
             "num_target_shots": ("case_idx", [0, 0, 0]),
-            "b": "b1",
+            "training_data": "cmod",
+            "domain_adaptation": "none",
         },
     )
 
 
-def test_subset_table_holds_headline_metric_and_shot_count_of_every_subset(tmp_path):
+def test_subset_table_holds_headline_metric_and_shot_count_of_subsets_with_shots(tmp_path):
     write_subset_comparison_tables(_collected_subsets(), SUBSET_SPEC, tmp_path)
 
-    table_lines = (tmp_path / "tables" / "model_type" / "b_b1.targ_0.md").read_text().splitlines()
+    table_lines = (tmp_path / "tables" / "model_type" / "td_cmod.da_none.targ_0.md").read_text().splitlines()
     headers = [cell.strip() for cell in table_lines[4].strip("|").split("|")]
     rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table_lines[6:]]
     cells_by_model = {row[0]: dict(zip(headers[1:], row[1:], strict=True)) for row in rows}
     # The prereq type is left out, and the scores are those of the "all" stage
     assert set(cells_by_model) == {"m1", "m2"}
     modern_idx = SUBSET_NAMES.index("modern")
-    assert cells_by_model["m1"]["score mean, all"] == "0"
-    assert cells_by_model["m1"]["all shots"] == "0"
+    # No case without adaptation is scored on the target
+    assert cells_by_model["m1"]["scored on"] == "source"
+    # The first subset holds a score but no shot
+    assert "all shots" not in headers
+    assert cells_by_model["m1"]["ecrf shots"] == "2"
     assert cells_by_model["m2"]["score mean, modern"] == f"{10 + modern_idx}"
     assert cells_by_model["m2"]["modern seed std"] == "0.25"
     assert cells_by_model["m2"]["modern shots"] == f"{2 * modern_idx}"

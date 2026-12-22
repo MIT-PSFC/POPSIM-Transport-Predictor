@@ -8,6 +8,7 @@ row per case for ad hoc analysis.
 Each study declares a ComparisonTableSpec in its tables module.
 The same spec gives the tables of the shot subsets (write_subset_comparison_tables):
 the headline metric and the scored shot count of every subset, read from the collected subsets item alone.
+Every stats frame says on which devices a case is scored (SCORED_ON_COLUMN), since scores on source and on target shots are not comparable.
 The studies whose collect_results is the per-case scalar summary (dims case_idx) build their stats frame here too,
 the profile study builds its own from its long-form per-shot records.
 Everything downstream of that frame (grouping, markdown, csv) is shared here.
@@ -21,7 +22,7 @@ import pandas as pd
 import xarray as xr
 from loguru import logger
 
-from transport_study.orchestration.shot_subsets import SUBSET_NAMES
+from transport_study.orchestration.shot_subsets import SUBSET_NAMES, scored_on_source_mask
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 
 
@@ -48,8 +49,18 @@ class ComparisonTableSpec:
     excluded_model_types: tuple[str, ...] = ()
 
 
+# Column of a stats frame, "source" or "target", the devices of the shots a case is scored on, and its table column
+SCORED_ON_COLUMN = "scored_on"
+SCORED_ON_TABLE_COLUMN = ("scored on", SCORED_ON_COLUMN)
+
 # The three seed values of a per-stage mean (orchestration.seed_results.seed_statistics)
 SEED_SUFFIXES = ("", "_best", "_seed_std")
+
+
+def add_scored_on(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a per-case frame with its SCORED_ON_COLUMN, from its training_data and domain_adaptation columns"""
+    mask_source_scored = scored_on_source_mask(df["training_data"].to_numpy(), df["domain_adaptation"].to_numpy())
+    return df.assign(**{SCORED_ON_COLUMN: np.where(mask_source_scored, "source", "target")})
 
 
 def merge_stage_metrics(df: pd.DataFrame, metrics_ds: xr.Dataset, metric_names: tuple[str, ...]) -> pd.DataFrame:
@@ -79,7 +90,7 @@ SUMMARY_ERROR_VARS = ("err_rel_shot_med", "err_abs_shot_med")
 def summary_case_stats_frame(results_ds: xr.Dataset, metrics_ds: xr.Dataset, spec: ComparisonTableSpec) -> pd.DataFrame:
     """One row per main-model case of a per-case scalar summary.
 
-    Columns: the case-grid coords, the integral error medians,
+    Columns: the case-grid coords, SCORED_ON_COLUMN, the integral error medians,
     and the per-stage time-averaged metrics (NaN for cases without valid metrics).
     """
     df = results_ds[list(SUMMARY_ERROR_VARS)].to_dataframe().reset_index()
@@ -89,6 +100,7 @@ def summary_case_stats_frame(results_ds: xr.Dataset, metrics_ds: xr.Dataset, spe
         if field not in df.columns:
             df[field] = results_ds[field].item()
     df = df[[*spec.case_field_order, "case_idx", *SUMMARY_ERROR_VARS]]
+    df = add_scored_on(df)
     df = merge_stage_metrics(df, metrics_ds, spec.stage_metrics)
     return df[~df["model_type"].isin(spec.excluded_model_types)]
 
@@ -105,8 +117,8 @@ def write_summary_comparison_tables(results_ds: xr.Dataset, metrics_ds: xr.Datas
 def subset_case_stats_frame(subsets_ds: xr.Dataset, spec: ComparisonTableSpec) -> pd.DataFrame:
     """One row per main-model case of a collected subsets item (dims case_idx x subset x stage).
 
-    Columns: the case-grid coords, and for every subset the headline metric over every stage of its shots
-    as <metric>_mean<suffix>_<subset>, one per SEED_SUFFIXES entry, beside shot_count_<subset>.
+    Columns: the case-grid coords, SCORED_ON_COLUMN, and for every subset the headline metric over every stage of its shots
+    as <metric>_mean<suffix>_<subset>, one per SEED_SUFFIXES entry, beside shot_count_<subset>, NaN for a subset without a shot.
     """
     n_cases = subsets_ds.sizes["case_idx"]
     columns = {"case_idx": subsets_ds["case_idx"].values}
@@ -119,8 +131,10 @@ def subset_case_stats_frame(subsets_ds: xr.Dataset, spec: ComparisonTableSpec) -
         subset_ds = all_stage_ds.sel(subset=subset)
         for suffix in SEED_SUFFIXES:
             columns[f"{spec.headline_metric}_mean{suffix}_{subset}"] = subset_ds[f"{spec.headline_metric}_mean{suffix}"].values
-        columns[f"shot_count_{subset}"] = subset_ds["shot_count"].values
+        shot_counts = subset_ds["shot_count"].values
+        columns[f"shot_count_{subset}"] = np.where(shot_counts > 0, shot_counts, np.nan)
     df = pd.DataFrame(columns)
+    df = add_scored_on(df)
     mask_excluded = df["model_type"].isin(spec.excluded_model_types)
     return df[~mask_excluded]
 
@@ -128,15 +142,15 @@ def subset_case_stats_frame(subsets_ds: xr.Dataset, spec: ComparisonTableSpec) -
 def write_subset_comparison_tables(subsets_ds: xr.Dataset, spec: ComparisonTableSpec, figure_dir: Path):
     """Write the comparison tables (write_case_comparison_tables) of the subset_case_stats_frame of a collected subsets item.
 
-    Each table holds, per subset, the seed mean of the headline metric, its std over the seeds, and the scored shot count,
-    the first of the three headers naming the metric.
+    Each table holds, per subset with a scored shot, the seed mean of the headline metric, its std over the seeds,
+    and the scored shot count, the first of the three headers naming the metric.
     The case_stats.csv beside the tables also holds the value of the best seed.
     """
     if not subsets_ds.data_vars or "case_idx" not in subsets_ds.dims:
         logger.warning("No collected subsets metrics available, skipping the shot subset tables")
         return
     df = subset_case_stats_frame(subsets_ds, spec)
-    subset_columns = []
+    subset_columns = [SCORED_ON_TABLE_COLUMN]
     for subset in SUBSET_NAMES:
         subset_columns.append((f"{spec.headline_metric} mean, {subset}", f"{spec.headline_metric}_mean_{subset}"))
         subset_columns.append((f"{subset} seed std", f"{spec.headline_metric}_mean_seed_std_{subset}"))
@@ -146,6 +160,8 @@ def write_subset_comparison_tables(subsets_ds: xr.Dataset, spec: ComparisonTable
 
 
 def _fmt(value) -> str:
+    if isinstance(value, str):
+        return value
     if value is None or (isinstance(value, float) and not np.isfinite(value)):
         return "-"
     return f"{value:.4g}"
@@ -163,18 +179,21 @@ def _axis_sort_key(axis: str, value):
 
 
 def _write_group_table(spec: ComparisonTableSpec, axis: str, group_key: tuple, group: pd.DataFrame, out_path: Path):
+    """Write the markdown table of one group, a row per case, without the columns that hold no value in any row"""
     fields = [f for f in spec.case_field_order if f != axis]
+    cells_by_header = {header: [_fmt(value) for value in group[column]] for header, column in spec.columns}
+    columns = [(header, column) for header, column in spec.columns if set(cells_by_header[header]) != {"-"}]
     lines = [
         f"# {axis} comparison",
         "",
         "Fixed: " + ", ".join(f"{field}={value}" for field, value in zip(fields, group_key, strict=True)),
         "",
-        "| " + " | ".join([axis, *(header for header, _ in spec.columns)]) + " |",
-        "|" + "---|" * (len(spec.columns) + 1),
+        "| " + " | ".join([axis, *(header for header, _ in columns)]) + " |",
+        "|" + "---|" * (len(columns) + 1),
     ]
     group = group.sort_values(axis, key=lambda s: s.map(lambda v: _axis_sort_key(axis, v)))
     for _, row in group.iterrows():
-        cells = [str(row[axis]), *(_fmt(row[col]) for _, col in spec.columns)]
+        cells = [str(row[axis]), *(_fmt(row[col]) for _, col in columns)]
         lines.append("| " + " | ".join(cells) + " |")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n")

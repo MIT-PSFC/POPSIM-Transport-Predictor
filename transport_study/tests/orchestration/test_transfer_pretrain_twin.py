@@ -275,6 +275,7 @@ def test_orders_share_case_on_whole_pool(synthetic_device_stores, tmp_path):
     for case in study.cases:
         orders_by_count[case.num_target_shots].add(case.target_shot_order)
     assert orders_by_count == {0: {BASE_TARGET_SHOT_ORDER}, 1: set(TARGET_SHOT_ORDERS), 2: {BASE_TARGET_SHOT_ORDER}}
+    assert study.base_order_shot_counts == {0, 2}
 
 
 def test_submodule_twins_follow_parent(study):

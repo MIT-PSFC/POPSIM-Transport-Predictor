@@ -16,7 +16,7 @@ The frame, table and csv writing is the shared orchestration.tables machinery, t
 """
 
 from transport_study.modules.power_balance.models import COMPONENT_MODEL_TYPES
-from transport_study.orchestration.tables import ComparisonTableSpec
+from transport_study.orchestration.tables import SCORED_ON_TABLE_COLUMN, ComparisonTableSpec
 from transport_study.power_balance_transfer.study_metrics import METRIC_NAMES
 
 CASE_FIELD_ORDER = (
@@ -75,6 +75,7 @@ SPEC = ComparisonTableSpec(
         "model_size": "size_{}",
     },
     columns=(
+        SCORED_ON_TABLE_COLUMN,
         ("rel err (time avg)", "rel_mean_all"),
         ("best", "rel_mean_best_all"),
         ("seed std", "rel_mean_seed_std_all"),

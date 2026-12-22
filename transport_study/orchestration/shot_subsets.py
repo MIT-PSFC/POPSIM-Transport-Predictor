@@ -1,4 +1,4 @@
-"""Subsets of the scored shots every study reports its metrics over.
+"""Subsets of the scored shots every study reports its metrics over, and the devices the scored shots of a case are of.
 
 A shot is in a subset by how it was heated (neutral beams, electron cyclotron waves, both, or neither)
 or by its age: a modern shot is newer than every shot of the training pool of its device.
@@ -23,6 +23,15 @@ SUBSET_POWERS_MW = {
 
 # The subsets every study reports, "all" every scored shot
 SUBSET_NAMES = ("all", "ecrf", "nbi", "ecrf_and_nbi", "no_ecrf_no_nbi", "ecrf_no_nbi", "nbi_no_ecrf", "modern")
+
+
+def scored_on_source_mask(training_data: np.ndarray, domain_adaptation: np.ndarray) -> np.ndarray:
+    """Return which cases are scored on held-out shots of their source devices, from the case coords of the collected results
+
+    A case that trains on source devices without adaptation is, every other case is scored on the test shots of the target.
+    The two scores are of different shots, so they are not comparable.
+    """
+    return (np.asarray(training_data) != "exnihilo") & (np.asarray(domain_adaptation) == "none")
 
 
 def shot_heated(power_mw: np.ndarray) -> bool:

@@ -96,6 +96,12 @@ def results_ds() -> xr.Dataset:
     ):
         ds = ds.assign_coords({coord_name: ("case_idx", [row[idx] for row in rows])})
 
+    # The grid holds no other order without target shots
+    ds = ds.assign_coords(every_order=ds["num_target_shots"] == 0)
+    for domain in ("shot", "ts"):
+        for suffix in ("", "_best", "_seed_std"):
+            ds[f"diverged_{domain}_mean{suffix}"] = ("case_idx", rng.uniform(0.0, 0.1, n))
+
     for err in ("err_abs", "err_rel"):
         for domain in ("shot", "ts"):
             for stat in ("mean", "std", "med", "p25", "p75", "min", "max"):
@@ -111,7 +117,7 @@ def results_ds() -> xr.Dataset:
 @pytest.mark.parametrize("family", COMPARISON_FAMILIES, ids=lambda family: family.name)
 @figure_theme("dark")
 def test_comparison_figures(results_ds, tmp_path, family):
-    comparison_figures(results_ds, LAYOUT, family, tmp_path)
+    comparison_figures(results_ds, LAYOUT, family, tmp_path, inputs_changed_at=0.0)
     family_dir = tmp_path / "comparison" / family.name
     figures = list(family_dir.glob("*.png"))
     assert figures, f"No {family.name} figures were generated"
@@ -149,5 +155,5 @@ def test_subset_layout_reads_every_stage_of_each_subset():
 
 def test_empty_results_skip(tmp_path):
     for family in COMPARISON_FAMILIES:
-        comparison_figures(xr.Dataset(), LAYOUT, family, tmp_path)
+        comparison_figures(xr.Dataset(), LAYOUT, family, tmp_path, inputs_changed_at=0.0)
     assert not (tmp_path / "comparison").exists()

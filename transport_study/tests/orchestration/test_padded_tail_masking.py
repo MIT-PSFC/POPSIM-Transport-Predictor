@@ -86,6 +86,27 @@ def test_collected_timeslice_stats_ignore_padded_tail(make_stub_study):
     assert float(summary["err_abs_ts_max"]) == pytest.approx(errors_real.max())
 
 
+def test_collected_diverged_fractions_over_real_timeslices_and_shots(make_stub_study):
+    """One diverged timeslice of one of two shots is a quarter of the scored timeslices and half of the shots"""
+    case = StubCase(name="case.a")
+    study = make_stub_study([case])
+    time_real = 1e-3 * np.arange(3)
+    diverged_shot = padded_result(np.ones(3), time_real, shot=101)
+    kept_shot = padded_result(np.ones(3), time_real, shot=102)
+    time_idx = xr.DataArray(np.arange(diverged_shot.sizes[TIME_DIM]), dims=TIME_DIM)
+    # The last real timeslice diverged, so its padded repeats hold the flag too
+    diverged_shot["error_diverged_ts"] = diverged_shot["error_diverged_ts"].where(time_idx < 2, 1.0)
+    # A timeslice without a target holds no flag, two of the six real ones here
+    kept_shot["error_diverged_ts"] = kept_shot["error_diverged_ts"].where(time_idx < 1)
+    result_ds = xr.concat([diverged_shot, kept_shot], dim=EPISODE_DIM, data_vars="all", combine_attrs="override")
+    write_netcdf_atomic(result_ds, study.result_path(case))
+
+    summary = study.collect_results().isel(case_idx=0)
+
+    assert float(summary["diverged_ts_mean"]) == pytest.approx(1 / 4)
+    assert float(summary["diverged_shot_mean"]) == pytest.approx(1 / 2)
+
+
 def test_stage_metrics_count_each_real_timeslice_once(synthetic_device_stores):
     """One record per real timeslice, so the time average is free of the padded repeats of the outlier final error."""
     load_config(StudyConfig(study_name="test-padded-tail", dataset_paths=synthetic_device_stores, target_device="mast"))

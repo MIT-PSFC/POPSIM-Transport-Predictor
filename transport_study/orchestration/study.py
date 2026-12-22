@@ -10,7 +10,7 @@ import os
 import shutil
 import time
 import tomllib
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
@@ -35,7 +35,7 @@ from popsim.ml.train_config import load_dict
 from popsim.utils import steps_advance_time
 from pydantic import Field, field_serializer, field_validator, model_validator
 
-from transport_study import PACKAGE_ROOT, TIME_DIM
+from transport_study import EPISODE_DIM, PACKAGE_ROOT, TIME_DIM
 from transport_study.config import (
     DEBUG_NUM_SEEDS,
     ROLE_TABLES,
@@ -119,6 +119,7 @@ from transport_study.orchestration.slurm_utils import (
 )
 from transport_study.orchestration.target_shots import (
     BASE_TARGET_SHOT_ORDER,
+    EVERY_ORDER_COORD,
     TARGET_SHOT_ORDERS,
     TargetSplit,
 )
@@ -198,7 +199,7 @@ COLLECT_PROGRESS_EVERY = 20
 COLLECT_POLL_INTERVAL_S = 30
 
 # What the base collect_results reads of a result file, never the predicted and target profiles that make up most of it
-SUMMARY_RESULT_VARS = ["error_abs_shot", "error_rel_shot", "error_abs_ts", "error_rel_ts", "time"]
+SUMMARY_RESULT_VARS = ["error_abs_shot", "error_rel_shot", "error_abs_ts", "error_rel_ts", "error_diverged_ts", "time"]
 
 # Measured batches per epoch of each loader config, kept between runs in the study's working dir.
 # A fresh config lock starts it over (see Study.batches_per_epoch)
@@ -2454,6 +2455,8 @@ class Study:
         S is one of mean, std, med, p25, p75, min, max.
         Each statistic is computed per seed, one case score per seed,
         then reduced by seed_statistics to err_E_D_S (the seed mean), err_E_D_S_best and err_E_D_S_seed_std.
+        The errors skip the diverged timeslices, so diverged_ts_mean and diverged_shot_mean ride along,
+        the fraction of the timeslices that diverged and of the shots with a diverged timeslice.
 
         The per-timeslice stats only count timeslices that advance the shot
         clock: the padded rollout tail repeats each shot's final timeslice
@@ -2480,6 +2483,10 @@ class Study:
             per_seed[f"err_{error_name}_p75"] = error_flat.quantile(0.75, dim="point").drop_vars("quantile")
             per_seed[f"err_{error_name}_min"] = error_flat.min("point")
             per_seed[f"err_{error_name}_max"] = error_flat.max("point")
+        diverged_ts = ds["error_diverged_ts"].where(real)
+        diverged_shot = diverged_ts.max(TIME_DIM)
+        per_seed["diverged_ts_mean"] = diverged_ts.mean((EPISODE_DIM, TIME_DIM))
+        per_seed["diverged_shot_mean"] = diverged_shot.mean(EPISODE_DIM)
         # Only the seed index survives as a coordinate
         per_seed_ds = xr.Dataset(per_seed).reset_coords(drop=True)
         return seed_statistics(per_seed_ds, int(ds.attrs[BEST_SEED_ATTR]))
@@ -2546,8 +2553,16 @@ class Study:
 
     @classmethod
     def case_coord_names(cls) -> tuple[str, ...]:
-        """Coords describing which case a record belongs to: case_idx and every case-grid axis."""
-        return ("case_idx", *cls.Config.case_axes())
+        """Coords describing which case a record belongs to: case_idx, every case-grid axis, and EVERY_ORDER_COORD"""
+        return ("case_idx", *cls.Config.case_axes(), EVERY_ORDER_COORD)
+
+    @functools.cached_property
+    def base_order_shot_counts(self) -> set[int]:
+        """Target shot counts the grid holds in the base order alone, where every order picks the same shots (make_cases)"""
+        orders_by_count = defaultdict(set)
+        for case in self.cases:
+            orders_by_count[case.num_target_shots].add(case.target_shot_order)
+        return {shot_count for shot_count, orders in orders_by_count.items() if orders == {BASE_TARGET_SHOT_ORDER}}
 
     def case_coords(self, case_idx: int, case: Case) -> dict:
         """Build the per-case coordinate values for collect_results."""
@@ -2555,6 +2570,8 @@ class Study:
         for name in self.case_coord_names():
             if name == "case_idx":
                 coords[name] = case_idx
+            elif name == EVERY_ORDER_COORD:
+                coords[name] = case.num_target_shots in self.base_order_shot_counts
             elif name == "training_data":
                 coords[name] = str(case.training_data)
             elif name == "domain_adaptation":
@@ -2575,6 +2592,7 @@ class Study:
         Data variables (along case_idx): err_E_D_S where E is 'abs' or 'rel', D is
         'shot' (time-integrated per shot) or 'ts' (per timeslice), and S is one of
         mean, std, med, p25, p75, min, max. E.g. err_abs_shot_mean, err_rel_ts_p75.
+        diverged_D_mean is the diverged fraction (see _summarize_case_errors).
         """
         finished_cases = [(case_idx, case) for case_idx, case in enumerate(self.cases) if self.result_path(case).exists()]
         result_paths = [self.result_path(case) for _, case in finished_cases]

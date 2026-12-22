@@ -5,8 +5,12 @@ analysis jobs in the queue at once, submitting more only as earlier ones
 finish, so a study with hundreds of cases does not flood the scheduler. Cases
 that keep failing must fall through to the serial path rather than loop.
 A metric item added to a study whose cases already hold other items is computed alone.
+A figure is kept only while nothing it is drawn from changed (figure_inputs_changed_at).
 """
 
+import os
+import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,6 +22,7 @@ from transport_study.orchestration.case_analysis import (
     ANALYSIS_MAX_ATTEMPTS,
     _delete_case_analysis,
     compute_case_analysis,
+    figure_inputs_changed_at,
     run_case_analysis_parallel,
 )
 from transport_study.orchestration.case_metrics import RESULT_METRIC_ITEMS
@@ -346,3 +351,26 @@ def test_recompute_deletes_items_and_reports_of_named_cases_alone(study_with_fir
         report_dirs = case_report_dirs(study.figure_dir, case)
         assert all(report_dir.exists() == kept for report_dir in report_dirs.values())
         assert study.metric_item_path(case, "first").exists()
+
+
+def test_figure_inputs_change_with_results_caches_and_grid(study):
+    """A newer result or metric cache of any case moves the time, and another case grid than the locked one gives the present time"""
+    changed_at_start = figure_inputs_changed_at(study)
+    # Later than every source file of the package, which count as inputs too
+    result_changed_at = changed_at_start + 100.0
+    cache_changed_at = changed_at_start + 200.0
+
+    os.utime(study.result_path(study.cases[2]), (result_changed_at, result_changed_at))
+    assert figure_inputs_changed_at(study) == pytest.approx(result_changed_at)
+
+    cache_path = study.metric_item_path(study.cases[4], STAGE_ITEM)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.touch()
+    os.utime(cache_path, (cache_changed_at, cache_changed_at))
+    assert figure_inputs_changed_at(study) == pytest.approx(cache_changed_at)
+
+    # The lock holds the grid of another run
+    config_other_grid = study.lock.config.model_copy(update={"stat_normalization_methods": ("none", "zscore-global")})
+    study.lock = replace(study.lock, config=config_other_grid)
+    called_at = time.time()
+    assert called_at <= figure_inputs_changed_at(study) <= time.time()

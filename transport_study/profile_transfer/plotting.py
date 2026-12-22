@@ -36,6 +36,7 @@ from transport_study.orchestration.comparison_figures import (
     ORDER_COLORS,
     ORDER_LABELS,
     ORDER_MARKERS,
+    SOURCE_SCORED_SUFFIX,
     STAGE_LABELS,
     STAT_COLORS,
     STAT_LABELS,
@@ -45,11 +46,14 @@ from transport_study.orchestration.comparison_figures import (
     ComparisonFamily,
     ComparisonLayout,
     coord_values,
+    drawn_field_mask,
     field_mask,
+    figure_is_current,
     finalize_grid,
     grid_figure,
     item_series_stats,
     mask_select,
+    source_scored_cases,
 )
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
 from transport_study.plot_style import LABEL_FONTSIZE, TEXT_COLOR, ThemedColor
@@ -67,11 +71,12 @@ GEOM_LABELS = {
     "miller": "Miller",
 }
 
-# Rows of the comparison grids, the chi metrics (the diverged fraction is a table column only)
+# Rows of the comparison grids, the chi metrics and the fraction of timeslices they skip
 METRIC_LABELS = {
     "value": "Value loss",
     "grad": "Gradient loss",
     "combined": "Combined loss",
+    "diverged": "Diverged fraction",
 }
 
 LAYOUT = ComparisonLayout(
@@ -120,8 +125,7 @@ COMPARISON_FAMILIES = (
         "training_dataset_comparison", "training_data", "Training dataset comparison", TD_COLORS, joining_cases=(EXNIHILO_JOINING_CASES,)
     ),
     ComparisonFamily("model_comparison", "model_type", "Model comparison", MODEL_COLORS),
-    # The no-adaptation baseline only exists at num_target_shots = 0 for non-exnihilo training data,
-    # so it typically shows up as a single point rather than a trend
+    # The no-adaptation baseline is scored on source shots for non-exnihilo training data, so it is not drawn beside the adapted cases
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
     ComparisonFamily("data_normalization_comparison", "data_normalization", "Feature set comparison", NORM_COLORS),
     # Only renders in a study that varies the stat stage
@@ -135,8 +139,7 @@ COMPARISON_FAMILIES = (
         MODEL_TYPES_WITH_GEOMETRY,
         min_series=2,
     ),
-    # Without target shots and on the whole training pool every case takes the base order,
-    # so the other orders start at 1 target shot and end before the whole pool
+    # Without target shots and on the whole training pool every case takes the base order, and the lines of all orders share it
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
     # Only renders in a study that varies the model size, borrowing the tuned-size cases from its primary
     ComparisonFamily("model_size_comparison", "model_size", "Model size comparison", MODEL_SIZE_COLORS, min_series=2),
@@ -152,11 +155,13 @@ def _freeze_diff(frozen_by_shot: dict, unfrozen_by_shot: dict, shot) -> float:
     return f - u
 
 
-def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
+def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path, inputs_changed_at: float):
     """Effect of freezing shapes: (frozen - unfrozen) metric difference vs num_target_shots.
 
     One line per combination of the other case-grid fields, one figure per model type that has shapes.
     Positive difference means the unfrozen model is better.
+    Both cases of a difference are scored on the same shots, so the source-scored lines stay, marked in the legend.
+    inputs_changed_at: a figure on disk newer than this time [unix s] is kept (comparison_figures.figure_is_current)
     """
     if not metrics_ds.data_vars or "case_idx" not in metrics_ds.dims:
         logger.warning("No stage-resolved metrics available, skipping freeze shapes comparison figures")
@@ -166,6 +171,9 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
 
     for model_type in coord_values(metrics_ds, "model_type"):
         if model_type not in MODEL_TYPES_WITH_SHAPES:
+            continue
+        save_path = out_dir / f"{model_type}.png"
+        if figure_is_current(save_path, inputs_changed_at):
             continue
         mask_model_type = field_mask(metrics_ds, "model_type", model_type)
         model_sub = mask_select(metrics_ds, mask_model_type)
@@ -192,8 +200,13 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
                 & field_mask(model_sub, "stat_normalization", stat)
                 & field_mask(model_sub, "domain_adaptation", da)
                 & field_mask(model_sub, "geometry_builder", geom)
-                & field_mask(model_sub, "target_shot_order", order)
             )
+            # A line exists for the cases of its order, those every order trains alike only join one
+            mask_order = field_mask(model_sub, "target_shot_order", order)
+            if not (combo_mask & mask_order).any():
+                continue
+            mask_order_drawn = drawn_field_mask(model_sub, "target_shot_order", order)
+            combo_mask = combo_mask & mask_order_drawn
             frozen = mask_select(model_sub, combo_mask & mask_frozen)
             unfrozen = mask_select(model_sub, combo_mask & ~mask_frozen)
             if frozen.sizes.get("case_idx", 0) == 0 or unfrozen.sizes.get("case_idx", 0) == 0:
@@ -214,6 +227,8 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
                 label = f"{label} / {GEOM_LABELS.get(geom, geom)}"
             if len(orders) > 1:
                 label = f"{label} / {ORDER_LABELS.get(order, order)}"
+            if source_scored_cases(frozen).all():
+                label = f"{label}{SOURCE_SCORED_SUFFIX}"
 
             for row, metric in enumerate(METRIC_LABELS):
                 for col, stage in enumerate(STAGE_AGG_NAMES):
@@ -237,6 +252,7 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
 
         if not drew:
             plt.close(fig)
+            save_path.unlink(missing_ok=True)
             continue
         for ax in axes.flat:
             ax.axhline(0, color=TEXT_COLOR.active, linewidth=0.8, linestyle=":")
@@ -247,5 +263,5 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
             )
         model_label = MODEL_LABELS[model_type]
         title = f"Shape freezing effect - {model_label} (positive: unfrozen better)"
-        finalize_grid(fig, axes, model_sub, title, out_dir / f"{model_type}.png")
+        finalize_grid(fig, axes, model_sub, title, save_path)
     logger.info(f"Saved freeze shapes comparison figures to {out_dir}")

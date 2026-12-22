@@ -9,6 +9,7 @@ run_summary_analysis is the whole analysis of the studies whose collect_results 
 """
 
 import shutil
+import sys
 import time
 from importlib import import_module
 from pathlib import Path
@@ -16,7 +17,8 @@ from pathlib import Path
 import xarray as xr
 from loguru import logger
 
-from transport_study.config import config, slurm_mem_MB
+from transport_study import PACKAGE_ROOT
+from transport_study.config import FieldRole, config, slurm_mem_MB
 from transport_study.orchestration.case_metrics import (
     case_timeslice_metrics,
     collect_metrics,
@@ -32,6 +34,7 @@ from transport_study.orchestration.comparison_figures import (
     comparison_figures,
     lead_time_figures,
 )
+from transport_study.orchestration.config_lock import CONFIG_LOCK_FILENAME
 from transport_study.orchestration.slurm_utils import (
     SubmittedJob,
     get_running_job_names,
@@ -223,31 +226,70 @@ def run_case_analysis(study, enable_parallelism: bool, item_names: tuple[str, ..
     return {item_name: collect_metrics(study, item_name) for item_name in study.METRIC_ITEMS}
 
 
+def figure_inputs_changed_at(study) -> float:
+    """Return the last change [unix s] of anything the figures over the cases of a study are drawn from
+
+    That is the result and the metric caches of every case, the case grid in the config lock, and the loaded code of this package.
+    The collected results and metrics are rebuilt from those by every run, so their age says nothing.
+    The lock records the grid of the latest run_study, so a run over another grid returns the present time.
+    """
+    if config.differing_fields(study.lock.config, FieldRole.CASE_AXIS):
+        return time.time()
+    input_paths = [study.working_dir / CONFIG_LOCK_FILENAME]
+    for case in study.cases:
+        cache_paths = [study.cached_metric_item_path(case, item_name) for item_name in study.METRIC_ITEMS]
+        case_paths = [study.result_path(case), *cache_paths]
+        input_paths.extend(path for path in case_paths if path is not None and path.exists())
+    # By path and not by name, since the study module a run starts from is loaded as __main__
+    modules = list(sys.modules.values())
+    for module in modules:
+        source_file = getattr(module, "__file__", None)
+        if source_file is None:
+            continue
+        source_path = Path(source_file)
+        if source_path.is_relative_to(PACKAGE_ROOT):
+            input_paths.append(source_path)
+    return max(path.stat().st_mtime for path in input_paths)
+
+
 def comparison_family_figures(
-    ds: xr.Dataset, layout: ComparisonLayout, families: tuple[ComparisonFamily, ...], figure_dir: Path, relative_dir: str = ""
+    ds: xr.Dataset,
+    layout: ComparisonLayout,
+    families: tuple[ComparisonFamily, ...],
+    figure_dir: Path,
+    inputs_changed_at: float,
+    relative_dir: str = "",
 ) -> None:
-    """Draw every comparison family in every figure theme (comparison_figures), under relative_dir of the directory of the theme"""
+    """Draw every comparison family in every figure theme (comparison_figures), under relative_dir of the directory of the theme
+
+    inputs_changed_at: figure_inputs_changed_at of the study, a newer figure is kept
+    """
     for family in families:
         log_section(f"{family.title}, {relative_dir}" if relative_dir else family.title)
         for theme in FIGURE_THEMES:
             theme_dir = theme_figure_dir(figure_dir, theme)
             with figure_theme(theme):
-                comparison_figures(ds, layout, family, theme_dir / relative_dir)
+                comparison_figures(ds, layout, family, theme_dir / relative_dir, inputs_changed_at)
 
 
 def run_subset_analysis(
-    study, subsets_ds: xr.Dataset, subset_layout: ComparisonLayout, families: tuple[ComparisonFamily, ...], table_spec: ComparisonTableSpec
+    study,
+    subsets_ds: xr.Dataset,
+    subset_layout: ComparisonLayout,
+    families: tuple[ComparisonFamily, ...],
+    table_spec: ComparisonTableSpec,
+    inputs_changed_at: float,
 ) -> None:
     """Write the comparison figures and tables of the collected subsets item.
 
-    The figures are those of the families on subset_layout, a column per shot subset,
+    The figures are those of the families on subset_layout, a column per shot subset with a scored shot,
     under the SUBSETS_ITEM directory of each figure theme, and the tables are under that of the figure dir.
     Nothing is written while no case holds the item.
     """
     if not subsets_ds.data_vars:
         logger.warning("No case holds a subsets item, skipping the shot subset figures and tables")
         return
-    comparison_family_figures(subsets_ds, subset_layout, families, study.figure_dir, SUBSETS_ITEM)
+    comparison_family_figures(subsets_ds, subset_layout, families, study.figure_dir, inputs_changed_at, SUBSETS_ITEM)
     log_section("Shot subset tables")
     write_subset_comparison_tables(subsets_ds, table_spec, study.figure_dir / SUBSETS_ITEM)
 
@@ -269,7 +311,8 @@ def run_summary_analysis(
     The metric items and reports of the cases (run_case_analysis), then the comparison figures and the per-axis comparison tables,
     the same over the shot subsets (run_subset_analysis),
     and for a study with the lead-time item its figures (comparison_figures.lead_time_figures), under the LEAD_TIME_ITEM directory.
-    Every figure is drawn in every figure theme, under the directory of the theme (plot_style.theme_figure_dir).
+    Every figure is drawn in every figure theme, under the directory of the theme (plot_style.theme_figure_dir),
+    unless the one on disk is newer than everything it is drawn from (figure_inputs_changed_at).
     The figures read the collected results, or with figures_from_metrics the collected stage item.
     """
     collected_metrics = run_case_analysis(study, enable_parallelism, item_names, cases, recompute)
@@ -277,18 +320,19 @@ def run_summary_analysis(
     metrics_ds = collected_metrics[STAGE_ITEM]
     results_ds = xr.load_dataset(study.collected_results_path())
     figures_ds = metrics_ds if figures_from_metrics else results_ds
-    comparison_family_figures(figures_ds, layout, families, study.figure_dir)
+    inputs_changed_at = figure_inputs_changed_at(study)
+    comparison_family_figures(figures_ds, layout, families, study.figure_dir, inputs_changed_at)
 
     log_section("Comparison tables")
     write_summary_comparison_tables(results_ds, metrics_ds, table_spec, study.figure_dir)
 
-    run_subset_analysis(study, collected_metrics[SUBSETS_ITEM], subset_layout, families, table_spec)
+    run_subset_analysis(study, collected_metrics[SUBSETS_ITEM], subset_layout, families, table_spec, inputs_changed_at)
 
     if LEAD_TIME_ITEM in collected_metrics:
         log_section("Lead-time figures")
         score_label = import_module(study.ANALYSIS_METRICS_MODULE).LEAD_TIME_SCORE_LABEL
         lead_time_ds = collected_metrics[LEAD_TIME_ITEM]
         for theme in FIGURE_THEMES:
-            theme_dir = theme_figure_dir(study.figure_dir, theme)
+            lead_time_dir = theme_figure_dir(study.figure_dir, theme) / LEAD_TIME_ITEM
             with figure_theme(theme):
-                lead_time_figures(lead_time_ds, layout, score_label, study.training_segment_steps, theme_dir / LEAD_TIME_ITEM)
+                lead_time_figures(lead_time_ds, layout, score_label, study.training_segment_steps, lead_time_dir, inputs_changed_at)

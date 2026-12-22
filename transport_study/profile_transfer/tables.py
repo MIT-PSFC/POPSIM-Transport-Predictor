@@ -22,7 +22,9 @@ import xarray as xr
 from loguru import logger
 
 from transport_study.orchestration.tables import (
+    SCORED_ON_TABLE_COLUMN,
     ComparisonTableSpec,
+    add_scored_on,
     merge_stage_metrics,
     write_case_comparison_tables,
 )
@@ -62,6 +64,7 @@ SPEC = ComparisonTableSpec(
         "model_size": "size_{}",
     },
     columns=(
+        SCORED_ON_TABLE_COLUMN,
         ("combined (time avg)", "combined_mean_all"),
         ("best", "combined_mean_best_all"),
         ("seed std", "combined_mean_seed_std_all"),
@@ -82,7 +85,7 @@ SPEC = ComparisonTableSpec(
 
 
 def case_stats_frame(results_ds: xr.Dataset, metrics_ds: xr.Dataset) -> pd.DataFrame:
-    """One row per case: case-grid coords, per-shot integral error medians from
+    """One row per case: case-grid coords, SCORED_ON_COLUMN, per-shot integral error medians from
     the long-form collected results, and per-stage time-averaged value /
     gradient / combined metrics from the collected metrics (NaN for cases
     without valid metrics)."""
@@ -93,6 +96,7 @@ def case_stats_frame(results_ds: xr.Dataset, metrics_ds: xr.Dataset) -> pd.DataF
     case_fields = grouped[list(CASE_FIELD_ORDER)].first()
     df = pd.concat([case_fields, medians], axis=1).reset_index()
     df = df[[*CASE_FIELD_ORDER, "case_idx", *medians.columns]]
+    df = add_scored_on(df)
     return merge_stage_metrics(df, metrics_ds, SPEC.stage_metrics)
 
 

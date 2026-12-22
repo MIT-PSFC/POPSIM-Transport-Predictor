@@ -98,7 +98,8 @@ def test_missing_metrics_render_as_dash(tmp_path):
         / "td_cmod.norm_dimensionless-fgw.stat_none.da_none.freeze_none.mo_False.prad_True.hz_data.nw_0.1.blend_1.0.coin_0.0.targ_0.order_ascending.size_default.md"
     )
     content = table_path.read_text()
-    assert "| sciml-taue-nn | - |" in content
+    # The columns of the metrics hold no value in any row, so the case fields and the error medians are left
+    assert "| sciml-taue-nn | source | 0.1 | 1 |" in content
 
 
 def test_empty_results_skip(tmp_path):

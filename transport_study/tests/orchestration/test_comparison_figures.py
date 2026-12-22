@@ -1,7 +1,9 @@
-"""Which cases share a lead-time figure, and how far apart the colors drawn in one figure are"""
+"""Which cases share a figure, how a figure is laid out and kept, and how far apart the colors drawn in one figure are"""
 
+import os
 import shutil
-from itertools import combinations
+from dataclasses import replace
+from itertools import combinations, pairwise
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -14,6 +16,7 @@ from transport_study.modules.power_balance import models as power_balance_models
 from transport_study.modules.profile_predictor import models as profile_models
 from transport_study.modules.transport_predictor import models as transport_models
 from transport_study.modules.trb_utils import SEGMENT_LENGTH_TRAIN
+from transport_study.orchestration import comparison_figures as comparison_figures_module
 from transport_study.orchestration.comparison_figures import (
     DA_COLORS,
     DEDICATED_P_RAD_COLORS,
@@ -26,12 +29,19 @@ from transport_study.orchestration.comparison_figures import (
     ORDER_COLORS,
     STAT_COLORS,
     TD_COLORS,
+    comparison_figures,
     lead_time_figures,
 )
 from transport_study.orchestration.lead_time import LEAD_BIN_DIM
+from transport_study.orchestration.shot_subsets import SUBSET_NAMES
 from transport_study.orchestration.stages import STAGE_AGG_NAMES
+from transport_study.orchestration.target_shots import EVERY_ORDER_COORD
 from transport_study.plot_style import FIGURE_THEMES, ThemedColor, figure_theme
-from transport_study.power_balance_transfer.plotting import LAYOUT
+from transport_study.power_balance_transfer.plotting import (
+    COMPARISON_FAMILIES,
+    LAYOUT,
+    SUBSET_LAYOUT,
+)
 from transport_study.power_balance_transfer.study_metrics import LEAD_TIME_BIN_EDGES_MS
 from transport_study.profile_transfer.plotting import GEOM_COLORS
 
@@ -93,6 +103,8 @@ def _collected_lead_time_metrics() -> xr.Dataset:
         {
             "score_mean": (dims, score),
             "score_mean_seed_std": (dims, 0.1 * score),
+            "diverged_mean": (dims, np.full(score.shape, 0.02)),
+            "diverged_mean_seed_std": (dims, np.full(score.shape, 0.01)),
             "persistence_mean": (dims, persistence),
             "lead_ms_mean": (dims, np.broadcast_to(lead_ms, score.shape)),
         },
@@ -116,6 +128,198 @@ def _collected_lead_time_metrics() -> xr.Dataset:
         "model_size": ["default"] * n_cases,
     }
     return ds.assign_coords({name: ("case_idx", values) for name, values in case_coords.items()})
+
+
+# Shot ladder of the DIII-D studies, whose training pool holds 137 shots
+SHOT_LADDER = (0, 1, 2, 3, 10, 20, 30, 70, 137)
+FAMILIES = {family.name: family for family in COMPARISON_FAMILIES}
+# Every case field of the layout that the collected cases below hold fixed
+FIXED_CASE_FIELDS = {
+    "model_type": "dd-mlp",
+    "training_data": "cmod_mast_tcv",
+    "data_normalization": "dimensionless-fgw",
+    "stat_normalization": "none",
+    "domain_adaptation": "weighted",
+    "freeze_submodules": False,
+    "multiobjective": False,
+    "dedicated_p_rad": True,
+    "horizon_method": "gtf",
+    "start_noise_width": 0.1,
+    "gtf_alpha_blend": 0.25,
+    "gtf_alpha_coin": 0.25,
+    "target_shot_order": "ascending",
+    "model_size": "default",
+}
+
+
+def _collected_cases(cases: list[dict]) -> xr.Dataset:
+    """Collected results of the cases, each the fields it changes of FIXED_CASE_FIELDS, with an error of case_idx + 1 in every panel"""
+    n_cases = len(cases)
+    ds = xr.Dataset(coords={"case_idx": np.arange(n_cases)})
+    for name, fixed_value in {**FIXED_CASE_FIELDS, "num_target_shots": 0}.items():
+        ds = ds.assign_coords({name: ("case_idx", np.array([case.get(name, fixed_value) for case in cases]))})
+    mask_every_order = np.isin(ds["num_target_shots"].values, (SHOT_LADDER[0], SHOT_LADDER[-1]))
+    ds = ds.assign_coords({EVERY_ORDER_COORD: ("case_idx", mask_every_order)})
+    for metric in LAYOUT.row_labels:
+        for domain in LAYOUT.col_labels:
+            ds[f"{metric}_{domain}_mean"] = ("case_idx", np.arange(n_cases) + 1.0)
+            ds[f"{metric}_{domain}_mean_seed_std"] = ("case_idx", np.full(n_cases, 0.1))
+    return ds
+
+
+@pytest.fixture
+def drawn_figures(monkeypatch):
+    """Return a function that draws a family and gives its figures by file name, laid out but not written"""
+    figures = {}
+    monkeypatch.setattr(comparison_figures_module, "_save_figure", lambda fig, save_path: figures.update({save_path.name: fig}))
+
+    def draw(ds, layout, family_name: str) -> dict:
+        figures.clear()
+        with figure_theme("dark"):
+            comparison_figures(ds, layout, FAMILIES[family_name], Path("unused"), inputs_changed_at=0.0)
+        return dict(figures)
+
+    yield draw
+    plt.close("all")
+
+
+def _drawn_points(ax) -> dict[str, tuple[list, list]]:
+    """Return the x and y values of every labeled line of a panel, by its label"""
+    points = {}
+    for container in ax.containers:
+        line = container.lines[0]
+        points[container.get_label()] = (line.get_xdata().tolist(), line.get_ydata().tolist())
+    return points
+
+
+def test_source_scored_cases_not_drawn_beside_target_scored(drawn_figures):
+    """The no-adaptation case of a source set is left out of the adapted ladders, and a figure of such cases alone says so"""
+    cases = [{"domain_adaptation": "none"}, {"num_target_shots": 1}, {"num_target_shots": 1, "domain_adaptation": "addition"}]
+    ds = _collected_cases(cases)
+
+    adaptation_figures = drawn_figures(ds, LAYOUT, "domain_adaptation_comparison")
+    (fig,) = adaptation_figures.values()
+    assert set(_drawn_points(fig.axes[0])) == {"Weighted", "Addition"}
+    assert "source shots" not in fig.get_suptitle()
+
+    model_figures = drawn_figures(ds, LAYOUT, "model_comparison")
+    titles = {name: fig.get_suptitle().replace("\n", " ") for name, fig in model_figures.items()}
+    source_scored = {name for name, title in titles.items() if title.endswith("(scored on source shots)")}
+    assert source_scored == {name for name in titles if "da_none" in name}
+    assert len(titles) == 3 and len(source_scored) == 1
+
+
+def test_orders_share_cases_every_order_trains_alike(drawn_figures):
+    """The spanning order starts and ends at the ascending cases of 0 shots and of the whole pool, on its line and in its figures"""
+    ascending_cases = [{"num_target_shots": n} for n in SHOT_LADDER]
+    spanning_cases = [{"num_target_shots": n, "target_shot_order": "spanning"} for n in SHOT_LADDER[1:-1]]
+    ds = _collected_cases([*ascending_cases, *spanning_cases])
+
+    (order_fig,) = drawn_figures(ds, LAYOUT, "target_shot_order_comparison").values()
+    points = _drawn_points(order_fig.axes[0])
+    assert points["Spanning"][0] == list(SHOT_LADDER) == points["Lowest hazard first"][0]
+    # The errors count the cases, 1 the ascending case at 0 shots and 9 the one on the whole pool
+    assert points["Spanning"][1] == [1, *range(10, 17), 9]
+
+    model_figures = drawn_figures(ds, LAYOUT, "model_comparison")
+    (spanning_name,) = [name for name in model_figures if "order_spanning" in name]
+    (shots, _), *_ = _drawn_points(model_figures[spanning_name].axes[0]).values()
+    assert shots == list(SHOT_LADDER)
+
+
+def test_no_figure_of_shared_cases_alone(drawn_figures):
+    """An order without a case of a model type gets no figure from the cases every order trains alike"""
+    cases = [{}, {"num_target_shots": 1, "target_shot_order": "spanning", "model_type": "dd-transformer"}]
+    order_names = drawn_figures(_collected_cases(cases), LAYOUT, "training_dataset_comparison")
+    assert sorted(name.split(".")[0] + (".spanning" if "spanning" in name else "") for name in order_names) == [
+        "dd-mlp",
+        "dd-transformer.spanning",
+    ]
+
+
+def test_diverged_case_marked_at_top_of_panel(drawn_figures):
+    ds = _collected_cases([{"num_target_shots": n} for n in (0, 1, 2)])
+    ds["err_abs_shot_mean"][1] = 1e6
+
+    (fig,) = drawn_figures(ds, LAYOUT, "model_comparison").values()
+    ax_diverged, ax_clean = fig.axes[:2]
+    (_, means), *_ = _drawn_points(ax_diverged).values()
+    np.testing.assert_array_equal(means, [1.0, np.nan, 3.0])
+    marked_shots = [line.get_xdata().tolist() for line in ax_diverged.lines if line.get_marker() == "^" and len(line.get_xdata())]
+    assert marked_shots == [[1]]
+    assert not [line for line in ax_clean.lines if line.get_marker() == "^"]
+    legend_labels = [text.get_text() for text in fig.legends[0].get_texts()]
+    assert legend_labels == ["Data-driven MLP", "Above 1000, off the axis"]
+
+
+def test_only_subsets_with_shots_drawn(drawn_figures):
+    ds = _collected_cases([{"num_target_shots": n} for n in (0, 1)])
+    subsets_with_shots = ("all", "nbi", "nbi_no_ecrf")
+    values = np.full((2, len(SUBSET_NAMES), len(STAGE_AGG_NAMES)), np.nan)
+    values[:, [SUBSET_NAMES.index(subset) for subset in subsets_with_shots]] = 0.5
+    ds = ds.drop_vars(list(ds.data_vars)).assign_coords(subset=list(SUBSET_NAMES), stage=list(STAGE_AGG_NAMES))
+    for metric in SUBSET_LAYOUT.row_labels:
+        for suffix in ("mean", "mean_seed_std"):
+            ds[f"{metric}_{suffix}"] = (("case_idx", "subset", "stage"), values)
+
+    (fig,) = drawn_figures(ds, SUBSET_LAYOUT, "model_comparison").values()
+    column_titles = [ax.get_title() for ax in fig.axes if ax.get_title()]
+    assert column_titles == [SUBSET_LAYOUT.col_labels[subset] for subset in subsets_with_shots]
+
+
+@pytest.mark.parametrize("layout", [LAYOUT, replace(LAYOUT, cell_size=(3.4, 2.9))], ids=["wide", "narrow"])
+def test_title_legend_and_tick_labels_fit(drawn_figures, layout):
+    """Title and legend stay inside the figure and off the panels, and no two tick labels touch, on the full shot ladder"""
+    orders = tuple(ORDER_COLORS)
+    cases = [{"num_target_shots": n, "target_shot_order": order} for n in SHOT_LADDER for order in orders]
+    # A second value of each field, so the title names all of them
+    cases.append(dict.fromkeys(("model_type", "training_data", "data_normalization", "stat_normalization", "domain_adaptation"), "other"))
+    figures = drawn_figures(_collected_cases(cases), layout, "target_shot_order_comparison")
+    (fig,) = figures.values()
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+
+    title_box = fig._suptitle.get_window_extent(renderer)
+    legend_box = fig.legends[0].get_window_extent(renderer)
+    panel_boxes = [ax.get_tightbbox(renderer) for ax in fig.axes]
+    for box in (title_box, legend_box):
+        assert box.x0 >= 0 and box.x1 <= fig.bbox.width
+        assert box.y0 >= 0 and box.y1 <= fig.bbox.height
+    assert title_box.y0 >= max(box.y1 for box in panel_boxes)
+    assert legend_box.y1 <= min(box.y0 for box in panel_boxes)
+
+    tick_labels = [label for label in fig.axes[-1].get_xticklabels() if label.get_text()]
+    assert tick_labels[0].get_text() == "0" and tick_labels[-1].get_text() == "137"
+    tick_boxes = [label.get_window_extent(renderer) for label in tick_labels]
+    assert all(left.x1 < right.x0 for left, right in pairwise(tick_boxes))
+
+
+def test_figure_newer_than_its_inputs_kept(tmp_path):
+    """A figure on disk is drawn again only once something it is drawn from is newer"""
+    ds = _collected_cases([{"num_target_shots": n} for n in (0, 1)])
+    family = FAMILIES["model_comparison"]
+    with figure_theme("dark"):
+        comparison_figures(ds, LAYOUT, family, tmp_path, inputs_changed_at=0.0)
+        (fig_path,) = tmp_path.rglob("*.png")
+        drawn_at = 1000.0
+        os.utime(fig_path, (drawn_at, drawn_at))
+        comparison_figures(ds, LAYOUT, family, tmp_path, inputs_changed_at=drawn_at - 1)
+        assert fig_path.stat().st_mtime == drawn_at
+        comparison_figures(ds, LAYOUT, family, tmp_path, inputs_changed_at=drawn_at + 1)
+        assert fig_path.stat().st_mtime > drawn_at
+    assert [path.name for path in fig_path.parent.iterdir()] == [fig_path.name]
+
+
+def test_figure_without_enough_lines_deleted(tmp_path):
+    """A comparison left with one line keeps no figure of an earlier run"""
+    cases = [{"num_target_shots": n, "target_shot_order": order} for n in (1, 2) for order in ("ascending", "spanning")]
+    family = FAMILIES["target_shot_order_comparison"]
+    with figure_theme("dark"):
+        comparison_figures(_collected_cases(cases), LAYOUT, family, tmp_path, inputs_changed_at=0.0)
+        (fig_path,) = tmp_path.rglob("*.png")
+        inputs_changed_at = fig_path.stat().st_mtime + 1
+        comparison_figures(_collected_cases(cases[::2]), LAYOUT, family, tmp_path, inputs_changed_at)
+    assert not fig_path.exists()
 
 
 def _base_segment_steps(case_fields: dict) -> int:
@@ -199,7 +403,7 @@ def test_lead_time_figure_per_target_shots_and_combination_of_other_fields():
     ds_collected = _collected_lead_time_metrics()
 
     with figure_theme("dark"):
-        lead_time_figures(ds_collected, LAYOUT, "Stored energy error [MJ]", _base_segment_steps, figure_dir)
+        lead_time_figures(ds_collected, LAYOUT, "Stored energy error [MJ]", _base_segment_steps, figure_dir, inputs_changed_at=0.0)
 
     figure_names = sorted(path.name for path in figure_dir.glob("*.png"))
     fixed_tokens = "freeze_False.mo_False.prad_True.hz_data.nw_0.1.blend_1.0.coin_0.0.order_ascending.size_default"

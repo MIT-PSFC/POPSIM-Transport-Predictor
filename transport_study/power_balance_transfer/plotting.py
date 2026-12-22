@@ -1,10 +1,10 @@
 """Case-comparison figures of power balance transfer study results (see orchestration.comparison_figures).
 
-A 2x2 grid with one row per error kind (absolute / relative)
+A grid with one row per error kind (absolute / relative) and one for the diverged fraction, which the errors skip,
 and one column per error domain (per-shot time-integrated / per-timeslice),
 each line the seed mean of the domain mean with the seed std as its error bar.
 Consumes the per-case scalar summary of PowerBalanceStudy.collect_results (collected_results.nc):
-dims case_idx, the case-grid coords and the err_E_D_S data vars.
+dims case_idx, the case-grid coords, and the err_E_D_S and diverged_D_mean data vars.
 The shot subset grid has one row per time-averaged metric (see study_metrics) and one column per shot subset,
 from the collected subsets item (collected_subsets_metrics.nc).
 """
@@ -48,10 +48,11 @@ from transport_study.orchestration.comparison_figures import (
     item_series_stats,
 )
 
-# Rows of the comparison grid: error kind
+# Rows of the comparison grid: error kind, and the fraction of timeslices or of shots with a diverged timeslice
 METRIC_LABELS = {
     "err_abs": "Absolute error",
     "err_rel": "Relative error",
+    "diverged": "Diverged fraction",
 }
 
 # Columns of the comparison grid: error domain
@@ -65,7 +66,7 @@ MODEL_LABELS = model_labels(MODEL_CLASSES)
 
 
 def summary_series_stats(ds: xr.Dataset, metric: str, domain: str) -> tuple[np.ndarray, np.ndarray]:
-    """Per-case seed mean and seed std of one error kind's mean over one domain of a per-case scalar summary."""
+    """Return the seed mean and seed std per case of the mean of one METRIC_LABELS row over one domain of a per-case scalar summary"""
     return ds[f"{metric}_{domain}_mean"].values, ds[f"{metric}_{domain}_mean_seed_std"].values
 
 
@@ -145,11 +146,9 @@ COMPARISON_FAMILIES = (
     ComparisonFamily("data_normalization_comparison", "data_normalization", "Feature set comparison", NORM_COLORS),
     # Only renders in a study that varies the stat stage
     ComparisonFamily("stat_normalization_comparison", "stat_normalization", "Stat stage comparison", STAT_COLORS, min_series=2),
-    # The no-adaptation baseline only exists at num_target_shots = 0 for non-exnihilo training data,
-    # so it typically shows up as a single point rather than a trend
+    # The no-adaptation baseline is scored on source shots for non-exnihilo training data, so it is not drawn beside the adapted cases
     ComparisonFamily("domain_adaptation_comparison", "domain_adaptation", "Domain adaptation comparison", DA_COLORS),
-    # Without target shots and on the whole training pool every case takes the base order,
-    # so the other orders start at 1 target shot and end before the whole pool
+    # Without target shots and on the whole training pool every case takes the base order, and the lines of all orders share it
     ComparisonFamily("target_shot_order_comparison", "target_shot_order", "Target shot order comparison", ORDER_COLORS, min_series=2),
     # These only render in a child study that varies them
     ComparisonFamily("freeze_submodules_comparison", "freeze_submodules", "Frozen vs unfrozen submodules", FREEZE_COLORS, min_series=2),
