@@ -7,10 +7,6 @@ For every finished case:
 - GIFs of the predicted profile evolution against the most recent fresh
   measurement for the best / median / worst test shot by shot-mean combined
   metric, one frame per fresh timeslice with the same 2x2 layout.
-
-Plus the TORAX-specific relaxation figure: for the best-performing torax case
-and its best timeslice, how the TORAX solve relaxes the profiles into the
-measured target shape.
 """
 
 import io
@@ -24,9 +20,6 @@ from loguru import logger
 from PIL import Image
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_DIM
-from transport_study.modules.profile_predictor.sciml_torax import (
-    ProfilePredictorSciMLTorax,
-)
 from transport_study.modules.trb_utils import GRAD_RHO_MAX
 from transport_study.orchestration.case_reports import (
     TITLE_FONTSIZE,
@@ -41,13 +34,8 @@ from transport_study.plot_style import (
     TICK_FONTSIZE,
     style_axis,
 )
-from transport_study.profile_transfer.plot_torax_evolution import (
-    load_timeslice,
-    plot_relaxation,
-)
 from transport_study.profile_transfer.study_metrics import (
     CaseTimesliceMetrics,
-    compute_case_timeslice_metrics,
     load_eval_dataset,
     result_device_shots,
 )
@@ -277,83 +265,3 @@ def render_case_report(result_ds: xr.Dataset, ts_metrics: CaseTimesliceMetrics, 
     timeslice_page = partial(_timeslice_panel, result_ds, ts_metrics)
     record_idxs = np.arange(len(ts_metrics))
     best_worst_pdf(record_idxs, ts_metrics.best("combined"), timeslice_page, case_dir / REPORT_FILENAME)
-
-
-def torax_relaxation_report(study, metrics_ds: xr.Dataset, figure_dir: Path):
-    """Relaxation figure for the best torax case at its best timeslice.
-
-    Picks the sciml-torax-* case with the lowest combined-metric mean over all test
-    timeslices (seed mean), restores its trained module, reruns the TORAX solve step by
-    step on the timeslice where the best seed fits best, and plots the profile
-    relaxation into the measured target shape.
-    """
-    if not metrics_ds.data_vars or "case_idx" not in metrics_ds.dims:
-        logger.info("No stage-resolved metrics available, skipping TORAX relaxation report")
-        return
-
-    model_types = np.atleast_1d(metrics_ds["model_type"].values).astype(str)
-    torax_model_types = list(ProfilePredictorSciMLTorax.MODEL_TYPES)
-    torax_mask = np.isin(model_types, torax_model_types)
-    if not torax_mask.any():
-        logger.info("No finished torax cases, skipping TORAX relaxation report")
-        return
-
-    torax_ds = metrics_ds.isel(case_idx=torax_mask).sel(stage="all")
-    combined = np.atleast_1d(torax_ds["combined_mean"].values).astype(float)
-    if not np.isfinite(combined).any():
-        logger.info("No finite combined metrics for torax cases, skipping TORAX relaxation report")
-        return
-    best_pos = int(np.nanargmin(combined))
-    best_case_idx = int(np.atleast_1d(torax_ds["case_idx"].values)[best_pos])
-    case = study.cases[best_case_idx]
-    logger.info(f"Best torax case by combined metric: {case}")
-
-    result_ds = xr.load_dataset(study.result_path(case))
-    ts_metrics = compute_case_timeslice_metrics(result_ds)
-    combined = ts_metrics.best("combined")
-    finite_records = np.flatnonzero(np.isfinite(combined))
-    if len(finite_records) == 0:
-        logger.warning(f"No valid test timeslices for torax case {case}, skipping relaxation report")
-        return
-    best_record = int(finite_records[np.argmin(combined[finite_records])])
-
-    shot = ts_metrics.shot[best_record]
-    device = ts_metrics.ds_source[best_record]
-    time_s = float(ts_metrics.time[best_record])
-    eval_time_idx = int(ts_metrics.eval_time_idx[best_record])
-
-    transport_model = ProfilePredictorSciMLTorax.TRANSPORT_MODELS[case.model_type]
-    plot_path = Path(figure_dir) / "torax" / f"relaxation_{case}_shot{shot}_t{time_s:.3f}.png"
-    # Skip the module restore and TORAX solve when the figure for this exact
-    # case and timeslice is already on disk. If new results shift the best
-    # case or timeslice the path changes and the figure regenerates
-    if plot_path.exists():
-        logger.info(f"TORAX relaxation figure already exists at {plot_path}, skipping")
-        return
-
-    # Only now, since it loads every device (chi_sigma_floors) and the figure may already exist
-    train_config = study.make_train_config(case)
-    # Function-level import: restore_predictor imports profile_study, which
-    # imports this module at run_study time, so a top-level import would cycle
-    from transport_study.profile_transfer.restore_predictor import (
-        restore_profile_predictor,
-    )
-
-    try:
-        # The result files keep the store's time_idx indexing (rows are never dropped)
-        timeslice = load_timeslice(device, shot, eval_time_idx)
-        module = restore_profile_predictor(train_config)
-        steps, coeffs = module.evolve(timeslice)
-    except Exception:
-        logger.exception(f"Failed to load, restore or evolve torax module for case {case}, skipping relaxation report")
-        return
-    logger.info(f"TORAX relaxation recorded {len(steps)} states (initial + {len(steps) - 1} steps)")
-
-    plot_relaxation(
-        steps,
-        coeffs,
-        timeslice,
-        transport_model,
-        title_context=f"{case}\nshot {shot} @ t={time_s:.3f}s (best combined-metric timeslice)",
-        plot_path=plot_path,
-    )

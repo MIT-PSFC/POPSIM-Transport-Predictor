@@ -45,7 +45,6 @@ from transport_study.orchestration.study import (
     model_type_field_choices,
 )
 from transport_study.orchestration.target_shots import BASE_TARGET_SHOT_ORDER
-from transport_study.profile_transfer.case_reports import torax_relaxation_report
 from transport_study.profile_transfer.data_visualization import DataVisualization
 from transport_study.profile_transfer.plotting import (
     COMPARISON_FAMILIES,
@@ -387,9 +386,6 @@ class ProfileStudy(Study):
             comparison_figures(metrics_ds, LAYOUT, family, self.figure_dir)
         log_section("Shape freezing comparison")
         freeze_shapes_comparison(metrics_ds, self.figure_dir)
-
-        log_section("TORAX relaxation")
-        torax_relaxation_report(self, metrics_ds, self.figure_dir)
 
         log_section("Comparison tables")
         results_ds = xr.load_dataset(self.collected_results_path())

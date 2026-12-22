@@ -30,7 +30,6 @@ from transport_validation_datasets.store_schema import STORE_SIGNALS
 from transport_study import EPISODE_DIM, SEGMENT_LENGTH_TRAIN, TIME_COORD, TIME_DIM
 from transport_study.datasets.plotting import (
     ds_profile_plot,
-    ds_profile_time_plot,
     ds_summary_report,
     variable_stats,
 )
@@ -318,7 +317,6 @@ class StoreWorkflow:
     def plot_store(self) -> None:
         """Diagnostic plots of the written store, each logged with its traceback when it fails."""
         plots: list[tuple[Callable[..., None], Path, str]] = [
-            (ds_profile_time_plot, self.final_ds_dir / "time_traces", f"{self.ds_name.upper()} Dataset Time Traces"),
             (ds_profile_plot, self.final_ds_dir / "profile_traces", f"{self.ds_name.upper()} Dataset Profile Traces"),
             (ds_summary_report, self.final_ds_dir / "summary_report.pdf", f"{self.ds_name.upper()} Dataset"),
         ]

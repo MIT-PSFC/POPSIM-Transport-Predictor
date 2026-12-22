@@ -31,10 +31,10 @@ from transport_study.profile_transfer.restore_predictor import (
     restore_profile_predictor_from_checkpoint,
 )
 from transport_study.trajectory_optimization.predict_first import (
-    _make_profile_gif,
-    _plot_prediction_vs_measured,
-    _plot_predictor_inputs,
     get_traj_shot_data,
+    make_profile_gif,
+    plot_prediction_vs_measured,
+    plot_predictor_inputs,
 )
 from transport_study.trajectory_optimization.setup_data import make_augmented_dataset
 
@@ -231,9 +231,9 @@ def run_postshot_prediction(
     logger.info(f"Saved predicted profiles to {pred_path}")
 
     # Step 6: Plots — reuse the same helpers as predict_first
-    _plot_predictor_inputs(ds_aug, a_minor, kappa, delta_top, delta_bot, result_dir)
-    _plot_prediction_vs_measured(ds_pred, ds, shot, result_dir)
-    _make_profile_gif(ds_pred, ds, shot, result_dir)
+    plot_predictor_inputs(ds_aug, a_minor, kappa, delta_top, delta_bot, result_dir)
+    plot_prediction_vs_measured(ds_pred, ds, shot, result_dir)
+    make_profile_gif(ds_pred, ds, shot, result_dir)
 
 
 if __name__ == "__main__":

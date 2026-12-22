@@ -26,6 +26,7 @@ from transport_study.modules.segment_starts import (
 )
 from transport_study.plot_style import (
     BACKGROUND_COLOR,
+    DEVICE_COLORS,
     LABEL_FONTSIZE,
     LEGEND_FONTSIZE,
     LEGEND_STYLE,
@@ -128,22 +129,42 @@ ORDER_MARKERS = {
     "spanning": "D",
 }
 
-# The training_data values of the hs1 studies, others fall back to tab10 and their raw string
+# Every training_data value of the four devices, a single device in its DEVICE_COLORS color.
+# No study draws two sets of one color: a set never holds the target device,
+# so only one set of three devices exists per study, and never both a pair and the pair of the other two devices.
+# Any two colors are at least 18 apart in OKLab x 100 under normal vision
+# and at least 11 apart under protanopia and deuteranopia (Machado et al. 2009)
+_ALL_HISTORIC_COLOR = "#9af566"
 TD_COLORS = {
-    "cmod": "#ff4d4d",
-    "mast": "#0095ff",
-    "tcv": "#ffb347",
-    "cmod_tcv": "#ff60ec",
-    "cmod_mast_tcv": "#8dff36",
-    "exnihilo": "#c0c0c0",
+    **DEVICE_COLORS,
+    "cmod_tcv": "#ef6ebe",
+    "d3d_mast": "#ef6ebe",
+    "cmod_mast": "#11b1ff",
+    "d3d_tcv": "#11b1ff",
+    "cmod_d3d": "#8958a1",
+    "mast_tcv": "#8958a1",
+    "cmod_mast_tcv": _ALL_HISTORIC_COLOR,
+    "cmod_d3d_mast": _ALL_HISTORIC_COLOR,
+    "cmod_d3d_tcv": _ALL_HISTORIC_COLOR,
+    "d3d_mast_tcv": _ALL_HISTORIC_COLOR,
+    "exnihilo": "#d9d9d9",
 }
 
 TD_LABELS = {
     "cmod": "C-Mod",
+    "d3d": "DIII-D",
     "mast": "MAST",
     "tcv": "TCV",
     "cmod_tcv": "C-Mod + TCV",
+    "d3d_mast": "DIII-D + MAST",
+    "cmod_mast": "C-Mod + MAST",
+    "d3d_tcv": "DIII-D + TCV",
+    "cmod_d3d": "C-Mod + DIII-D",
+    "mast_tcv": "MAST + TCV",
     "cmod_mast_tcv": "All historic",
+    "cmod_d3d_mast": "All historic",
+    "cmod_d3d_tcv": "All historic",
+    "d3d_mast_tcv": "All historic",
     "exnihilo": "Ex nihilo",
 }
 

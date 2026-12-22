@@ -27,6 +27,7 @@ from transport_study.orchestration.target_shots import (
 )
 from transport_study.plot_style import (
     BACKGROUND_COLOR,
+    DEVICE_COLORS,
     FACE_COLOR,
     LEGEND_STYLE,
     TEXT_COLOR,
@@ -35,6 +36,8 @@ from transport_study.plot_style import (
 
 TITLE_FONTSIZE = 22
 LABEL_FONTSIZE = 18
+# The longest feature name, log_debye_length_over_minor_radius, fits the height of a domain panel at this size
+DOMAIN_LABEL_FONTSIZE = 14
 TICK_FONTSIZE = 16
 LEGEND_FONTSIZE = 16
 
@@ -54,18 +57,6 @@ def _all_devices() -> list[str]:
     if target and config.dataset_paths.get(target):
         devices.append(target)
     return devices
-
-
-def device_colors() -> dict[str, str]:
-    """Assign each device a distinct color, deterministic in sorted device order.
-
-    Device-agnostic: works for any number of source datasets plus the target.
-    """
-    devices = sorted(_all_devices())
-    cmap = plt.get_cmap("tab10" if len(devices) <= 10 else "hsv")
-    if len(devices) <= 10:
-        return {d: cmap(i) for i, d in enumerate(devices)}
-    return {d: cmap(frac) for d, frac in zip(devices, np.linspace(0.0, 0.9, len(devices)), strict=True)}
 
 
 def stage_var_groups(
@@ -88,7 +79,6 @@ def hazard_extrapolation_plot(
     save_path: Path | str,
     ds_list: list[xr.Dataset],
     ds_type_list: list[str],
-    source_colors: dict[str, str],
     x_var: str = "ip_MA",
     y_var: str = "energy_mhd_MJ",
 ):
@@ -102,7 +92,6 @@ def hazard_extrapolation_plot(
         save_path: Path to save the generated figure.
         ds_list: xarray Datasets to plot. Each has a coordinate "ds_source".
         ds_type_list: Dataset split for each dataset in ds_list ("train"/"val"/"test").
-        source_colors: Mapping from device name to plot color.
         x_var: Variable on the x-axis (default "ip_MA").
         y_var: Variable on the y-axis (default "energy_mhd_MJ").
     """
@@ -156,7 +145,7 @@ def hazard_extrapolation_plot(
             scatter = ax.scatter(
                 all_x[sub_mask],
                 all_y[sub_mask],
-                c=[source_colors.get(source, "black")],
+                c=[DEVICE_COLORS.get(source, TEXT_COLOR)],
                 marker=marker,
                 label=f"{ds_type} - {source}",
                 s=size,
@@ -200,12 +189,11 @@ def domain_plot(
     var_groups: list[list[str]],
     title: str,
     save_path: Path | str,
-    source_colors: dict[str, str],
 ):
     """Make a 2x2 grid of scatter plots showing where each device lives in different
     input-variable spaces, colored by data source, with IQR ellipse and convex hull."""
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10), layout="constrained")
     fig.patch.set_facecolor(BACKGROUND_COLOR)
 
     # Median value per shot (across time_idx) for the scatter points.
@@ -233,7 +221,7 @@ def domain_plot(
         ax = axes[i // 2, i % 2]
         for source in np.unique(source_vals):
             device_mask = source_vals == source
-            color = source_colors.get(source, "black")
+            color = DEVICE_COLORS.get(source, TEXT_COLOR)
             ax.scatter(
                 x_vals[device_mask],
                 y_vals[device_mask],
@@ -302,9 +290,8 @@ def domain_plot(
                     # Skip hull if computation fails (e.g. collinear points)
                     pass
 
-        ax.set_xlabel(x_var, fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
-        ax.set_ylabel(y_var, fontsize=LABEL_FONTSIZE, color=TEXT_COLOR)
-        ax.set_title(f"{x_var} vs {y_var}", fontsize=TITLE_FONTSIZE, color=TEXT_COLOR)
+        ax.set_xlabel(x_var, fontsize=DOMAIN_LABEL_FONTSIZE, color=TEXT_COLOR)
+        ax.set_ylabel(y_var, fontsize=DOMAIN_LABEL_FONTSIZE, color=TEXT_COLOR)
         ax.tick_params(axis="both", colors=TEXT_COLOR, labelsize=TICK_FONTSIZE)
         ax.grid(True, color="gray", linestyle="--", linewidth=0.3)
         for spine in ax.spines.values():
@@ -329,7 +316,6 @@ def domain_plot(
         legend.get_frame().set_edgecolor(TEXT_COLOR)
 
     fig.suptitle(title, fontsize=TITLE_FONTSIZE, color=TEXT_COLOR)
-    plt.tight_layout()
     Path(save_path).parent.mkdir(parents=True, exist_ok=True)
     plt.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -471,7 +457,6 @@ class DataVisualizationBase:
            devices (train split), if a target dataset is available.
         """
         save_dir = Path(figure_dir) / "data_visualization" / "hazard_extrapolation"
-        colors = device_colors()
         sources = source_devices(config.dataset_paths, config.target_device)
         target = config.target_device
 
@@ -485,7 +470,6 @@ class DataVisualizationBase:
                 save_path=fig_path,
                 ds_list=[*train_parts, val_ds],
                 ds_type_list=[*["train"] * len(train_parts), "val"],
-                source_colors=colors,
             )
 
         # 2. All source devices combined.
@@ -497,7 +481,6 @@ class DataVisualizationBase:
                     save_path=fig_path,
                     ds_list=[*train_parts, val_ds],
                     ds_type_list=[*["train"] * len(train_parts), "val"],
-                    source_colors=colors,
                 )
 
         # 3. Target device (test set) in context of all source training data.
@@ -519,7 +502,6 @@ class DataVisualizationBase:
                     save_path=fig_path,
                     ds_list=[*train_parts, test_ds],
                     ds_type_list=[*["train"] * len(train_parts), "test"],
-                    source_colors=colors,
                 )
 
     @classmethod
@@ -548,7 +530,6 @@ class DataVisualizationBase:
     def domain_overlap(cls, figure_dir: Path | str):
         """Show how the input parameter space of every device overlaps, per normalization."""
         save_dir = Path(figure_dir) / "data_visualization" / "domain_overlap"
-        colors = device_colors()
 
         # Each study plots exactly the feature sets and stat stages its VAR_GROUPS declares
         figure_paths = {}
@@ -572,7 +553,6 @@ class DataVisualizationBase:
                     var_groups=cls.VAR_GROUPS[(feature_set, stat_stage)],
                     title=f"Domain overlap ({method})",
                     save_path=fig_path,
-                    source_colors=colors,
                 )
             except Exception:
                 logger.exception(f"Skipping domain overlap plot for '{method}' normalization")

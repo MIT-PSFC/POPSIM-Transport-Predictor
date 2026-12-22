@@ -431,8 +431,7 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
     fitted on ds and applied to it.
     The dataset is modified in place and returned.
 
-    feature_set: "raw" adds nothing, the variables stay in their working units and there is no stat stage.
-    Any other name is a feature set of normalization.FEATURE_SETS, at the measured stored energy.
+    feature_set: a feature set of normalization.FEATURE_SETS, at the measured stored energy.
     A feature is a variable named for its slot, log_<slot> where a network reads the slot through a logarithm.
 
     stat_stage: a stage of normalization.STAT_STAGES, whose features are written with its suffix of STAT_STAGE_SUFFIXES.
@@ -441,10 +440,6 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
 
     feature_space: the model family whose slots the feature set takes, one of normalization.MODEL_FAMILIES
     """
-    if feature_set == "raw":
-        if stat_stage != "none":
-            raise ValueError(f"The raw variables take no stat stage, got {stat_stage}")
-        return ds
     # Broadcast template carrying the full per-sample dims
     reference = ds[NORM_INPUT_VARS[0]]
     # Per-device statistics key on an integer index built locally from the ds_source coordinate.

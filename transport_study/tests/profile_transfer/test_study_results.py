@@ -100,6 +100,3 @@ class TestCmodToCmod:
             case_dir = figure_dir / "case_reports" / str(case)
             assert (case_dir / "best_worst_timeslices.pdf").exists(), f"Missing best/worst PDF for case {case}"
             assert any(case_dir.glob("shot_*_evolution.gif")), f"Missing evolution GIFs for case {case}"
-
-        # TORAX relaxation figure for the best torax case
-        assert any((figure_dir / "torax").glob("relaxation_*.png")), "TORAX relaxation figure was not generated"

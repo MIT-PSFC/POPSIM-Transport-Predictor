@@ -7,9 +7,9 @@ and plots the density and temperature evolution against the measured target prof
 
 Example:
     python -m transport_study.profile_transfer.plot_torax_evolution \
-        --study_config studies/icddps2/profile_predictor.toml \
+        --study_config path/to/study.toml \
         --case case.sciml-torax-gyrobohm.td_cmod.norm_dimensionless-fgw.freeze_True.geom_circular.targ_10.da_transfer \
-        --shot 1160920013 --timestep 264 \
+        --shot 206663 --timestep 264 \
         --prescribed '{"chi_bohm_multiplier": 2.0, "S_total": 1.0}'
 """
 
@@ -32,6 +32,10 @@ from transport_study.modules.profile_predictor.sciml_torax import (
 from transport_study.modules.torax_common import TRANSPORT_COEFFICIENT_NAMES
 from transport_study.orchestration.organize_data import add_volumetric_elongation
 from transport_study.plot_style import BACKGROUND_COLOR, TEXT_COLOR, style_axis
+from transport_study.profile_transfer.profile_study import ProfileStudy
+from transport_study.profile_transfer.restore_predictor import (
+    restore_profile_predictor,
+)
 from transport_study.signals import convert_to_working_units
 
 TITLE_FONTSIZE = 20
@@ -51,7 +55,7 @@ def valid_timesteps(shot_ds: xr.Dataset) -> np.ndarray:
     return np.flatnonzero(valid)
 
 
-def load_timeslice(device: str, shot: int, timestep: int) -> xr.Dataset:
+def _load_timeslice(device: str, shot: int, timestep: int) -> xr.Dataset:
     """One timeslice of a device store in working units, the inputs a profile predictor takes.
 
     Raises when the timeslice has NaN inputs or stale or all-NaN target profiles.
@@ -79,7 +83,7 @@ def load_timeslice(device: str, shot: int, timestep: int) -> xr.Dataset:
     return timeslice
 
 
-def plot_relaxation(
+def _plot_relaxation(
     steps: list[dict],
     coeffs: dict,
     timeslice: xr.Dataset,
@@ -188,18 +192,12 @@ def plot_torax_evolution(
             From the CLI pass a dict literal, e.g. --prescribed '{"S_total": 1.0}'.
         output_dir: Directory to save the figure in (default: current directory).
     """
-    # Function-level imports: profile_study imports this module through case_reports, a top-level import would cycle
-    from transport_study.profile_transfer.profile_study import ProfileStudy
-    from transport_study.profile_transfer.restore_predictor import (
-        restore_profile_predictor,
-    )
-
     study = ProfileStudy(study_config)
     profile_case = study.case_by_name(case)
     if profile_case.model_type not in ProfilePredictorSciMLTorax.TRANSPORT_MODELS:
         raise ValueError(f"Case {case} is not a torax case")
     transport_model = ProfilePredictorSciMLTorax.TRANSPORT_MODELS[profile_case.model_type]
-    timeslice = load_timeslice(device or config.target_device, shot, timestep)
+    timeslice = _load_timeslice(device or config.target_device, shot, timestep)
     time_s = float(timeslice["time"].values)
     train_config = study.make_train_config(profile_case)
     module = restore_profile_predictor(train_config)
@@ -211,7 +209,7 @@ def plot_torax_evolution(
 
     out_dir = Path(output_dir) if output_dir is not None else Path.cwd()
     plot_path = out_dir / f"torax_evolution_{case}_shot{shot}_ts{timestep}.png"
-    return plot_relaxation(
+    return _plot_relaxation(
         steps,
         coeffs,
         timeslice,

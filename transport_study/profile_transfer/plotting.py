@@ -161,9 +161,6 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
         logger.warning("No stage-resolved metrics available, skipping freeze shapes comparison figures")
         return
     out_dir = Path(figure_dir) / "comparison" / "freeze_shapes_comparison"
-    training_datasets = coord_values(metrics_ds, "training_data")
-    cmap = plt.colormaps["tab10"].resampled(max(len(training_datasets), 1))
-    td_colors = {td: cmap(i) for i, td in enumerate(training_datasets)}
     da_linestyles = {"none": ":", "weighted": "-", "addition": (0, (3, 1, 1, 1)), "transfer": "--", "transfer_pretrain": "-."}
 
     for model_type in coord_values(metrics_ds, "model_type"):
@@ -205,9 +202,9 @@ def freeze_shapes_comparison(metrics_ds: xr.Dataset, figure_dir: Path):
             unfrozen_shots = np.atleast_1d(unfrozen["num_target_shots"].values)
             shared = sorted(set(frozen_shots.tolist()) & set(unfrozen_shots.tolist()))
 
-            color = td_colors[td]
+            color = TD_COLORS.get(td, TEXT_COLOR)
             linestyle = da_linestyles.get(da, "-")
-            label = f"{td} / {DA_LABELS.get(da, da)}"
+            label = f"{TD_LABELS.get(td, td)} / {DA_LABELS.get(da, da)}"
             if len(norms) > 1:
                 label = f"{label} / {NORM_LABELS.get(dn, dn)}"
             if len(stats) > 1:

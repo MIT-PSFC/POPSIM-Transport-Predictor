@@ -23,13 +23,7 @@ class DataVisualization(DataVisualizationBase):
     # Variable pairs to plot per feature set and stat stage (organize_data.normalize_domain),
     # for the same sets and stages as in the power balance study
     VAR_GROUPS: ClassVar[dict[tuple[str, str], list[list[str]]]] = {
-        ("raw", "none"): [
-            ["ip_MA", "energy_mhd_MJ"],
-            ["geometric_axis_r", "minor_radius"],
-            ["n_e_line_average_1e20", "b_geo"],
-            ["triangularity_upper", "elongation_volumetric"],
-        ],
-        **stage_var_groups("engineering", _ENGINEERING_PAIRS, ("zscore-local", "impute-local", "coral")),
+        **stage_var_groups("engineering", _ENGINEERING_PAIRS, ("none", "zscore-local", "impute-local", "coral")),
         **stage_var_groups(
             "dimensionless-fgw",
             [*_SHARED_PAIRS, ("beta_t_percent", "greenwald_fraction")],

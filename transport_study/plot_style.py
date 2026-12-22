@@ -4,6 +4,16 @@ BACKGROUND_COLOR = "#2F2F2F"
 FACE_COLOR = "#1A1A1A"
 TEXT_COLOR = "white"
 
+# One color per device, the same in every figure.
+# Any two are at least 18 apart in OKLab x 100 under normal vision
+# and at least 11 apart under protanopia and deuteranopia (Machado et al. 2009)
+DEVICE_COLORS = {
+    "cmod": "#f7051c",
+    "d3d": "#538e70",
+    "mast": "#0667fb",
+    "tcv": "#e3a435",
+}
+
 # Font sizes of the study comparison figures and the case report pages
 LABEL_FONTSIZE = 11
 TICK_FONTSIZE = 9

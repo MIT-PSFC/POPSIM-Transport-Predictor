@@ -38,7 +38,7 @@ python -m transport_study.datasets.cli build --device d3d --store <d3d_internal.
 into `dataset_N`, and `--clean` deletes an earlier build first.
 The build needs neither popsim nor JAX.
 It writes `<data_assembly_dir>/<ds_name>/dataset_full/ds.zarr` (through `ds.partial.zarr` while incomplete, so a crashed run leaves no half store)
-and diagnostic plots next to it: per-shot time traces, profile heatmaps, and a summary PDF.
+and diagnostic plots next to it: per-shot profile heatmaps, and a summary PDF of the time traces.
 
 ## Test samples
 

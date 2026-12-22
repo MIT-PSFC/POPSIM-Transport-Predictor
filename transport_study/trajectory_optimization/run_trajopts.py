@@ -3,14 +3,10 @@ from pathlib import Path
 import fire
 import jax
 import jax.numpy as jnp
-import matplotlib
-import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 from loguru import logger
 from popsim.cfspopcon_jax.density_peaking import calc_effective_collisionality
-
-matplotlib.use("Agg")
 
 from transport_study.config import config
 from transport_study.datasets.d3d.d3d_dataset import INNER_WALL
@@ -32,10 +28,6 @@ from transport_study.trajectory_optimization.optimize import (
 )
 from transport_study.trajectory_optimization.predict_first import get_traj_shot_data
 from transport_study.trajectory_optimization.setup_data import make_augmented_dataset
-
-BACKGROUND_COLOR = "#2F2F2F"
-FACE_COLOR = "#1A1A1A"
-TEXT_COLOR = "white"
 
 MAX_NUM_TRAJ_TIMES = 6
 Z_EFF = 1.5  # Typical Zeff for DIII-D H-mode plasmas, matching trb.py
@@ -259,8 +251,7 @@ def compare_trajopts(
     working_dir_base: Path | str,
     profopt_models_dir: Path | str,
 ):
-    """For each profile module and each optimized trajectory case, compute the mean loss
-    and its components, then plot vs num_traj_times.
+    """Log the mean loss and its components for each profile module and each optimized trajectory case.
 
     Baseline (num_traj_times=0) uses the programmed waveform without any optimization.
     All comparisons are made on the same augmented dataset (100 perturbed trajectories
@@ -280,9 +271,6 @@ def compare_trajopts(
         debug=False,
     )
 
-    # metrics[profile_module][(num_traj_times, optimize_density)] = dict of scalars
-    all_metrics: dict[str, dict[tuple, dict]] = {}
-
     for profile_module in PROFILE_MODULES:
         logger.info(f"Evaluating {profile_module}")
         checkpoint_dir = _profile_module_to_checkpoint_dir(profile_module, profopt_models_dir)
@@ -299,138 +287,17 @@ def compare_trajopts(
             max_num_traj_times=MAX_NUM_TRAJ_TIMES,
         )
 
-        module_metrics: dict[tuple, dict] = {}
-
         # Baseline: programmed trajectory, no optimization
-        logger.info("  baseline")
-        module_metrics[(0, True)] = _compute_loss_metrics(ds_ref, profile_predictor, None)
-        module_metrics[(0, False)] = module_metrics[(0, True)]  # same baseline for both od flags
+        metrics_baseline = _compute_loss_metrics(ds_ref, profile_predictor, None)
+        logger.info(f"  baseline: {metrics_baseline}")
 
         for case in trajopt.cases:
             if not trajopt.output_path(case).exists():
                 logger.warning(f"  Skipping {case} — output not found")
                 continue
-            logger.info(f"  {case}")
             output_dir = trajopt.output_path(case).parent
-            module_metrics[(case.num_traj_times, case.optimize_density)] = _compute_loss_metrics(ds_ref, profile_predictor, output_dir)
-
-        all_metrics[profile_module] = module_metrics
-
-    _plot_comparison(all_metrics, working_dir_base)
-
-
-def _plot_comparison(all_metrics: dict, plot_dir: Path | str):
-    from matplotlib import gridspec
-    from matplotlib.lines import Line2D
-
-    loss_components = [
-        ("total", "Total loss", "Loss"),
-        ("peaking", "Pressure peaking factor", "P_max / P_avg"),
-        ("q_star", "Edge safety factor q*", "q*"),
-        ("fGW", "Greenwald fraction", "f_GW"),
-        ("nu_star", "Eff. collisionality nu*", "nu*"),
-    ]
-
-    colors = plt.colormaps["tab10"].resampled(len(PROFILE_MODULES))
-    module_colors = {m: colors(i) for i, m in enumerate(PROFILE_MODULES)}
-    linestyles = {True: "-", False: "--"}
-
-    n_metrics = len(loss_components)
-    fig = plt.figure(figsize=(5 * n_metrics + 3, 5))
-    fig.patch.set_facecolor(BACKGROUND_COLOR)
-    gs = gridspec.GridSpec(
-        1,
-        n_metrics + 1,
-        width_ratios=[5] * n_metrics + [2.5],
-        figure=fig,
-        wspace=0.35,
-    )
-    axes = [fig.add_subplot(gs[0, i]) for i in range(n_metrics)]
-    legend_ax = fig.add_subplot(gs[0, -1])
-
-    for ax, (key, title, ylabel) in zip(axes, loss_components, strict=True):
-        ax.set_facecolor(FACE_COLOR)
-        ax.set_title(title, color=TEXT_COLOR, fontsize=11)
-        ax.set_xlabel("num_traj_times\n(0 = programmed)", color=TEXT_COLOR)
-        ax.set_ylabel(ylabel, color=TEXT_COLOR)
-        ax.tick_params(colors=TEXT_COLOR)
-        for spine in ax.spines.values():
-            spine.set_edgecolor(TEXT_COLOR)
-
-        for profile_module, module_metrics in all_metrics.items():
-            color = module_colors[profile_module]
-            for optimize_density in [True, False]:
-                xs, ys = [], []
-                for (n, od), metrics in sorted(module_metrics.items()):
-                    if od == optimize_density or n == 0:
-                        if key in metrics:
-                            xs.append(n)
-                            ys.append(metrics[key])
-                if xs:
-                    ax.plot(
-                        xs,
-                        ys,
-                        color=color,
-                        linestyle=linestyles[optimize_density],
-                        marker="o",
-                        markersize=4,
-                        linewidth=1.5,
-                    )
-
-    # Dedicated legend panel — no axes decoration
-    legend_ax.set_facecolor(FACE_COLOR)
-    for spine in legend_ax.spines.values():
-        spine.set_visible(False)
-    legend_ax.set_xticks([])
-    legend_ax.set_yticks([])
-
-    # Color handles: one per profile module (shortened to model_type.training_data)
-    module_handles = [
-        Line2D(
-            [0],
-            [0],
-            color=module_colors[m],
-            linewidth=2,
-            label=".".join(m.split(".")[:2]),
-        )
-        for m in PROFILE_MODULES
-        if m in all_metrics
-    ]
-    # Line style handles: solid = density optimized, dashed = density fixed
-    style_handles = [
-        Line2D([0], [0], color="white", linewidth=2, linestyle="-", label="density opt."),
-        Line2D([0], [0], color="white", linewidth=2, linestyle="--", label="density fixed"),
-    ]
-
-    # Blank separator
-    spacer = Line2D([], [], color="none", label="")
-
-    legend_ax.legend(
-        handles=[*module_handles, spacer, *style_handles],
-        loc="center",
-        fontsize=8,
-        facecolor=BACKGROUND_COLOR,
-        edgecolor=TEXT_COLOR,
-        labelcolor=TEXT_COLOR,
-        framealpha=0.9,
-        title="Profile module",
-        title_fontsize=9,
-    )
-    legend_ax.get_legend().get_title().set_color(TEXT_COLOR)
-
-    fig.suptitle(
-        f"Trajectory optimization comparison - ref shot {config.ref_shot}",
-        color=TEXT_COLOR,
-        fontsize=13,
-    )
-    fig.tight_layout()
-
-    plot_dir = Path(plot_dir)
-    out_path = plot_dir / "comparison.png"
-    plot_dir.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_path, dpi=150, facecolor=fig.get_facecolor())
-    plt.close(fig)
-    logger.info(f"Saved comparison plot to {out_path}")
+            metrics_case = _compute_loss_metrics(ds_ref, profile_predictor, output_dir)
+            logger.info(f"  {case}: {metrics_case}")
 
 
 if __name__ == "__main__":

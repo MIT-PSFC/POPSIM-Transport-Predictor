@@ -26,13 +26,7 @@ class DataVisualization(DataVisualizationBase):
     # and so would those of impute-global.
     # The pairs of a fitted stage are slots of one feature set, whose joint vector the stage is fitted on
     VAR_GROUPS: ClassVar[dict[tuple[str, str], list[list[str]]]] = {
-        ("raw", "none"): [
-            ["ip_MA", "energy_mhd_MJ"],
-            ["geometric_axis_r", "minor_radius"],
-            ["n_e_line_average_1e20", "b_geo"],
-            ["power_additional_MW", "elongation_volumetric"],
-        ],
-        **stage_var_groups("engineering", _ENGINEERING_PAIRS, ("zscore-local", "impute-local", "coral")),
+        **stage_var_groups("engineering", _ENGINEERING_PAIRS, ("none", "zscore-local", "impute-local", "coral")),
         **stage_var_groups(
             "dimensionless-fgw",
             [*_SHARED_PAIRS, ("greenwald_fraction", "elongation_volumetric")],

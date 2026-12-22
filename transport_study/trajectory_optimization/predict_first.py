@@ -226,15 +226,15 @@ def run_preshot_prediction(  # noqa: PLR0915
     logger.info(f"Saved predicted profiles to {pred_path}")
 
     # Step 6: Plots with error bars over time
-    _plot_predictor_inputs(ds_aug, a_minor, kappa, delta_top, delta_bot, result_dir)
+    plot_predictor_inputs(ds_aug, a_minor, kappa, delta_top, delta_bot, result_dir)
     _plot_preshot_predictions(ds_pred, result_dir)
     if targ_shot is not None:
         _plot_trajectory_comparison(ds_ref, ds_targ, ref_shot, targ_shot, result_dir)
-        _plot_prediction_vs_measured(ds_pred, ds_targ, targ_shot, result_dir)
-        _make_profile_gif(ds_pred, ds_targ, targ_shot, result_dir)
+        plot_prediction_vs_measured(ds_pred, ds_targ, targ_shot, result_dir)
+        make_profile_gif(ds_pred, ds_targ, targ_shot, result_dir)
 
 
-def _plot_predictor_inputs(
+def plot_predictor_inputs(
     ds_aug: xr.Dataset,
     a_minor: np.ndarray,
     kappa: np.ndarray,
@@ -496,7 +496,7 @@ def _plot_trajectory_comparison(
 ):
     """Compare all 9 predictor inputs across ref (programmed), target (programmed), target (measured).
 
-    Mirrors the layout of _plot_predictor_inputs but overlays three time-traces per panel:
+    Mirrors the layout of plot_predictor_inputs but overlays three time-traces per panel:
       - cyan solid   : reference shot programmed trajectory
       - orange dashed: target shot programmed trajectory
       - green solid  : target shot actual measured signal
@@ -629,7 +629,7 @@ def _plot_trajectory_comparison(
     logger.info(f"Saved trajectory comparison plot to {plot_dir}")
 
 
-def _plot_prediction_vs_measured(
+def plot_prediction_vs_measured(
     ds_pred: xr.Dataset,
     ds_targ: xr.Dataset,
     targ_shot: int,
@@ -736,7 +736,7 @@ def _plot_prediction_vs_measured(
     logger.info(f"Saved prediction vs measured plot to {plot_dir}")
 
 
-def _make_profile_gif(  # noqa: PLR0915
+def make_profile_gif(  # noqa: PLR0915
     ds_pred: xr.Dataset,
     ds_targ: xr.Dataset,
     targ_shot: int,

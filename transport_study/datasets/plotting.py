@@ -70,22 +70,6 @@ def variable_stats(ds: xr.Dataset) -> dict[str, dict[str, float]]:
     return stats
 
 
-def ds_profile_time_plot(
-    ds: str | xr.Dataset,
-    fig_dir: Path | str,
-    num_shots: int | None = None,
-    title: str = "Profile dataset Time Traces",
-):
-    """One PNG per shot, the first num_shots shots or every one, of the time-trace page of ds_summary_report."""
-    ds = _working_unit_dataset(ds)
-    Path(fig_dir).mkdir(parents=True, exist_ok=True)
-    all_ylims = _summary_ylims(ds)
-    for shot in ds["shot"].data[:num_shots]:
-        fig = _shot_summary_page(ds.sel(shot=shot), shot, title, all_ylims)
-        fig.savefig(Path(fig_dir) / f"{shot}_trace.png")
-        plt.close(fig)
-
-
 def ds_profile_plot(
     ds: str | xr.Dataset,
     fig_dir: Path | str,
