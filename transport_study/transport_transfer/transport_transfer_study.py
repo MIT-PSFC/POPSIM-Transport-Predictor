@@ -346,7 +346,7 @@ class TransportStudy(TimeDependentStudy):
             # with the profile study's fallbacks for cases run without a tuned config.
             # The chi validation loss reads no delta
             "huber_delta": 1.0,
-            "gradient_weight": 0.1,
+            "gradient_weight": 0.2,
             "huber_delta_grad": 3.0,
             # Charged per diverged (non-finite) fresh timeslice in validation, sized to swamp ordinary loss differences
             # so a diverged trial cannot win the sweep.

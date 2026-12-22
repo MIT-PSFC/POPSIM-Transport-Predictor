@@ -9,11 +9,14 @@ import xarray as xr
 import xarray_jax
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
-from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
+from transport_study import EPISODE_DIM, RADIAL_DIM, TIME_COORD, TIME_DIM
 from transport_study.modules.trb_utils import (
+    CHI_ERROR_VARS,
     DIVERGED_PROFILE_LIMIT,
     DIVERGED_SCALAR_LIMIT,
+    GRAD_RHO_MAX,
     TimeAveragedLoss,
+    chi_sigma_floors_of,
     mask_to_largest_contiguous_segment,
     replace_diverged_profiles,
     scalar_study_results,
@@ -143,3 +146,22 @@ def test_time_averaged_loss_is_the_mean_over_fresh_time():
     steps_stale_worse = np.where(fresh == 1.0, step_error, 5.0)
     assert float(loss_fn(*_episode(steps_stale_worse, fresh))) == pytest.approx(step_error)
     assert float(loss_fn(*_episode(steps_stale_worse, np.zeros(400)))) == 0.0
+
+
+def test_gradient_error_bars_beyond_rho_cut_never_reach_their_floor():
+    """Tight error bars beyond GRAD_RHO_MAX leave the floor of the gradients at its core value and lower that of the values"""
+    rho = np.linspace(0.0, 1.0, 51)
+    core_sigma, edge_sigma = 0.1, 0.001
+    sigma = np.where(rho <= GRAD_RHO_MAX, core_sigma, edge_sigma)
+    signals = {}
+    for channel, error_vars in CHI_ERROR_VARS.items():
+        signals[channel] = 1.0 - 0.5 * rho**2
+        signals |= dict.fromkeys(error_vars, sigma)
+    data_vars = {name: ((EPISODE_DIM, TIME_DIM, RADIAL_DIM), np.tile(values, (2, 3, 1))) for name, values in signals.items()}
+    ds = xr.Dataset(data_vars, coords={RADIAL_DIM: rho})
+
+    floors = chi_sigma_floors_of([ds], "test device")
+
+    for value_error_var, gradient_error_var in CHI_ERROR_VARS.values():
+        assert floors[gradient_error_var] == pytest.approx(core_sigma)
+        assert floors[value_error_var] == pytest.approx(edge_sigma)

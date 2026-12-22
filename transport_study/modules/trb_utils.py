@@ -50,9 +50,10 @@ PROFILE_SCALE_FLOOR = 1e-2
 CHI_SIGMA_FLOOR_PERCENTILE = 5.0
 # The profile training loss (huber_profile_loss, the huber of chi) is multiplied by this, so an untrained network scores about 1.
 # Measured untrained and before the scale on the shots of the three source devices and 10 DIII-D shots:
-# dd-mlp 94, sciml-shape-pca 71, sciml-shape-kmeans 56, dd-randomfeature 122, and sciml-torax-gyrobohm 38
+# dd-mlp 113, sciml-shape-pca 73, sciml-shape-kmeans 58, dd-randomfeature 165, and sciml-torax-gyrobohm 39
 CHI_TRAINING_LOSS_SCALE = 0.01
-# Profile gradients count below this rho, in the training losses, the validation chi and the analysis chi alike.
+# Profile gradients count below this rho, in the training losses, the validation chi, the analysis chi,
+# and the floors of the gradient error bars alike.
 # Beyond it the GP fits extrapolate into the pedestal and scrape-off layer, where the measured gradients are unreliable
 GRAD_RHO_MAX = 0.9
 # Floor added to |target| in the relative error of the scalar study results, in the signal's units.
@@ -277,14 +278,20 @@ def chi_sigma_floors_of(datasets: list[xr.Dataset], label: str) -> dict[str, flo
     """The peak-normalized error-bar floor of every CHI_ERROR_VARS variable over one device's fresh profiles in datasets.
 
     The CHI_SIGMA_FLOOR_PERCENTILE-th percentile of the positive normalized error bars, a property of the fits rather than of any case.
+    The error bars of the gradients are those every chi divides by: averaged to the rho midpoints, below GRAD_RHO_MAX alone.
     label names the data in the log and in the error.
     """
     sigma_positive_by_var = defaultdict(list)
     for ds in datasets:
-        for channel, error_vars in CHI_ERROR_VARS.items():
+        rho = jnp.asarray(ds[RADIAL_DIM].values)
+        rho_mid = np.asarray(to_mid(rho))
+        for channel, (value_error_var, gradient_error_var) in CHI_ERROR_VARS.items():
             scale = np.asarray(peak_scale(ds[channel].transpose(..., RADIAL_DIM).values))
-            for var in error_vars:
-                sigma = (ds[var].transpose(..., RADIAL_DIM).values / scale).ravel()
+            value_sigma = ds[value_error_var].transpose(..., RADIAL_DIM).values / scale
+            gradient_error = jnp.asarray(ds[gradient_error_var].transpose(..., RADIAL_DIM).values)
+            gradient_sigma = np.asarray(to_mid(gradient_error)) / scale
+            gradient_sigma_counted = gradient_sigma[..., rho_mid < GRAD_RHO_MAX]
+            for var, sigma in ((value_error_var, value_sigma), (gradient_error_var, gradient_sigma_counted)):
                 sigma_positive_by_var[var].append(sigma[np.isfinite(sigma) & (sigma > 0)])
     floors = {}
     for error_vars in CHI_ERROR_VARS.values():
