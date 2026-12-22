@@ -97,11 +97,11 @@ REQUIRED_SIGNALS_POWER_BALANCE = [
 
 
 # Profile channels and the gradient and error-bar companions every device store carries.
-# For each base signal <v> the companions are <v>_gradient, <v>_error and <v>_gradient_error,
-# the GP fit's (C-Mod, MAST, TCV) or IDA's (DIII-D) 1-sigma uncertainties.
+# For each base signal <v> the companions are <v>_gradient, <v>_latent_error, and <v>_gradient_error,
+# the 1-sigma uncertainties of the profile and of its gradient from the GP fits (C-Mod, MAST, TCV) or from IDA (DIII-D).
 PROFILE_BASE_SIGNALS = ["t_e_keV", "n_e_1e20"]
 PROFILE_GRAD_SIGNALS = [f"{v}_gradient" for v in PROFILE_BASE_SIGNALS]
-PROFILE_ERROR_SIGNALS = [f"{v}_error" for v in PROFILE_BASE_SIGNALS] + [f"{v}_gradient_error" for v in PROFILE_BASE_SIGNALS]
+PROFILE_ERROR_SIGNALS = [f"{v}_latent_error" for v in PROFILE_BASE_SIGNALS] + [f"{v}_gradient_error" for v in PROFILE_BASE_SIGNALS]
 
 # Unit-integral profile shapes to_rho_grid adds, one per PROFILE_BASE_SIGNALS entry,
 # the sciml-shape families fit their shape basis on them

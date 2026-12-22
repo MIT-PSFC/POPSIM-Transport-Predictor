@@ -64,7 +64,9 @@ parameters:
         distribution: log_uniform_values
         min: 0.1
         max: 10.0
-      # Trained models sat near 1 error bar on the values and 3-4 on the gradients, so the gradient term has its own delta
+      # The gradient residuals are counted in the error bars of the gradient, so they have their own delta.
+      # The median residual of a trained profile model on held-out source shots is 1 to 4 error bars on the values
+      # and 1 to 2 on the gradients
       huber_delta_grad:
         distribution: log_uniform_values
         min: 0.3

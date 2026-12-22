@@ -350,7 +350,8 @@ class TransportStudy(TimeDependentStudy):
             "huber_delta_grad": 3.0,
             # Charged per diverged (non-finite) fresh timeslice in validation, sized to swamp ordinary loss differences
             # so a diverged trial cannot win the sweep.
-            # The validation chi is ~1 per fresh timeslice, so one diverged timeslice in a thousand adds ~10 to it.
+            # One diverged timeslice in a thousand adds 10 to the validation chi,
+            # about the chi of a trained profile model on held-out source shots.
             # Training has no penalty, popsim masks a diverged sample out of its step
             "divergence_penalty_val": 1e4,
             # Anchor terms keeping the sciml-taue-shape submodule predictions close to

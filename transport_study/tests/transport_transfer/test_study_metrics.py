@@ -149,7 +149,7 @@ def test_persistence_scores_zero_at_start_and_profile_change_after():
     gradient_integral = np.trapezoid((rho_mid < GRAD_RHO_MAX) * 0.5, x=rho_mid)
     for sample_position, device in enumerate(DEVICES):
         floors = LOSS_CONFIG["chi_sigma_floors"][device]
-        value_chi = value_integral * (1.0 / floors["n_e_1e20_error"] + 1.0 / floors["t_e_keV_error"])
+        value_chi = value_integral * (1.0 / floors["n_e_1e20_latent_error"] + 1.0 / floors["t_e_keV_latent_error"])
         gradient_chi = gradient_integral * (1.0 / floors["n_e_1e20_gradient_error"] + 1.0 / floors["t_e_keV_gradient_error"])
         expected = missing_fraction * (value_chi + LOSS_CONFIG["gradient_weight"] * gradient_chi)
         np.testing.assert_allclose(scores[sample_position], expected, rtol=1e-5, atol=1e-9)

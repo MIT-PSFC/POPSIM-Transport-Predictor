@@ -112,7 +112,7 @@ def _pred_and_targ(ne_pred, te_pred, ne_targ, te_targ, **targ_overrides):
         profile = targ_values[channel]
         targ_values[f"{channel}_gradient"] = np.gradient(profile, RHO, edge_order=2)
         sigma = np.full_like(RHO, SIGMA_FRAC * np.max(np.abs(profile)))
-        targ_values[f"{channel}_error"] = sigma
+        targ_values[f"{channel}_latent_error"] = sigma
         targ_values[f"{channel}_gradient_error"] = sigma
     targ_values.update(targ_overrides)
     targ = {name: _profile_da(values) for name, values in targ_values.items()}
@@ -302,7 +302,7 @@ def test_chi_counts_the_residual_in_error_bars():
 
     pred, targ = _pred_and_targ(ne + ne_sigma, te - te_sigma, ne, te)
     _, targ_wide_bars = _pred_and_targ(
-        ne, te, ne, te, n_e_1e20_error=np.full_like(RHO, 10 * ne_sigma), t_e_keV_error=np.full_like(RHO, 10 * te_sigma)
+        ne, te, ne, te, n_e_1e20_latent_error=np.full_like(RHO, 10 * ne_sigma), t_e_keV_latent_error=np.full_like(RHO, 10 * te_sigma)
     )
     loss_tight_bars = float(train_loss(pred, targ))
     loss_wide_bars = float(train_loss(pred, targ_wide_bars))
@@ -336,7 +336,7 @@ def test_chi_floor_caps_tight_error_bars():
     te = 3.0 * (1 - RHO**2)
     floor = 0.02
     offset = 0.01  # Normalized by the 1.5 / 3.0 peaks, 0.0067 and 0.0033 fractional
-    tight = {var: np.full_like(RHO, 1e-6) for var in ("n_e_1e20_error", "t_e_keV_error")}
+    tight = {var: np.full_like(RHO, 1e-6) for var in ("n_e_1e20_latent_error", "t_e_keV_latent_error")}
     pred, targ = _pred_and_targ(ne + offset, te + offset, ne, te, **tight)
 
     val_loss = ProfilePredictorTRB.get_val_loss_fn(_val_config(floor=floor))
@@ -429,8 +429,8 @@ def test_loss_on_prepared_sample_dataset():
 
     ne = ts["n_e_1e20"].values
     te = ts["t_e_keV"].values
-    ne_sigma = ts["n_e_1e20_error"].values
-    te_sigma = ts["t_e_keV_error"].values
+    ne_sigma = ts["n_e_1e20_latent_error"].values
+    te_sigma = ts["t_e_keV_latent_error"].values
     extras = {var: ts[var].values for var in PROFILE_TARGET_VARS if var not in ("n_e_1e20", "t_e_keV")}
 
     floors = {device: chi_sigma_floors(device) for device in config.dataset_paths}

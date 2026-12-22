@@ -93,8 +93,8 @@ def _profile_targets(dims: tuple[str, ...], n_rows: int | None = None, grad_offs
     profiles = {
         "n_e_1e20": NE_TARG,
         "t_e_keV": TE_TARG,
-        "n_e_1e20_error": _error_bars(NE_TARG),
-        "t_e_keV_error": _error_bars(TE_TARG),
+        "n_e_1e20_latent_error": _error_bars(NE_TARG),
+        "t_e_keV_latent_error": _error_bars(TE_TARG),
         "n_e_1e20_gradient": NE_GRAD + grad_offset,
         "t_e_keV_gradient": TE_GRAD + grad_offset,
         "n_e_1e20_gradient_error": _error_bars(NE_GRAD),

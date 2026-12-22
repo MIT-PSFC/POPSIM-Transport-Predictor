@@ -293,11 +293,13 @@ class ProfileStudy(Study):
             # Profile gradient mismatch counts too, stability predictions depend on dTe/drho and dne/drho.
             # Weighs the gradient term in training and in the chi validation loss alike
             "gradient_weight": 0.1,
-            # Trained models sat near 1 error bar on the values and 3-4 on the gradients, so the gradients get their own delta
+            # The gradient residuals are counted in the error bars of the gradient, so they have their own delta.
+            # The median residual of a trained model on held-out source shots is 1 to 4 error bars on the values
+            # and 1 to 2 on the gradients
             "huber_delta_grad": 3.0,
             # Charged per diverged (non-finite) validation sample, sized to swamp ordinary loss differences
             # so a diverged trial cannot win the sweep.
-            # The chi is ~1 per sample, so one diverged sample in a thousand adds ~10 to it, the transport study's scale.
+            # The chi of a trained model is 4 to 11 per sample on held-out source shots, so one diverged sample in a thousand about doubles it.
             # Training has no penalty, popsim masks a diverged sample out of its step
             "divergence_penalty_val": 1e4,
         }

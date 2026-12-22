@@ -108,7 +108,7 @@ def _timeslice_panel(
     for col, var in enumerate(PANEL_VARS):
         targ = shot_res[f"{var}_targ"].values
         pred = shot_res[f"{var}_pred"].values
-        err = shot_eval[f"{var}_error"].values
+        err = shot_eval[f"{var}_latent_error"].values
         grad_targ = shot_eval[f"{var}_gradient"].values
         grad_err = shot_eval[f"{var}_gradient_error"].values
         grad_targ_mid = 0.5 * (grad_targ[:-1] + grad_targ[1:])
@@ -174,7 +174,7 @@ def _shot_ylims(result_ds: xr.Dataset, ts_metrics: CaseTimesliceMetrics, record_
     for var in PANEL_VARS:
         targ = shot_res[f"{var}_targ"].transpose(TIME_DIM, RADIAL_DIM).values[res_idxs]
         pred = shot_res[f"{var}_pred"].transpose(TIME_DIM, RADIAL_DIM).values[res_idxs]
-        err = shot_eval[f"{var}_error"].transpose(TIME_DIM, RADIAL_DIM).values[eval_idxs]
+        err = shot_eval[f"{var}_latent_error"].transpose(TIME_DIM, RADIAL_DIM).values[eval_idxs]
         grad_targ = shot_eval[f"{var}_gradient"].transpose(TIME_DIM, RADIAL_DIM).values[eval_idxs]
         grad_err = shot_eval[f"{var}_gradient_error"].transpose(TIME_DIM, RADIAL_DIM).values[eval_idxs]
         # Measured gradients live on the full rho grid, average to the rho

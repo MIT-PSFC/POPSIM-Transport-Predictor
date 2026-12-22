@@ -44,13 +44,13 @@ CHECKPOINT_FORMAT: CheckpointFormat = "minimal"
 # it only guards degenerate targets from blowing up the 1/scale division
 PROFILE_SCALE_FLOOR = 1e-2
 
-# Chi is the profile residual in units of the GP-fit error bar.
+# Chi is the profile residual in units of the error bar of the fitted profile (CHI_ERROR_VARS).
 # Each error bar is floored at this percentile of its own peak-normalized distribution per device,
 # so a single overconfident fit point cannot carry unbounded weight
 CHI_SIGMA_FLOOR_PERCENTILE = 5.0
 # The profile training loss (huber_profile_loss, the huber of chi) is multiplied by this, so an untrained network scores about 1.
-# Measured untrained on the hs2 profile hyperparam cases:
-# dd-mlp 73, sciml-shape-pca 23, sciml-shape-kmeans 16, dd-randomfeature 272, sciml-torax-gyrobohm 7.6.
+# Measured untrained and before the scale on the shots of the three source devices and 10 DIII-D shots:
+# dd-mlp 94, sciml-shape-pca 71, sciml-shape-kmeans 56, dd-randomfeature 122, and sciml-torax-gyrobohm 38
 CHI_TRAINING_LOSS_SCALE = 0.01
 # Profile gradients count below this rho, in the training losses, the validation chi and the analysis chi alike.
 # Beyond it the GP fits extrapolate into the pedestal and scrape-off layer, where the measured gradients are unreliable
@@ -64,10 +64,13 @@ SCALAR_REL_ERROR_FLOORS = {
     "power_radiated_MW": 0.1,
 }
 
-# Profile channel -> (value error bar, gradient error bar) chi divides by
+# Profile channel -> (value error bar, gradient error bar) chi divides by.
+# Both are the uncertainty of the fitted profile, the target of the losses.
+# The _error of a store is that of a new measurement on C-Mod, MAST, and TCV, 2 to 4 times larger,
+# while the IDA fits of DIII-D hold the uncertainty of the profile in both
 CHI_ERROR_VARS = {
-    "n_e_1e20": ("n_e_1e20_error", "n_e_1e20_gradient_error"),
-    "t_e_keV": ("t_e_keV_error", "t_e_keV_gradient_error"),
+    "n_e_1e20": ("n_e_1e20_latent_error", "n_e_1e20_gradient_error"),
+    "t_e_keV": ("t_e_keV_latent_error", "t_e_keV_gradient_error"),
 }
 
 # Signals of the equilibrium reconstruction, which the stores hold between reconstructions,
