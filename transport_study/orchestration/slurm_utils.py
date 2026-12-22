@@ -640,13 +640,18 @@ def count_idle_gpus(partition: str | None = None, buffer_gpus: int | None = None
 
 
 def count_pending_jobs(partition: str | None = None) -> int | None:
-    """This user's pending jobs on the partition, None if squeue fails."""
+    """Pending jobs of this user that wait for room on the partition, None if squeue fails.
+
+    A job held by a dependency waits for another job, not for room,
+    such as the successor every running orchestrator keeps in the queue (orchestrator.sh).
+    """
     if partition is None:
         partition = config.partition
-    stdout = _slurm_stdout(["squeue", "-p", partition, "-u", getpass.getuser(), "--state=PENDING", "--noheader"])
+    stdout = _slurm_stdout(["squeue", "-p", partition, "-u", getpass.getuser(), "--state=PENDING", "--noheader", "-o", "%r"])
     if stdout is None:
         return None
-    return _count_lines(stdout)
+    pending_reasons = [line.strip() for line in stdout.splitlines() if line.strip()]
+    return sum(reason != "Dependency" for reason in pending_reasons)
 
 
 def open_gpu_slots(partition: str | None = None, buffer_gpus: int | None = None) -> int:
