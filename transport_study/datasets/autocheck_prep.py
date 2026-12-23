@@ -31,6 +31,8 @@ EXCLUDED_VARS = (
     "fresh_equilibrium",
     "t_e_error",
     "n_e_error",
+    "t_e_latent_error",
+    "n_e_latent_error",
     "t_e_gradient_error",
     "n_e_gradient_error",
 )
