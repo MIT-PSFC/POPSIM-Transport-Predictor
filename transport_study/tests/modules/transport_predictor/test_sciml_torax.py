@@ -196,6 +196,11 @@ def test_torax_step_gradients_finite(transport_model):
         assert any(bool(jnp.any(leaf != 0.0)) for leaf in leaves), name
 
 
+def _with_zero_transport_output(module):
+    """Zero the last layer of the transport network, so the TORAX transport model runs on its reference coefficients"""
+    return eqx.tree_at(lambda m: (m.nn_transport.layers[-1].weight, m.nn_transport.layers[-1].bias), module, replace_fn=jnp.zeros_like)
+
+
 @pytest.mark.slow
 def test_torax_one_ms_step_matches_fine_substeps():
     """Twenty carried 1 ms gyrobohm steps match two hundred converged 0.1 ms substeps.
@@ -213,11 +218,7 @@ def test_torax_one_ms_step_matches_fine_substeps():
         torax_config["time_step_calculator"].update({"t_final": sim_dt, "dt": sim_dt, "min_dt": sim_dt / 10})
         torax_config["solver"].update(solver_overrides)
         module = small_torax("gyrobohm", torax_config=torax_config, sim_dt=sim_dt)
-        module = eqx.tree_at(
-            lambda m: (m.nn_transport.layers[-1].weight, m.nn_transport.layers[-1].bias),
-            module,
-            replace_fn=jnp.zeros_like,
-        )
+        module = _with_zero_transport_output(module)
         inputs = make_inputs()
         state = module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
         # jax.jit flattens the TORAX state to its leaves, eqx.filter_jit would split it into halves TORAX rejects
@@ -233,6 +234,40 @@ def test_torax_one_ms_step_matches_fine_substeps():
     ne_error = np.sqrt(np.mean((ne_coarse - ne_fine) ** 2)) / np.abs(ne_fine).max()
     assert te_error < 0.02
     assert ne_error < 0.02
+
+
+@pytest.mark.slow
+def test_gyrobohm_rollout_damps_fine_wiggles():
+    """Roll out gyrobohm from a Te with a 2 percent wiggle over four grid points and check that the wiggle decays
+
+    The gyrobohm diffusivities rise with the profile gradients, and each fixed-point iteration takes them from its last guess.
+    The smoothing of the diffusivities over rho lets the wiggle decay to less than a thousandth of its size within ten steps.
+    Without that smoothing about a tenth of it is left.
+    """
+    module_drawn = small_torax("gyrobohm")
+    module = _with_zero_transport_output(module_drawn)
+    inputs = make_inputs()
+    advance = jax.jit(lambda state: module(state, inputs)[0])
+    # A wiggle that alternates from point to point would cancel in the interpolation onto the TORAX cells
+    wiggle_signs = np.array([1.0, 1.0, -1.0, -1.0])
+    wiggle_factors = 1.0 + 0.02 * np.resize(wiggle_signs, N_RHO)
+
+    def first_and_last_te(te_initial: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        state = module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(te_initial))
+        te_first = np.asarray(state.sim_state.core_profiles.kinetic.T_e.value)
+        for _ in range(10):
+            state = advance(state)
+        te_last = np.asarray(state.sim_state.core_profiles.kinetic.T_e.value)
+        return te_first, te_last
+
+    te_wiggly_initial = TE0 * wiggle_factors
+    te_first_smooth, te_last_smooth = first_and_last_te(TE0)
+    te_first_wiggly, te_last_wiggly = first_and_last_te(te_wiggly_initial)
+    curvature_first = np.diff(te_first_wiggly - te_first_smooth, n=2)
+    curvature_last = np.diff(te_last_wiggly - te_last_smooth, n=2)
+    curvature_first_max = np.abs(curvature_first).max()
+    curvature_last_max = np.abs(curvature_last).max()
+    assert curvature_last_max < 1e-3 * curvature_first_max
 
 
 def test_torax_absorption_fraction_nn(torax_module):

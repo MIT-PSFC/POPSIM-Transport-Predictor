@@ -12,15 +12,28 @@ from transport_study.modules.profile_predictor.train_configs import (
 # Solver per transport model, replacing the solver of the profile relaxation.
 # Without a fixed-point iteration the transient n_e is taken at the old state,
 # so the step solves n dT/dt instead of d(nT)/dt and loses -T dn/dt at any dt.
-# One iteration puts the 1 ms step within 2 percent of a converged reference on all four devices.
 # Pereverzev at the TORAX defaults damps shape changes by ~dt chi / a^2,
 # up to 40 percent in ne over 100 ms on C-Mod and TCV, so the smooth models run without it.
 # QLKNN is stiff enough that its iterations need Pereverzev to stay bounded.
 # Each iteration costs about one more full step, and a second one barely helps QLKNN.
+# The diffusivities of gyrobohm rise with the profile gradients and each iteration takes them from its last guess,
+# so where they rise steeply every iteration on the raw diffusivities amplifies cell-to-cell wiggles,
+# and the gradient of a rollout can explode.
+# With the smoothing of TRANSPORT_BLOCK_UPDATES the wiggles decay,
+# and the second iteration brings the profiles of a 200 ms rollout within 4 percent of a converged reference.
 TRANSPORT_SOLVER_BLOCKS = {
     "constant": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 1},
-    "gyrobohm": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 1},
+    "gyrobohm": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 2},
     "qlknn": {"use_pereverzev": True, "use_fixed_point": True, "n_fixed_point_iterations": 1},
+}
+
+# Entries of the TORAX transport block that differ from those of the profile relaxation.
+# smoothing_width is the half width at half maximum [rho_norm] of the Gaussian
+# TORAX smooths the diffusivities and the density pinch with
+TRANSPORT_BLOCK_UPDATES = {
+    "constant": {},
+    "gyrobohm": {"smoothing_width": 0.06},
+    "qlknn": {},
 }
 
 
@@ -43,6 +56,7 @@ def make_transport_torax_config(transport_model: str) -> dict:
         raise ValueError(f"Unknown transport model '{transport_model}', valid: {sorted(TORAX_TRANSPORT_BLOCKS)}")
     torax_config = copy.deepcopy(TORAX_CONFIG_BASE)
     torax_config["transport"] = copy.deepcopy(TORAX_TRANSPORT_BLOCKS[transport_model])
+    torax_config["transport"].update(TRANSPORT_BLOCK_UPDATES[transport_model])
     torax_config["solver"].update(TRANSPORT_SOLVER_BLOCKS[transport_model])
     # Neoclassical chi, D and V including the Ware pinch
     torax_config["neoclassical"]["transport"] = {"model_name": "angioni_sauter"}

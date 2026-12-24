@@ -98,9 +98,8 @@ def test_solver_step_calls_replacements(monkeypatch):
     trace_step = jax.make_jaxpr(lambda state: step_fn(state, post_processed)[0])
     step_jaxpr = trace_step(sim_state)
 
-    # One solve of T_i, T_e, and n_e per fixed-point iteration beside the first pass, each traced apart
-    n_passes = 1 + torax_config["solver"]["n_fixed_point_iterations"]
-    assert solve_shapes == [(len(face_centers) - 1, 3)] * n_passes
+    # One solve of T_i, T_e, and n_e in the first pass and one in the first iteration, whose trace later iterations reuse
+    assert solve_shapes == [(len(face_centers) - 1, 3)] * 2
     # A jitted function would be a named call within the step
     step_text = str(step_jaxpr)
     for function_name in ("theta_method_matrix_equation", "calculate_all_transport_coeffs", "finalize_outputs"):
