@@ -31,9 +31,11 @@ from transport_study.modules.profile_predictor.train_configs import (
     relaxation_time_step_calculator,
 )
 from transport_study.modules.torax_common import (
+    N_EDGE_OUTPUTS,
     TAU_REF_S,
     TORAX_MODEL_LABELS,
     TORAX_TRANSPORT_MODELS,
+    TRANSPORT_COEFFICIENT_NAMES,
     advance_clamped_step,
     bound_edge_coefficients,
     bound_source_coefficients,
@@ -104,13 +106,14 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         n_features = network_input_count("profile", model_init_config["data_normalization"])
-        return torax_networks_parameter_count(
-            n_features,
-            cls.TRANSPORT_MODELS[model_type],
-            len(SOURCE_COEFFICIENT_NAMES),
-            model_init_config["nn_width"],
-            model_init_config["nn_depth"],
-        )
+        output_sizes = cls.network_output_sizes(model_type)
+        return torax_networks_parameter_count(n_features, output_sizes, model_init_config["nn_width"], model_init_config["nn_depth"])
+
+    @classmethod
+    def network_output_sizes(cls, model_type: str) -> tuple[int, int, int]:
+        """Return the output counts of the transport, sources, and edge networks"""
+        transport_model = cls.TRANSPORT_MODELS[model_type]
+        return len(TRANSPORT_COEFFICIENT_NAMES[transport_model]), len(SOURCE_COEFFICIENT_NAMES), N_EDGE_OUTPUTS
 
     @classmethod
     def init(
@@ -126,8 +129,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
         nn_transport, nn_sources, nn_edge = make_torax_networks(
             normalizer.n_features,
-            transport_model,
-            len(SOURCE_COEFFICIENT_NAMES),
+            cls.network_output_sizes(model_type),
             model_init_config["nn_width"],
             model_init_config["nn_depth"],
             prng_key,

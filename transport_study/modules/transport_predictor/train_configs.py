@@ -16,14 +16,13 @@ from transport_study.modules.profile_predictor.train_configs import (
 # up to 40 percent in ne over 100 ms on C-Mod and TCV, so the smooth models run without it.
 # QLKNN is stiff enough that its iterations need Pereverzev to stay bounded.
 # Each iteration costs about one more full step, and a second one barely helps QLKNN.
-# The diffusivities of gyrobohm rise with the profile gradients and each iteration takes them from its last guess,
-# so where they rise steeply every iteration on the raw diffusivities amplifies cell-to-cell wiggles,
-# and the gradient of a rollout can explode.
-# With the smoothing of TRANSPORT_BLOCK_UPDATES the wiggles decay,
-# and the second iteration brings the profiles of a 200 ms rollout within 4 percent of a converged reference.
+# The diffusivities of gyrobohm rise with the profile gradients and an iteration takes them from its last guess,
+# so where they rise steeply it can amplify cell-to-cell wiggles until the gradient of a rollout explodes.
+# Two things damp the wiggles, the guess whose temperatures take a share of their update (torax_overrides.TEMPERATURE_GUESS_SHARE)
+# and the smoothing of TRANSPORT_BLOCK_UPDATES.
 TRANSPORT_SOLVER_BLOCKS = {
     "constant": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 1},
-    "gyrobohm": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 2},
+    "gyrobohm": {"use_pereverzev": False, "use_fixed_point": True, "n_fixed_point_iterations": 1},
     "qlknn": {"use_pereverzev": True, "use_fixed_point": True, "n_fixed_point_iterations": 1},
 }
 
@@ -35,6 +34,11 @@ TRANSPORT_BLOCK_UPDATES = {
     "gyrobohm": {"smoothing_width": 0.06},
     "qlknn": {},
 }
+
+# The scaling laws of TransportPredictorSciMLToraxGyroBohm set the temperature at this pedestal top [rho_norm]
+PEDESTAL_TOP_RHO_NORM = 0.9
+# Decay length [rho_norm] of the edge fueling of gyrobohm, whose density control needs more than a thin edge layer to act on
+GYROBOHM_PUFF_DECAY_LENGTH = 0.1
 
 
 def make_transport_torax_config(transport_model: str) -> dict:
@@ -58,6 +62,16 @@ def make_transport_torax_config(transport_model: str) -> dict:
     torax_config["transport"] = copy.deepcopy(TORAX_TRANSPORT_BLOCKS[transport_model])
     torax_config["transport"].update(TRANSPORT_BLOCK_UPDATES[transport_model])
     torax_config["solver"].update(TRANSPORT_SOLVER_BLOCKS[transport_model])
+    if transport_model == "gyrobohm":
+        # Pins T_e and T_i at the cell nearest to the pedestal top, to values every provider overrides
+        torax_config["pedestal"] = {
+            "structure_model": {
+                "model_name": "set_T_top_n_top",
+                "rho_norm_top": PEDESTAL_TOP_RHO_NORM,
+                "pedestal_profile_form": "set_at_top",
+            }
+        }
+        torax_config["sources"]["gas_puff"]["puff_decay_length"] = GYROBOHM_PUFF_DECAY_LENGTH
     # Neoclassical chi, D and V including the Ware pinch
     torax_config["neoclassical"]["transport"] = {"model_name": "angioni_sauter"}
     torax_config["numerics"]["evolve_current"] = False

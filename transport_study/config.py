@@ -153,7 +153,7 @@ class StudyConfig(BaseModel):
     # Gradient guard of every run (popsim clip_by_running_norm).
     # The limit is grad_clip_ratio times the median global norm of the last grad_clip_window_steps gradients.
     # A gradient above the limit is rescaled onto it, once grad_clip_min_norms norms are recorded
-    grad_clip_ratio: float = Field(default=10.0, gt=1)
+    grad_clip_ratio: float = Field(default=5.0, gt=1)
     grad_clip_window_steps: int = Field(default=50, ge=1)
     grad_clip_min_norms: int = Field(default=10, ge=1)
     # Warmup of every run (trb_utils.make_exponential_adamw).

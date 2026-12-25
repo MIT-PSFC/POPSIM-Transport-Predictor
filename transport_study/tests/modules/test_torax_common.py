@@ -653,13 +653,13 @@ def test_miller_geometry_reaches_solver_without_circular_q_correction():
     assert np.all(np.isfinite(state.core_profiles.poloidal_flux.q_face))
 
 
-@pytest.mark.parametrize("transport_model", sorted(TRANSPORT_COEFFICIENT_NAMES))
-def test_torax_network_count_equals_built_networks(transport_model):
-    n_inputs, n_source_outputs, nn_width, nn_depth = 10, 6, 5, 3
-    networks = make_torax_networks(n_inputs, transport_model, n_source_outputs, nn_width, nn_depth, jax.random.PRNGKey(0))
+def test_torax_network_count_equals_built_networks():
+    n_inputs, output_sizes, nn_width, nn_depth = 10, (4, 6, 2), 5, 3
+    prng_key = jax.random.PRNGKey(0)
+    networks = make_torax_networks(n_inputs, output_sizes, nn_width, nn_depth, prng_key)
     network_arrays = eqx.filter(networks, eqx.is_inexact_array)
     built_parameter_count = sum(leaf.size for leaf in jax.tree.leaves(network_arrays))
-    assert torax_networks_parameter_count(n_inputs, transport_model, n_source_outputs, nn_width, nn_depth) == built_parameter_count
+    assert torax_networks_parameter_count(n_inputs, output_sizes, nn_width, nn_depth) == built_parameter_count
 
 
 OUTPUT_DIR = Path(__file__).parents[1] / "test_outputs" / "modules" / "test_torax_common"

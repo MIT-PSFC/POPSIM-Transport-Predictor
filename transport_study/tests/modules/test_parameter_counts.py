@@ -30,6 +30,9 @@ from transport_study.modules.transport_predictor.sciml_taue_shape import (
 from transport_study.modules.transport_predictor.sciml_torax import (
     TransportPredictorSciMLTorax,
 )
+from transport_study.modules.transport_predictor.sciml_torax_gyrobohm import (
+    TransportPredictorSciMLToraxGyroBohm,
+)
 
 # Every size differs from the others, so a count that mixes two of them up fails
 NETWORK_SIZES = {
@@ -44,7 +47,7 @@ NETWORK_SIZES = {
     "bottleneck_size": 4,
     "n_shapes": 9,
 }
-TORAX_CLASSES = (ProfilePredictorSciMLTorax, TransportPredictorSciMLTorax)
+TORAX_CLASSES = (ProfilePredictorSciMLTorax, TransportPredictorSciMLTorax, TransportPredictorSciMLToraxGyroBohm)
 # A feature set of each kind: the published scaling laws, converted laws of 8 factors, and converted laws of 7 factors
 # The last one also trains a device embedding, which no count holds
 COUNTED_FEATURE_SETS = ("engineering", "dimensionless-fgw", "dimensionless-embedding")
@@ -147,8 +150,8 @@ def test_transport_count_equals_trained_leaves_of_built_model(model_class, multi
 @pytest.mark.slow
 @pytest.mark.parametrize("model_class", TORAX_CLASSES)
 def test_torax_count_equals_trained_leaves_of_built_model(model_class):
-    """Build the real TORAX model of each family once, the count of the networks alone is covered above for every transport model"""
-    model_type = "sciml-torax-constant"
+    """Build the first model type of each TORAX class"""
+    model_type = next(iter(model_class.MODEL_TYPES))
     feature_set = "dimensionless-fgw"
     model_family = "transport"
     trainable_argument: dict | list = []

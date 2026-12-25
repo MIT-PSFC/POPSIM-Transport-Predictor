@@ -58,15 +58,11 @@ from transport_study.profile_transfer.plotting import (
 from transport_study.profile_transfer.tables import SPEC as TABLE_SPEC
 from transport_study.profile_transfer.tables import write_comparison_tables
 
-# Timeslice batch, shared with the transport study's profile pseudo-type.
-# At or below the critical batch size of every profile model measured (McCandlish et al. 2018).
-# Gradient noise scale at the best-validation epoch, plain / Adam: dd-mlp 1,235 / 1,577, dd-randomfeature 3,064 / 2,195,
-# sciml-shape-kmeans 5,974 / 6,935, sciml-shape-pca 6,380 / 8,374. The TORAX models were not measured.
-# 1024 gives 194 batches per epoch on the hyperparam case.
-# For reference, the largest batches on an A100-80GB at about 195,000 parameters, a larger model is unmeasured:
-# sciml-torax-qlknn 81920 (68.5 GB), every other model 262144, the largest tried.
-# The time per sample stops falling near 8192 for sciml-torax-qlknn, 16384 for sciml-torax-gyrobohm,
-# and 65536 for dd-mlp and sciml-shape-*.
+# Timeslice batch of every model type, shared with the profile pseudo-type of the transport study.
+# The gradient noise scales are 20 to 240, and a batch of 4096 is clearly worse.
+# At 256 the data-driven models reach a lower validation loss
+# (dd-mlp by 1 to 3 percent, dd-randomfeature by 7 percent at 80 epochs), the SciML models change by at most 1 percent.
+# 1024 gives 158 batches per epoch on the hyperparam case.
 PROFILE_BATCH_SIZE = 1024
 
 # Independent samples of the most data a profile case trains on, one per confinement time (counted by orchestration/model_sizing.py).

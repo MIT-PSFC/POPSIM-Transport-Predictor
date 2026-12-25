@@ -77,17 +77,11 @@ SCALAR_SUBMODULE_SETTINGS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Training batches, shared with the transport study's power balance pseudo-types.
-# Each sits at or below its family's critical batch size (McCandlish et al. 2018),
-# past which a larger batch reaches a given loss in about the same steps and wastes the extra samples.
-# Gradient noise scale at the best-validation epoch, plain / Adam: dd-mlp 341 / 534, sciml-taue-nn 284 / 304, dd-transformer 2,017 / 4,121.
-# The fitted critical batch of dd-mlp grows from about 330 to 930 as the loss falls,
-# and every batch from 4096 to the full set needed about the same steps to reach the same loss.
-# 512 gives 43 batches per epoch on the hyperparam case.
-# The noise scales and the largest batches here were measured on 100-step windows at stride 50.
-# For reference, the largest batches on an A100-80GB at about 19,000 parameters, a larger model is unmeasured:
-# dd-transformer 8192 (72.6 GB of the 77 GB XLA pool, 12288 runs out of memory),
-# dd-mlp / sciml-taue-nn / sciml-taue-scalinglaw 65536 at 4-13 GB, the largest tried, their time per sample flat past 32768.
+# Training batch of every model type, shared with the power_balance pseudo-type of the transport study.
+# The gradient noise scales are 90 to 340, and a batch of 2048 is clearly worse.
+# At 128 the data-driven models reach a lower validation loss (dd-mlp by 4 and dd-transformer by 8 percent at 160 epochs),
+# the SciML models change by -4 to +2 percent.
+# 512 gives 35 batches per epoch on the hyperparam case.
 POWER_BALANCE_BATCH_SIZE = 512
 # p_oh / p_rad train on CPU only, on about 2.1 and 2.3M timeslices, so 2048 is about 1,100 steps per epoch.
 # p_rad's noise scale at its best epoch is 2,070 / 2,619 (plain / Adam), p_oh's is unusable, its gradient vanishing at convergence.

@@ -85,14 +85,12 @@ TRANSPORT_INDEPENDENT_SAMPLES = 84_754
 # so the prereqs of sciml-taue-shape together hold about as many parameters as a top-level model type
 TRANSPORT_TARGET_VALUES = (PROFILE_TARGET_VALUES_PER_SAMPLE + POWER_BALANCE_TARGET_VALUES_PER_SAMPLE) * TRANSPORT_INDEPENDENT_SAMPLES
 
-# Segment batch of the top-level cases, 22 batches per epoch on the hyperparam case.
-# No transport model's critical batch size was measured,
-# 1024 sits below the gradient noise scale of the power balance dd-transformer, 2,017 / 4,121 plain / Adam at its best epoch.
-# The epoch times and the largest batches here were measured on 100-step windows at stride 50.
-# On an A100-80GB, sciml-torax-gyrobohm takes 268 s and sciml-torax-qlknn 347 s per epoch at 1024, against 155 and 221 s at 2048.
-# For reference, the largest batches at about 195,000 parameters in the 90 percent XLA pool of slurm_utils.GPU_JOB_ENV, a larger model is unmeasured:
-# dd-transformer 2048 (72 GB, 3072 runs out of memory), sciml-torax-gyrobohm 10240 (73.6 GB),
-# sciml-torax-qlknn 8192 (66.2 GB), sciml-taue-shape 32768 (43.6 GB), dd-reservoir and dd-cnn unmeasured.
+# Segment batch of every top-level model type.
+# The gradient noise scales are 50 to 157, and a batch of 4096 is clearly worse.
+# At 256 the data-driven models reach a lower validation loss (dd-transformer by 16 and dd-cnn by 7 percent at 160 epochs),
+# the SciML models change by at most 4 percent.
+# 1024 gives 17 batches per epoch on the hyperparam case.
+# A dd-transformer of size max with a history of 50 tokens runs out of the 80 GB of an A100 at 1024, it needs 62 GB at 512.
 TRANSPORT_BATCH_SIZE = 1024
 
 # Everything the env may need to seed a state at the segment start: the
@@ -184,6 +182,7 @@ class TransportStudy(TimeDependentStudy):
           a time-independent profile predictor maps the predicted stored energy to profiles
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call
           with NN-predicted transport, source shape and edge parameters
+          In the gyrobohm one the networks correct published confinement and L-H transition laws
         - power_balance / profile / p_oh / p_rad: the submodule predictors, prereq cases of sciml-taue-shape alone
           (power_balance itself chains p_oh and p_rad).
           They take the feature set and the stat stage of the case, each with the slots of its model family

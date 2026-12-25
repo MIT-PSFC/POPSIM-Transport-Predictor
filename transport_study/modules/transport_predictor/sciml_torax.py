@@ -12,7 +12,7 @@ from torax import PostProcessedOutputs
 from torax import experimental as torax_experimental
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
-from transport_study.modules.model_types import NN_INIT_DEFAULTS
+from transport_study.modules.model_types import NN_INIT_DEFAULTS, zeroed_linear
 from transport_study.modules.normalization import (
     MAX_FEATURE_COUNT,
     InputNormalizer,
@@ -20,8 +20,10 @@ from transport_study.modules.normalization import (
 )
 from transport_study.modules.profile_predictor.module import static_rhogrid
 from transport_study.modules.torax_common import (
+    N_EDGE_OUTPUTS,
     TORAX_MODEL_LABELS,
     TORAX_TRANSPORT_MODELS,
+    TRANSPORT_COEFFICIENT_NAMES,
     advance_clamped_step,
     bound_edge_coefficients,
     bound_source_coefficients,
@@ -84,6 +86,9 @@ CURRENT_PROFILE_NU_LOG_RANGE = math.log(2.0)
 class TransportPredictorSciMLTorax(TransportPredictor):
     """TORAX transport predictor carrying the TORAX simulation state between steps.
 
+    Serves the constant and qlknn transport models.
+    TransportPredictorSciMLToraxGyroBohm extends it with the scaling laws of the gyrobohm one.
+
     Not a ProfilePredictorSciMLTorax subclass, the two only share the free functions of torax_common:
     that module is a relaxation estimator which has to infer the auxiliary heating magnitude with a NN,
     while here P_aux is an input fed straight to the generic_heat source,
@@ -105,7 +110,9 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     """
 
     PARADIGM: ClassVar[str] = "sciml"
-    MODEL_TYPES: ClassVar[dict[str, str]] = TORAX_MODEL_LABELS
+    MODEL_TYPES: ClassVar[dict[str, str]] = {
+        model_type: TORAX_MODEL_LABELS[model_type] for model_type in ("sciml-torax-constant", "sciml-torax-qlknn")
+    }
     WIDTH_HYPERPARAMETERS: ClassVar[dict[str, int]] = {"nn_width": 1}
     # No hidden layer is narrower than the inputs of the network
     WIDTH_FLOORS: ClassVar[dict[str, int]] = {"nn_width": MAX_FEATURE_COUNT["transport"]}
@@ -113,6 +120,8 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     TRANSPORT_MODELS: ClassVar[dict[str, str]] = TORAX_TRANSPORT_MODELS
     STEPPER_TYPE: ClassVar[StepperType] = StepperType.DISCRETE
     BUILDS_GEOMETRY: ClassVar[bool] = True
+    # Whether the last layer of every network starts at zero, so an untrained model runs on the biases of its coefficients alone
+    ZERO_LAST_LAYERS: ClassVar[bool] = False
     # The stored energy and the ohmic power TORAX infers from its state (inferred_outputs)
     MULTIOBJECTIVE_SIGNALS: ClassVar[tuple[str, ...]] = ("energy_mhd_MJ", "power_ohm_MW")
 
@@ -161,13 +170,14 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     @classmethod
     def trainable_parameter_count(cls, model_type: str, model_init_config: dict) -> int:
         n_features = network_input_count("transport", model_init_config["data_normalization"])
-        return torax_networks_parameter_count(
-            n_features,
-            cls.TRANSPORT_MODELS[model_type],
-            len(SOURCE_SHAPE_COEFFICIENT_NAMES),
-            model_init_config["nn_width"],
-            model_init_config["nn_depth"],
-        )
+        output_sizes = cls.network_output_sizes(model_type)
+        return torax_networks_parameter_count(n_features, output_sizes, model_init_config["nn_width"], model_init_config["nn_depth"])
+
+    @classmethod
+    def network_output_sizes(cls, model_type: str) -> tuple[int, int, int]:
+        """Return the output counts of the transport, sources, and edge networks"""
+        transport_model = cls.TRANSPORT_MODELS[model_type]
+        return len(TRANSPORT_COEFFICIENT_NAMES[transport_model]), len(SOURCE_SHAPE_COEFFICIENT_NAMES), N_EDGE_OUTPUTS
 
     @classmethod
     def init(
@@ -183,14 +193,18 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         sim_dt = float(model_init_config["sim_dt"])
         check_torax_choices(transport_model, geometry_builder)
         prng_key = jax.random.PRNGKey(model_init_config["prng_seed"])
-        nn_transport, nn_sources, nn_edge = make_torax_networks(
+        networks = make_torax_networks(
             normalizer.n_features,
-            transport_model,
-            len(SOURCE_SHAPE_COEFFICIENT_NAMES),
+            cls.network_output_sizes(model_type),
             model_init_config["nn_width"],
             model_init_config["nn_depth"],
             prng_key,
         )
+        if cls.ZERO_LAST_LAYERS:
+            last_layers = [network.layers[-1] for network in networks]
+            last_layers_zeroed = [zeroed_linear(layer) for layer in last_layers]
+            networks = eqx.tree_at(lambda nets: [network.layers[-1] for network in nets], networks, last_layers_zeroed)
+        nn_transport, nn_sources, nn_edge = networks
         step_fn, face_centers, rho_hires_norm = make_step_fn_and_grid(model_init_config["torax_config"], transport_model)
 
         # One solver step of sim_dt per __call__:
@@ -251,12 +265,31 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         """Bound the raw transport-network outputs to physical ranges, see bound_transport_coefficients."""
         return bound_transport_coefficients(self.transport_model, nn_transport_out, minor_radius)
 
-    def nn_coefficients(self, inputs: Inputs, energy_mhd_MJ: ArrayLike) -> dict:
+    def nn_coefficients(self, inputs: Inputs, energy_mhd_MJ: ArrayLike, state: "TransportPredictorSciMLTorax.State | None" = None) -> dict:
         """Transport, source and edge coefficients from the networks, bounded so the TORAX solver stays stable.
 
-        The shared source coefficients and edge BCs are bound_source_coefficients and bound_edge_coefficients,
+        The edge BCs are bound_edge_coefficients,
         the edge temperature scale from the state-implied stored energy instead of a measured one.
-        The heating MAGNITUDE is not here, it is the measured power_additional_MW input (build_provider).
+        state: State the solver step starts from, None for the seed of a segment.
+        Only TransportPredictorSciMLToraxGyroBohm reads it, for the transport and the fueling
+        """
+        nn_inputs = self.normalizer(inputs, energy_mhd_MJ)
+        nn_transport_out = self.nn_transport(nn_inputs)
+        nn_sources_out = self.nn_sources(nn_inputs)
+        nn_edge_out = self.nn_edge(nn_inputs)
+        te_approx_keV = inputs.te_approx_from_energy_mhd(energy_mhd_MJ)
+        return {
+            **self.transport_coefficients(nn_transport_out, inputs.minor_radius),
+            **self.source_coefficients(nn_sources_out, inputs),
+            **bound_edge_coefficients(nn_edge_out, inputs.n_e_line_average_1e20, te_approx_keV),
+            **geometry_shape_coefficients(self.geometry_builder, inputs, energy_mhd_MJ),
+        }
+
+    @staticmethod
+    def source_coefficients(nn_sources_out: jax.Array, inputs: Inputs) -> dict:
+        """Bound the raw sources-network outputs to physical ranges, the shared ones with bound_source_coefficients
+
+        The heating MAGNITUDE is not here, it is the measured power_additional_MW input (coefficient_mapping).
         The network only predicts its absorbed fraction, 1 - exp(-softplus x n_e_line_average_1e20 x a):
         a dimensionless optical depth per 1e20 m^-2 of line-integrated density n_e a,
         linear in it when optically thin and saturating smoothly toward 1.
@@ -264,9 +297,6 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         current_profile_nu, the exponent of the prescribed current profile (build_provider),
         is CURRENT_PROFILE_NU_REFERENCE exp(CURRENT_PROFILE_NU_LOG_RANGE tanh(output)).
         """
-        nn_inputs = self.normalizer(inputs, energy_mhd_MJ)
-        nn_transport_out = self.nn_transport(nn_inputs)
-        nn_sources_out = self.nn_sources(nn_inputs)
         absorption_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("absorption_fraction")
         absorption_opacity = jax.nn.softplus(nn_sources_out[absorption_idx : absorption_idx + 1] + ABSORPTION_DEPTH_BIAS)
         nu_idx = SOURCE_SHAPE_COEFFICIENT_NAMES.index("current_profile_nu")
@@ -274,14 +304,19 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         current_profile_nu = CURRENT_PROFILE_NU_REFERENCE * jnp.exp(nu_log_offset)
         line_density_1e20_m2 = inputs.n_e_line_average_1e20 * inputs.minor_radius
         return {
-            **self.transport_coefficients(nn_transport_out, inputs.minor_radius),
             **bound_source_coefficients(SOURCE_SHAPE_COEFFICIENT_NAMES, nn_sources_out, inputs.n_e_line_average_1e20, inputs.volume_m3),
             "absorption_fraction": 1.0 - jnp.exp(-absorption_opacity * line_density_1e20_m2),
             "current_profile_nu": current_profile_nu,
-            **bound_edge_coefficients(
-                self.nn_edge(nn_inputs), inputs.n_e_line_average_1e20, inputs.te_approx_from_energy_mhd(energy_mhd_MJ)
+        }
+
+    def coefficient_mapping(self, inputs: Inputs, coeffs: dict) -> dict:
+        """Runtime-params overrides of the predicted coefficients, the measured Ip, and the measured auxiliary heating"""
+        return shared_provider_mapping(inputs.ip_MA, self.transport_model, coeffs) | {
+            # Measured auxiliary heating, the NN-predicted absorption_fraction scales it into absorbed power inside TORAX
+            "sources.generic_heat.P_total": torax_experimental.TimeVaryingScalarUpdate(
+                value=jnp.atleast_1d(inputs.power_additional_MW * 1e6)
             ),
-            **geometry_shape_coefficients(self.geometry_builder, inputs, energy_mhd_MJ),
+            "sources.generic_heat.absorption_fraction": torax_experimental.TimeVaryingScalarUpdate(value=coeffs["absorption_fraction"]),
         }
 
     def build_provider(
@@ -299,14 +334,8 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         geo = build_geometry(self.geometry_builder, inputs, coeffs, self._face_centers, self._rho_hires_norm, self.delta_exponent)
         current_profile_nu = jnp.squeeze(coeffs["current_profile_nu"])
         psi = current_formula_psi(geo, inputs.ip_MA * 1e6, current_profile_nu)
-        mapping = shared_provider_mapping(inputs.ip_MA, self.transport_model, coeffs) | {
-            # Measured auxiliary heating, the NN-predicted absorption_fraction scales it into absorbed power inside TORAX
-            "sources.generic_heat.P_total": torax_experimental.TimeVaryingScalarUpdate(
-                value=jnp.atleast_1d(inputs.power_additional_MW * 1e6)
-            ),
-            "sources.generic_heat.absorption_fraction": torax_experimental.TimeVaryingScalarUpdate(value=coeffs["absorption_fraction"]),
-            "profile_conditions.psi": torax_experimental.TimeVaryingArrayUpdate(value=psi[jnp.newaxis, :], rho_norm=geo.rho_norm),
-        }
+        psi_update = torax_experimental.TimeVaryingArrayUpdate(value=psi[jnp.newaxis, :], rho_norm=geo.rho_norm)
+        mapping = self.coefficient_mapping(inputs, coeffs) | {"profile_conditions.psi": psi_update}
         if ne_ic is not None and te_ic is not None:
             rho_ic = jnp.array(self.rhogrid)
             t_ic_update = torax_experimental.TimeVaryingArrayUpdate(value=te_ic[jnp.newaxis, :], rho_norm=rho_ic)
@@ -364,7 +393,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         # Profiles at the current time on rhogrid, edge values included
         ne_now, te_now = interp_core_profiles(state.sim_state.core_profiles, self._face_centers, rho)
         energy_mhd_MJ = energy_mhd_from_profiles(ne_now, te_now, rho, inputs.volume_m3)
-        coeffs = self.nn_coefficients(inputs, energy_mhd_MJ)
+        coeffs = self.nn_coefficients(inputs, energy_mhd_MJ, state)
         provider = self.build_provider(inputs, coeffs)
 
         # Every step is handed the post-processed outputs of the segment start, never those of the step before.

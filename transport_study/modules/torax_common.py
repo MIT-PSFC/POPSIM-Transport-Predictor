@@ -769,26 +769,22 @@ def check_torax_choices(transport_model: str, geometry_builder: str) -> None:
 
 
 def make_torax_networks(
-    n_inputs: int, transport_model: str, n_source_outputs: int, nn_width: int, nn_depth: int, key: jax.Array
+    n_inputs: int, output_sizes: tuple[int, int, int], nn_width: int, nn_depth: int, key: jax.Array
 ) -> tuple[RtdMLP, RtdMLP, RtdMLP]:
-    """The transport, sources and edge networks of a torax module.
-
-    The transport network predicts the TRANSPORT_COEFFICIENT_NAMES of transport_model,
-    the edge network the edge density and temperature fractions (bound_edge_coefficients).
-    """
+    """Build the transport, sources, and edge networks of a torax module, output_sizes their output counts in this order"""
+    n_transport_outputs, n_source_outputs, n_edge_outputs = output_sizes
     _, key_transport, key_sources, key_edge = jax.random.split(key, 4)
 
     def mlp(out_size: int, subkey: jax.Array) -> RtdMLP:
         return RtdMLP(in_size=n_inputs, out_size=out_size, width_size=nn_width, depth=nn_depth, activation=Activation.RELU, key=subkey)
 
-    return mlp(len(TRANSPORT_COEFFICIENT_NAMES[transport_model]), key_transport), mlp(n_source_outputs, key_sources), mlp(2, key_edge)
+    return mlp(n_transport_outputs, key_transport), mlp(n_source_outputs, key_sources), mlp(n_edge_outputs, key_edge)
 
 
-def torax_networks_parameter_count(n_inputs: int, transport_model: str, n_source_outputs: int, nn_width: int, nn_depth: int) -> int:
+def torax_networks_parameter_count(n_inputs: int, output_sizes: tuple[int, int, int], nn_width: int, nn_depth: int) -> int:
     """Count the parameters of the three networks make_torax_networks builds"""
-    n_transport_outputs = len(TRANSPORT_COEFFICIENT_NAMES[transport_model])
     parameter_count = 0
-    for out_size in (n_transport_outputs, n_source_outputs, 2):
+    for out_size in output_sizes:
         parameter_count += mlp_parameter_count(n_inputs, out_size, nn_width, nn_depth)
     return parameter_count
 
@@ -906,7 +902,11 @@ def bound_source_coefficients(
     }
 
 
-def bound_edge_coefficients(nn_edge_out: jax.Array, n_e_line_average_1e20: jax.Array, te_approx_keV: jax.Array) -> dict:
+# Raw outputs bound_edge_coefficients reads, the edge density and the edge temperature
+N_EDGE_OUTPUTS = 2
+
+
+def bound_edge_coefficients(nn_edge_out: jax.Array, n_e_line_average_1e20: ArrayLike, te_approx_keV: ArrayLike) -> dict:
     """The edge Dirichlet boundary conditions as NN-predicted fractions.
 
       n_e_right_bc = fraction in (0.01, 0.95) of the line-averaged density [1e20 m^-3]:

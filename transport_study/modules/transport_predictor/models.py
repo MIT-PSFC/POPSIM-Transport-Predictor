@@ -20,6 +20,9 @@ from transport_study.modules.transport_predictor.sciml_taue_shape import (
 from transport_study.modules.transport_predictor.sciml_torax import (
     TransportPredictorSciMLTorax,
 )
+from transport_study.modules.transport_predictor.sciml_torax_gyrobohm import (
+    TransportPredictorSciMLToraxGyroBohm,
+)
 
 MODEL_CLASSES: tuple[type[TransportPredictor], ...] = (
     TransportPredictorTransformer,
@@ -27,6 +30,7 @@ MODEL_CLASSES: tuple[type[TransportPredictor], ...] = (
     TransportPredictorCNN,
     TransportPredictorSciMLTaueShape,
     TransportPredictorSciMLTorax,
+    TransportPredictorSciMLToraxGyroBohm,
 )
 
 MODEL_CLASS_BY_TYPE: dict[str, type[TransportPredictor]] = classes_by_model_type(MODEL_CLASSES)

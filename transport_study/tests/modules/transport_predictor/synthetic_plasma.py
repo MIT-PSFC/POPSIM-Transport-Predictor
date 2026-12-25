@@ -19,6 +19,7 @@ from transport_study.modules.transport_predictor.dd_reservoir import (
 from transport_study.modules.transport_predictor.dd_transformer import (
     TransportPredictorTransformer,
 )
+from transport_study.modules.transport_predictor.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.transport_predictor.module import (
     NE_HISTORY_VAR,
     TE_HISTORY_VAR,
@@ -123,6 +124,7 @@ def small_torax(
 ) -> TransportPredictorSciMLTorax:
     """A small TORAX transport predictor, on the transport config of its TORAX transport model unless one is given"""
     model_types_by_transport_model = {model: model_type for model_type, model in TransportPredictorSciMLTorax.TRANSPORT_MODELS.items()}
+    model_type = model_types_by_transport_model[transport_model]
     model_init_config = {
         "nn_width": 8,
         "nn_depth": 2,
@@ -133,7 +135,7 @@ def small_torax(
         "sim_dt": sim_dt,
     }
     normalizer = small_normalizer()
-    return TransportPredictorSciMLTorax.init(model_types_by_transport_model[transport_model], model_init_config, RHO, normalizer, None)
+    return MODEL_CLASS_BY_TYPE[model_type].init(model_type, model_init_config, RHO, normalizer, None)
 
 
 def with_random_head(
