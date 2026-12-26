@@ -5,17 +5,10 @@ import numpy as np
 import pytest
 from scipy.constants import eV
 
-from transport_study.modules import plasma_parameters
 from transport_study.modules.transport_predictor.gyrobohm_heat_laws import (
-    ACCESS_EPSILON_REFERENCE,
-    ACCESS_LOG_POWER_RATIO,
-    ACCESS_SPHERICAL_SLOPE,
     BALANCE_RHO_LOW,
-    L_MODE_H98,
     _enclosed_heating_MW,
     _unit_conducted_powers_MW,
-    confinement_time_s,
-    h_mode_share,
     turbulent_multipliers,
 )
 from transport_study.modules.transport_predictor.train_configs import (
@@ -29,49 +22,6 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     scalar,
     small_torax,
 )
-
-
-def _h_mode_share_at_ratios(density_ratio: float, power_ratio: float, **overrides) -> float:
-    """Return the H-mode share at a density over that of the lowest threshold power and a heating power over the threshold power"""
-    inputs = make_inputs(**overrides)
-    plasma = (inputs.ip_MA, inputs.b_geo, inputs.geometric_axis_r, inputs.minor_radius)
-    density = density_ratio * plasma_parameters.lh_minimum_density_1e20(*plasma)
-    threshold_MW = plasma_parameters.lh_threshold_power_MW(*plasma, inputs.elongation_volumetric, density)
-    inputs_scaled = make_inputs(**overrides, n_e_line_average_1e20=density)
-    share = h_mode_share(inputs_scaled, power_ratio * threshold_MW, jnp.zeros(2))
-    return scalar(share)
-
-
-def test_h_mode_share_rises_through_threshold_and_vanishes_at_low_density():
-    """Take a quarter at the half points of both sigmoids, nearly all far above them, and nearly none far below either one"""
-    inputs = make_inputs()
-    epsilon = inputs.minor_radius / inputs.geometric_axis_r
-    spherical_term = ACCESS_SPHERICAL_SLOPE * ((epsilon / ACCESS_EPSILON_REFERENCE) ** 4 - 1.0)
-    power_ratio_half = np.exp(ACCESS_LOG_POWER_RATIO + spherical_term)
-    assert _h_mode_share_at_ratios(1.0, power_ratio_half) == pytest.approx(0.25)
-    assert _h_mode_share_at_ratios(4.0, 8.0) > 0.99
-    assert _h_mode_share_at_ratios(4.0, 0.25) < 0.01
-    assert _h_mode_share_at_ratios(0.25, 8.0) < 0.01
-    # A MAST-like aspect ratio needs far more power
-    assert _h_mode_share_at_ratios(4.0, 8.0, geometric_axis_r=0.85, minor_radius=0.6) < 0.01
-
-
-def test_confinement_time_of_iter():
-    """Reproduce the 3.7 s of the ITER baseline plasma, within the few percent its published inputs are rounded to, and half of it in L-mode"""
-    inputs = make_inputs(
-        ip_MA=15.0,
-        b_geo=5.3,
-        geometric_axis_r=6.2,
-        minor_radius=2.0,
-        elongation_volumetric=1.7,
-        n_e_line_average_1e20=1.03,
-    )
-    time_h_mode_s = scalar(confinement_time_s(inputs, 87.0, 1.0))
-    time_l_mode_s = scalar(confinement_time_s(inputs, 87.0, 0.0))
-    # Fuel mass 2 in place of 2.5
-    mass_factor = (2.0 / 2.5) ** 0.19
-    assert time_h_mode_s == pytest.approx(3.7 * mass_factor, rel=0.06)
-    assert time_l_mode_s == pytest.approx(L_MODE_H98 * time_h_mode_s)
 
 
 def test_unit_conducted_powers_match_torax_diffusivities():

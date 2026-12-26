@@ -20,8 +20,8 @@ from transport_study.config import (
 from transport_study.modules import plasma_parameters
 from transport_study.modules.normalization import (
     FEATURE_SET_SLOTS,
-    LOGGED_SLOTS,
     NORM_INPUT_VARS,
+    feature_name,
     make_feature_normalizer,
     measured_feature_matrix,
 )
@@ -449,7 +449,7 @@ def normalize_domain(ds: xr.Dataset, feature_set: str, stat_stage: str, feature_
     source_idx = np.asarray(source_idx_da.broadcast_like(reference).values).ravel().astype(int)
 
     slots = FEATURE_SET_SLOTS[feature_space][feature_set]
-    feature_names = tuple(f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in slots)
+    feature_names = tuple(feature_name(slot) for slot in slots)
     feature_matrix = measured_feature_matrix(feature_space, feature_set, ds)
 
     def _write_features(matrix: np.ndarray, suffix: str) -> None:

@@ -1467,7 +1467,7 @@ class Study:
             counts = loss_statistics["training_counts"]
             device_shares = self.weighted_device_shares(counts)
             loss_config["device_weights"] = self.make_weighted_device_weights(device_shares, counts, spec.loss_timeslices)
-            # The statistics of a global stage and the density laws of the transport gyrobohm model give each device its share of the loss
+            # The statistics of a global stage and the laws of the transport gyrobohm model give each device its share of the loss
             spec.model_init_config["stat_device_shares"] = device_shares
         if self.CHI_VALIDATION_LOSS:
             # Read by the chi validation loss, which val_eval_suite_config shares

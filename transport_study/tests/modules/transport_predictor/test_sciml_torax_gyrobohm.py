@@ -10,9 +10,8 @@ import pytest
 
 from transport_study.modules import torax_overrides
 from transport_study.modules.transport_predictor.gyrobohm_density_laws import (
-    MEAN_TO_LINE_AVERAGE,
-    _law_values,
-    _settled_log_density,
+    law_values,
+    settled_log_density,
 )
 from transport_study.modules.transport_predictor.module import energy_mhd_from_profiles
 from transport_study.modules.transport_predictor.sciml_torax_gyrobohm import (
@@ -29,6 +28,7 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     NE0,
     RHO,
     TE0,
+    known_case_laws,
     make_inputs,
     scalar,
     small_torax,
@@ -56,10 +56,12 @@ def test_density_control_removes_excess_and_spares_empty_edge():
     ne_line = inputs.n_e_line_average_1e20
     rho = jnp.asarray(RHO)
     inventory_1e21 = 0.1 * ne_line * inputs.volume_m3
-    ne_at_target = jnp.full(N_RHO, MEAN_TO_LINE_AVERAGE * ne_line)
+    mean_to_line_average = scalar(known_case_laws().mean_to_line_average)
+    ne_at_target = jnp.full(N_RHO, mean_to_line_average * ne_line)
 
     def source_per_inventory(ne) -> float:
-        return scalar(density_control_source_1e21_per_s(inputs, ne, rho)) / inventory_1e21
+        source_1e21_per_s = density_control_source_1e21_per_s(mean_to_line_average, inputs, ne, rho)
+        return scalar(source_1e21_per_s) / inventory_1e21
 
     np.testing.assert_allclose(source_per_inventory(ne_at_target), 0.0, atol=1e-8)
     # One percent off the target is corrected at the control time constant
@@ -96,8 +98,8 @@ def test_untrained_model_settles_on_laws(device, geometry_builder):
         density_mean = np.trapezoid(density, RHO)
         line_ratios.append(density_mean / inputs.n_e_line_average_1e20)
     assert n_steps * module.sim_dt > 10 * scalar(coeffs["confinement_time_s"])
-    values = _law_values(module.density_laws, inputs, coeffs["h_mode_share"])
-    log_density_law = np.asarray(_settled_log_density(rho, values, coeffs["h_mode_share"]))
+    values = law_values(module.case_laws.density_laws, inputs, coeffs["h_mode_share"])
+    log_density_law = np.asarray(settled_log_density(rho, values, coeffs["h_mode_share"], module.case_laws.mean_to_line_average))
     density_law = np.exp(log_density_law) * inputs.n_e_line_average_1e20
 
     fig_dir = OUTPUT_DIR / "test_untrained_model_settles_on_laws"
@@ -120,7 +122,7 @@ def test_untrained_model_settles_on_laws(device, geometry_builder):
 
     assert energies_MJ[-1] == pytest.approx(energies_law_MJ[-1], rel=0.1)
     assert scalar(state.power_ohm_MW) == pytest.approx(scalar(coeffs["power_ohm_MW"]), rel=0.02)
-    assert line_ratios[-1] == pytest.approx(MEAN_TO_LINE_AVERAGE, rel=0.02)
+    assert line_ratios[-1] == pytest.approx(scalar(module.case_laws.mean_to_line_average), rel=0.02)
     np.testing.assert_allclose(density, density_law, rtol=0.03)
     # TORAX smooths nothing beyond the pedestal top, so the pinch there is that of the laws unless a limit cuts it.
     # On MAST it passes the 50 m/s TORAX allows by default

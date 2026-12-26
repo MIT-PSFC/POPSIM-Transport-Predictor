@@ -182,7 +182,7 @@ class TransportStudy(TimeDependentStudy):
           a time-independent profile predictor maps the predicted stored energy to profiles
         - sciml-torax-constant / sciml-torax-gyrobohm / sciml-torax-qlknn: one differentiable TORAX step per call
           with NN-predicted transport, source shape and edge parameters
-          In the gyrobohm one the networks correct published confinement and L-H transition laws
+          In the gyrobohm one the networks correct scaling laws fitted to the training data of the case
         - power_balance / profile / p_oh / p_rad: the submodule predictors, prereq cases of sciml-taue-shape alone
           (power_balance itself chains p_oh and p_rad).
           They take the feature set and the stat stage of the case, each with the slots of its model family

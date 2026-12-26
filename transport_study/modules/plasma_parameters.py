@@ -229,16 +229,6 @@ def lh_threshold_power_MW(ip_MA, b_geo, geometric_axis_r, minor_radius, elongati
     return 0.072 * b_outboard**0.7 * n_e_line_average_1e20**0.7 * surface_m2**0.9 * aspect_ratio_factor
 
 
-def lh_minimum_density_1e20(ip_MA, b_geo, geometric_axis_r, minor_radius):
-    """Line-averaged density [1e20 m^-3] of the lowest L-H threshold power, n_e,min of Ryter et al. 2014 (Nucl. Fusion 54 083003)
-
-    n_min = 0.07 Ip^0.34 a^-0.95 B^0.62 A^0.4, with A the aspect ratio.
-    The threshold power rises steeply below it, a branch lh_threshold_power_MW does not hold.
-    """
-    epsilon = inverse_aspect_ratio(minor_radius, geometric_axis_r)
-    return 0.07 * ip_MA**0.34 * minor_radius**-0.95 * b_geo**0.62 * epsilon**-0.4
-
-
 def spitzer_ohmic_power_MW(ip_MA, temperature_keV, geometric_axis_r, minor_radius, elongation_areal):
     """Ohmic power [MW] of the plasma current at the Spitzer resistivity of T, Z_eff = 1
 

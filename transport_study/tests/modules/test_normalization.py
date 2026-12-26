@@ -12,7 +12,6 @@ from transport_study.modules.normalization import (
     EMBEDDING_FEATURE_SET,
     FEATURE_SET_SLOTS,
     FEATURE_SETS,
-    LOGGED_SLOTS,
     MEASURED_INPUT_VARS,
     MIN_CORAL_SHOTS,
     MODEL_FAMILIES,
@@ -22,6 +21,7 @@ from transport_study.modules.normalization import (
     energy_rate_MW,
     family_features,
     feature_fit_arrays,
+    feature_name,
     feature_values,
     fit_coral_stats,
     fit_offsets_and_scales,
@@ -292,7 +292,7 @@ def test_normalize_domain_matches_normalizer(model_family, feature_set):
     ds = _toy_dataset()
     device_of_shot = ds["ds_source_idx"].values.astype(int)
     ds = ds.assign_coords(ds_source=("shot", np.array(DEVICE_NAMES)[device_of_shot]))
-    slot_names = [f"log_{slot}" if slot in LOGGED_SLOTS else slot for slot in FEATURE_SET_SLOTS[model_family][feature_set]]
+    slot_names = [feature_name(slot) for slot in FEATURE_SET_SLOTS[model_family][feature_set]]
 
     # CORAL needs the target device of a study config
     for stat_stage in STAT_STAGES[:-1]:
@@ -635,7 +635,10 @@ def test_feature_set_spans_input_directions(model_family, feature_set):
 @pytest.mark.parametrize("feature_set", FEATURE_SETS)
 @pytest.mark.parametrize("model_family", MODEL_FAMILIES)
 def test_ohmic_plasma_features_and_gradients_finite(model_family, feature_set):
-    """No slot is logged or divided by the power, which is 0 in an ohmic plasma, or by a triangularity"""
+    """Set the power and the triangularities to 0, as in an ohmic plasma of a round cross section
+
+    No slot is divided by them, a power is logged with an offset, and a triangularity is not logged.
+    """
     input_vars = MEASURED_INPUT_VARS[model_family]
     zero_vars = [var for var in ("power_additional_MW", "triangularity_upper", "triangularity_lower") if var in input_vars]
     zero_idx = jnp.array([input_vars.index(var) for var in zero_vars])

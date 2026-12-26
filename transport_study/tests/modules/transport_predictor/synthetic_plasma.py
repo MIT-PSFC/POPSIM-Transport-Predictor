@@ -1,6 +1,7 @@
 """Synthetic C-Mod-like plasma and the small models the transport predictor tests share"""
 
 import equinox as eqx
+import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from popsim.ml.dataloading import (
@@ -19,6 +20,7 @@ from transport_study.modules.transport_predictor.dd_reservoir import (
 from transport_study.modules.transport_predictor.dd_transformer import (
     TransportPredictorTransformer,
 )
+from transport_study.modules.transport_predictor.gyrobohm_case_laws import CaseLaws
 from transport_study.modules.transport_predictor.models import MODEL_CLASS_BY_TYPE
 from transport_study.modules.transport_predictor.module import (
     NE_HISTORY_VAR,
@@ -119,10 +121,28 @@ def fresh_transformer(
     return TransportPredictorTransformer.init("dd-transformer", model_init_config, RHO, normalizer, None)
 
 
+def known_case_laws() -> CaseLaws:
+    """Return constants of the gyrobohm laws within the range the fits on the four devices give"""
+    return CaseLaws(
+        ohmic_to_spitzer=jnp.array(1.5, jnp.float32),
+        absorption_depth=jnp.array(9.0, jnp.float32),
+        access_law=jnp.array([1.35, -1.0, 0.2, 0.9, 1.3, 4.0, -1.4, 0.4], jnp.float32),
+        confinement_law=jnp.array([-1.93, 0.55, 0.25, 0.7, -0.7, 3.0, 0.9, 0.3], jnp.float32),
+        pedestal_fraction_h_mode=jnp.array(0.3, jnp.float32),
+        pedestal_fraction_l_mode=jnp.array(0.11, jnp.float32),
+        edge_fraction=jnp.array(0.05, jnp.float32),
+        mean_to_line_average=jnp.array(0.98, jnp.float32),
+        density_laws=jnp.array([[0.4, 0.0, 0.1], [0.5, -0.4, -0.5], [0.6, 0.0, -0.6], [-0.4, 0.9, 0.5]], jnp.float32),
+    )
+
+
 def small_torax(
     transport_model: str, geometry_builder: str = "circular", torax_config: dict | None = None, sim_dt: float = 0.001
 ) -> TransportPredictorSciMLTorax:
-    """A small TORAX transport predictor, on the transport config of its TORAX transport model unless one is given"""
+    """Build a small TORAX transport predictor, on the transport config of its TORAX transport model unless one is given
+
+    The gyrobohm model takes the constants of known_case_laws in place of a fit.
+    """
     model_types_by_transport_model = {model: model_type for model_type, model in TransportPredictorSciMLTorax.TRANSPORT_MODELS.items()}
     model_type = model_types_by_transport_model[transport_model]
     model_init_config = {
@@ -135,7 +155,10 @@ def small_torax(
         "sim_dt": sim_dt,
     }
     normalizer = small_normalizer()
-    return MODEL_CLASS_BY_TYPE[model_type].init(model_type, model_init_config, RHO, normalizer, None)
+    module = MODEL_CLASS_BY_TYPE[model_type].init(model_type, model_init_config, RHO, normalizer, None)
+    if transport_model != "gyrobohm":
+        return module
+    return eqx.tree_at(lambda m: m.case_laws, module, known_case_laws())
 
 
 def with_random_head(

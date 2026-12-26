@@ -6,12 +6,16 @@ from transport_study.orchestration.data_visualization import (
 )
 
 # The slots every dimensionless feature set shares
-_SHARED_PAIRS = [("q_star", "epsilon"), ("rho_star_percent", "log_nu_star"), ("triangularity_upper", "elongation_volumetric")]
+_SHARED_PAIRS = [
+    ("log_q_star", "log_epsilon"),
+    ("log_rho_star_percent", "log_nu_star"),
+    ("triangularity_upper", "log_elongation_volumetric"),
+]
 _ENGINEERING_PAIRS = [
-    ("ip_MA", "beta_n"),
-    ("geometric_axis_r", "minor_radius"),
-    ("n_e_line_average_1e20", "b_geo"),
-    ("triangularity_upper", "elongation_volumetric"),
+    ("log_ip_MA", "log_beta_n"),
+    ("log_geometric_axis_r", "log_minor_radius"),
+    ("log_n_e_line_average_1e20", "log_b_geo"),
+    ("triangularity_upper", "log_elongation_volumetric"),
 ]
 
 
@@ -26,9 +30,11 @@ class DataVisualization(DataVisualizationBase):
         **stage_var_groups("engineering", _ENGINEERING_PAIRS, ("none", "zscore-local", "impute-local", "coral")),
         **stage_var_groups(
             "dimensionless-fgw",
-            [*_SHARED_PAIRS, ("beta_t_percent", "greenwald_fraction")],
+            [*_SHARED_PAIRS, ("log_beta_t_percent", "log_greenwald_fraction")],
             ("none", "zscore-local", "impute-local", "coral"),
         ),
-        **stage_var_groups("dimensionless-debye", [*_SHARED_PAIRS, ("beta_t_percent", "log_debye_length_over_minor_radius")], ("none",)),
-        **stage_var_groups("dimensionless-atomic", [*_SHARED_PAIRS, ("beta_t_percent", "log_temperature_over_rydberg")], ("none",)),
+        **stage_var_groups(
+            "dimensionless-debye", [*_SHARED_PAIRS, ("log_beta_t_percent", "log_debye_length_over_minor_radius")], ("none",)
+        ),
+        **stage_var_groups("dimensionless-atomic", [*_SHARED_PAIRS, ("log_beta_t_percent", "log_temperature_over_rydberg")], ("none",)),
     }

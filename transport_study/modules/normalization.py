@@ -13,6 +13,7 @@ Under every set but the engineering one a power balance network predicts in unit
 The three model families (MODEL_FAMILIES) read the same sets with few differences.
 The transport family adds the two triangularities, which are dimensionless and enter every set unchanged.
 The profile family adds them too, reads no power, and takes beta_n in place of the stored energy in its engineering set.
+A network reads every slot but the triangularities and the 0 through a logarithm, the scaling laws read the plain values.
 
 Stat stages:
 - none: the features unchanged
@@ -177,10 +178,12 @@ MAX_FEATURE_COUNT = {
 }
 # Sets whose networks predict in units of the Bohm time
 BOHM_FEATURE_SETS = tuple(feature_set for feature_set in FEATURE_SETS if feature_set != "engineering")
-# Slots a network reads through a logarithm.
-# The stored energy [MJ], lambda_D / a, and T / E_R have a device whose median is below 0.03 or above 30,
-# and the collisionality spans more than two decades over the devices
-LOGGED_SLOTS = ("energy_mhd_MJ", "nu_star", "debye_length_over_minor_radius", "temperature_over_rydberg")
+# Slots a network reads as they are, every other slot goes through a logarithm.
+# Some triangularities are negative, and the zero slot has no finite logarithm
+LINEAR_SLOTS = (*TRIANGULARITY_VARS, ZERO_SLOT)
+# Added to a slot before its logarithm, for the slots that are 0 in an ohmic plasma.
+# A power of 0.1 MW and a heating rate of 0.01 are small in a heated plasma, so the logarithm resolves the heated ones
+LOG_OFFSETS = {"power_MW": 0.1, "bohm_heating_rate": 0.01}
 DEUTERIUM_MASS_NUMBER = 2.0
 # Hidden layers of the device embedding and their width
 EMBEDDING_DEPTH = 2
@@ -257,13 +260,22 @@ def feature_values(
     return {slot: slot_values[slot] for slot in slots}
 
 
-def logged_feature_vector(slot_values: dict[str, ArrayLike]) -> jnp.ndarray:
-    """Stack the slots of feature_values on a last axis into the vector a network reads, the LOGGED_SLOTS through a logarithm
+def feature_name(slot: str) -> str:
+    """Return the name of a slot as a network reads it, log_<slot> unless it is one of the LINEAR_SLOTS"""
+    return slot if slot in LINEAR_SLOTS else f"log_{slot}"
 
+
+def logged_feature_vector(slot_values: dict[str, ArrayLike]) -> jnp.ndarray:
+    """Stack the slots of feature_values on a last axis into the vector a network reads, all but the LINEAR_SLOTS through a logarithm
+
+    A slot of LOG_OFFSETS takes its offset first.
     The slots are broadcast against each other, so the scalar zero slot goes with batched inputs.
-    A logged slot that is not positive gives a NaN or an infinity, never a finite stand-in.
+    A logged slot that is not positive with its offset gives a NaN or an infinity, never a finite stand-in.
     """
-    features = [jnp.log(value) if slot in LOGGED_SLOTS else value for slot, value in slot_values.items()]
+    features = []
+    for slot, value in slot_values.items():
+        value_shifted = value + LOG_OFFSETS.get(slot, 0.0)
+        features.append(value if slot in LINEAR_SLOTS else jnp.log(value_shifted))
     features_broadcast = jnp.broadcast_arrays(*features)
     return jnp.stack(features_broadcast, axis=-1)
 
