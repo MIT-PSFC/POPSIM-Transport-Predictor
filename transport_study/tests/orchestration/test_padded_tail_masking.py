@@ -11,8 +11,11 @@ import xarray as xr
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
 from transport_study.config import StudyConfig, load_config
-from transport_study.modules.trb_utils import integrate_error_over_time
-from transport_study.orchestration.study import real_timeslice_mask, write_netcdf_atomic
+from transport_study.modules.trb_utils import (
+    integrate_error_over_time,
+    real_timeslice_mask,
+)
+from transport_study.orchestration.study import write_netcdf_atomic
 from transport_study.power_balance_transfer.study_metrics import (
     compute_case_timeslice_metrics,
     load_stage_dataset,

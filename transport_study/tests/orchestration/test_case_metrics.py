@@ -13,6 +13,7 @@ import pytest
 import xarray as xr
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
+from transport_study.modules.trb_utils import real_timeslice_mask
 from transport_study.orchestration.case_metrics import (
     StagedTimesliceMetrics,
     _modern_record_mask,
@@ -27,7 +28,7 @@ from transport_study.orchestration.lead_time import (
 )
 from transport_study.orchestration.seed_results import BEST_SEED_ATTR, SEED_DIM
 from transport_study.orchestration.shot_subsets import SUBSET_NAMES
-from transport_study.orchestration.study import LEAD_TIME_ITEM, real_timeslice_mask
+from transport_study.orchestration.study import LEAD_TIME_ITEM
 from transport_study.power_balance_transfer.power_balance_study import PowerBalanceStudy
 from transport_study.power_balance_transfer.study_metrics import (
     LEAD_TIME_BIN_EDGES_MS,

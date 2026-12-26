@@ -131,7 +131,7 @@ def small_torax(
         "prng_seed": 0,
         "torax_config": torax_config or make_transport_torax_config(transport_model),
         "geometry_builder": geometry_builder,
-        "delta_exponent": 2.0,
+        "delta_exponent": 1.0,
         "sim_dt": sim_dt,
     }
     normalizer = small_normalizer()

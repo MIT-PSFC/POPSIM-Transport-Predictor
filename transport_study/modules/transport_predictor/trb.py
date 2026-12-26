@@ -105,7 +105,11 @@ class TransportPredictorTRB(TrainRunBuilder):
             )
         submodules = _sciml_submodules(train_dl, build_config) if model_class.TAKES_SUBMODULES else None
         rhogrid = np.asarray(train_dl.ds[RADIAL_DIM])
-        return model_class.init(model_type, build_config, rhogrid, normalizer, submodules)
+        module = model_class.init(model_type, build_config, rhogrid, normalizer, submodules)
+        # The checkpoint restored into a skeleton holds the fitted constants
+        if build_config.get("skip_data_init", False):
+            return module
+        return module.fitted_to(train_dl.ds, build_config)
 
     @staticmethod
     def model_init(train_dl: DataLoader, model_init_config: dict) -> TransportPredictorEnv:

@@ -20,6 +20,7 @@ from popsim.ml.dataloading import XarrayPreppedDataset, make_dataloaders
 from popsim.ml.eval import EvalData, EvaluationSuite, batched_model_eval_and_loss
 from popsim.ml.preprocess_utils import mask_to_largest_group_mask
 from popsim.ml.sample_starts import SampleStarts
+from popsim.utils import steps_advance_time
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study import EPISODE_DIM, RADIAL_DIM, SEGMENT_LENGTH_TRAIN, TIME_COORD, TIME_DIM
@@ -487,6 +488,32 @@ def trapezoid_dropna(y, x):
     y_valid, x_valid = y[mask], x[mask]
     sort_idx = np.argsort(x_valid)
     return np.trapezoid(y_valid[sort_idx], x_valid[sort_idx])
+
+
+def real_timeslice_mask(time_2d: xr.DataArray, time_dim: str = TIME_DIM) -> xr.DataArray:
+    """True where a timeslice is a step of its shot, False on the padded tail.
+
+    The time-dep rollout batches pad every shot to a common length by repeating its final timeslice,
+    each padded time one time_epsilon after the time before it, and popsim holds the model state over those steps.
+    A timeslice is real when the step that reaches it advances time by the rule of popsim (steps_advance_time),
+    so the mask drops exactly the timeslices the model did not step to.
+    The first timeslice of each shot and a timeslice after a NaN time are real, a timeslice whose time is NaN is not.
+    popsim reads its padding only in the dtype it was made in, padded times cast to a wider float read as real steps.
+    Every result keeps the time of its loader as it is (float64 under the x64 default of popsim),
+    through the seed result to the merged result.
+    """
+    step_advances = xr.apply_ufunc(
+        steps_advance_time,
+        time_2d,
+        input_core_dims=[[time_dim]],
+        output_core_dims=[[time_dim]],
+        vectorize=True,
+        output_dtypes=[bool],
+    )
+    reached_by_advance = step_advances.shift({time_dim: 1}, fill_value=False)
+    time_before = time_2d.shift({time_dim: 1})
+    mask_real = time_2d.notnull() & (time_before.isnull() | reached_by_advance)
+    return mask_real.transpose(*time_2d.dims)
 
 
 def integrate_error_over_time(error_ts: xr.DataArray, time_2d: xr.DataArray) -> xr.DataArray:

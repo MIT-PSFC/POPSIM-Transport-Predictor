@@ -18,26 +18,19 @@ parameters:
       nn_depth:
         values: [2, 3, 4]
   optimizer_config:
-    # Swept by wandb, except for decay_rate, which holds one value
+    # Swept by wandb, except for decay_rate, which holds one value.
+    # The weight decay is that of TransportPredictorSciMLToraxGyroBohm.OPTIMIZER_DEFAULTS
     parameters:
-      # Two decades up to 1e-1, the first apsdpp power balance launch tuned lr0 into the top third of [1e-5, 1e-2]
+      # lr0 x weight_decay has to stay below 2 at the largest lr0
       lr0:
         distribution: log_uniform_values
         min: 1.0e-4
-        max: 1.0e-1
+        max: 1.0e-2
       # Final learning rate as a fraction of lr0, never above it
       lrf_frac:
         distribution: log_uniform_values
         min: 1.0e-3
         max: 1.0
-      # A strong decay pulls the networks back to the scaling laws and starting values of TransportPredictorSciMLToraxGyroBohm.
-      # The sweep scores held-out shots of the source devices, which do not tell how far a model extrapolates,
-      # so the range holds no weak decay.
-      # A step of AdamW shrinks a weight by lr0 x weight_decay, which has to stay below 2 at the largest lr0
-      weight_decay:
-        distribution: log_uniform_values
-        min: 1.0
-        max: 15.0
       # The AdamW moments as 1 - b (trb_utils.make_exponential_adamw), b1 in [0.7, 0.99] and b2 in [0.9, 0.9999]
       one_minus_b1:
         distribution: log_uniform_values

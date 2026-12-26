@@ -77,7 +77,7 @@ class ProfilePredictorSciMLTorax(ProfilePredictor):
     transport_model: str = eqx.field(static=True)
     # Per-sample geometry builder, one of VALID_GEOMETRY_BUILDERS
     geometry_builder: str = eqx.field(static=True)
-    # Radial exponent p in delta(rho_norm) = delta_edge * rho_norm**p, only used by the miller builder
+    # Radial exponent p in delta(r) = delta_edge * (r / a)**p, only used by the miller builder
     delta_exponent: float = eqx.field(static=True)
 
     nn_transport: RtdMLP

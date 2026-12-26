@@ -30,8 +30,8 @@ from popsim.ml.utils import pad_time_with_epsilon_xr
 from transport_validation_datasets.machine.generic import UNIFORM_TIMEBASE_DT
 
 from transport_study.config import config
+from transport_study.modules.trb_utils import real_timeslice_mask
 from transport_study.orchestration.seed_results import SEED_DIM, seed_statistics
-from transport_study.orchestration.study import real_timeslice_mask
 
 # Per-window coordinate, the position of the start along the time axis of the whole-shot sample of its shot
 WINDOW_START_COORD = "window_start_position"

@@ -27,6 +27,7 @@ import xarray as xr
 from loguru import logger
 
 from transport_study import EPISODE_DIM, TIME_COORD, TIME_DIM
+from transport_study.modules.trb_utils import real_timeslice_mask
 from transport_study.orchestration.lead_time import (
     WINDOWS_PER_BATCH,
     binned_lead_time_metrics,
@@ -52,7 +53,6 @@ from transport_study.orchestration.study import (
     STAGE_ITEM,
     SUBSETS_ITEM,
     Study,
-    real_timeslice_mask,
     write_netcdf_atomic,
 )
 from transport_study.signals import POWER_ADDITIONAL_MW

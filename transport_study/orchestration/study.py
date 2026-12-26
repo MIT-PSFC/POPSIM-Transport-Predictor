@@ -32,7 +32,6 @@ from popsim.ml.launch import (
     launch_train,
 )
 from popsim.ml.train_config import load_dict
-from popsim.utils import steps_advance_time
 from pydantic import Field, field_serializer, field_validator, model_validator
 
 from transport_study import EPISODE_DIM, PACKAGE_ROOT, TIME_DIM
@@ -68,6 +67,7 @@ from transport_study.modules.trb_utils import (
     CHECKPOINT_FORMAT,
     SEGMENT_LENGTH_TRAIN,
     chi_sigma_floors,
+    real_timeslice_mask,
     residual_scales,
     resolve_case_datasets,
     training_chi_sigma_floors,
@@ -240,32 +240,6 @@ LEAD_TIME_ITEM = "lead_time"
 def orchestrator_job_name(study_name: str) -> str:
     """The SLURM job name of a study's orchestrator wrapper (studies/*/*.sh), reset_study refuses while it is queued or running."""
     return f"{study_name}_orchestrator"
-
-
-def real_timeslice_mask(time_2d: xr.DataArray, time_dim: str = TIME_DIM) -> xr.DataArray:
-    """True where a timeslice is a step of its shot, False on the padded tail.
-
-    The time-dep rollout batches pad every shot to a common length by repeating its final timeslice,
-    each padded time one time_epsilon after the time before it, and popsim holds the model state over those steps.
-    A timeslice is real when the step that reaches it advances time by the rule of popsim (steps_advance_time),
-    so the mask drops exactly the timeslices the model did not step to.
-    The first timeslice of each shot and a timeslice after a NaN time are real, a timeslice whose time is NaN is not.
-    popsim reads its padding only in the dtype it was made in, padded times cast to a wider float read as real steps.
-    Every result keeps the time of its loader as it is (float64 under the x64 default of popsim),
-    through the seed result to the merged result.
-    """
-    step_advances = xr.apply_ufunc(
-        steps_advance_time,
-        time_2d,
-        input_core_dims=[[time_dim]],
-        output_core_dims=[[time_dim]],
-        vectorize=True,
-        output_dtypes=[bool],
-    )
-    reached_by_advance = step_advances.shift({time_dim: 1}, fill_value=False)
-    time_before = time_2d.shift({time_dim: 1})
-    mask_real = time_2d.notnull() & (time_before.isnull() | reached_by_advance)
-    return mask_real.transpose(*time_2d.dims)
 
 
 def recorded_batches_per_epoch(working_dir: Path) -> dict[str, dict]:
@@ -1482,8 +1456,8 @@ class Study:
         # launch_train swaps in each seed's own training shuffle
         dataloader_config_base = {**dataloader_config_case, "shuffle_seed": BASE_SHUFFLE_SEED}
         loss_config = self.base_loss_config(case)
-        optimizer_config = self.base_optimizer_config()
         spec = self.model_train_spec(case, dataloader_config_base)
+        optimizer_config = {**self.base_optimizer_config(), **spec.model_class.OPTIMIZER_DEFAULTS}
         # The training losses' statistics of the case's own training data
         loss_statistics = self.training_loss_statistics(spec.dataloader_config)
         loss_config.update(loss_statistics)
@@ -1493,9 +1467,8 @@ class Study:
             counts = loss_statistics["training_counts"]
             device_shares = self.weighted_device_shares(counts)
             loss_config["device_weights"] = self.make_weighted_device_weights(device_shares, counts, spec.loss_timeslices)
-            if case.stat_normalization in GLOBAL_STAT_STAGES:
-                # The statistics of a global stage give each device its share of the loss
-                spec.model_init_config["stat_device_shares"] = device_shares
+            # The statistics of a global stage and the density laws of the transport gyrobohm model give each device its share of the loss
+            spec.model_init_config["stat_device_shares"] = device_shares
         if self.CHI_VALIDATION_LOSS:
             # Read by the chi validation loss, which val_eval_suite_config shares
             loss_config["chi_sigma_floors"] = self.chi_sigma_floors_by_device

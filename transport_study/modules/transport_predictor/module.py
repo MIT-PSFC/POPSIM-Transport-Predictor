@@ -6,6 +6,7 @@ import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import xarray as xr
 from jaxtyping import Array, ArrayLike
 from popsim import TimeDepModule, no_save_field
 from popsim.math_utils import identity_clamp
@@ -205,6 +206,10 @@ class TransportPredictor(TimeDepModule, DeclaresModelTypes):
         The device embedding of a normalizer trains outside of a transfer finetune (InputNormalizer.trainable_leaves).
         freeze_submodules: names of the power balance submodules kept out of the selection (FREEZABLE_SUBMODULES)
         """
+
+    def fitted_to(self, ds_train: xr.Dataset, model_init_config: dict) -> "TransportPredictor":
+        """Return the module with the constants its class fits to the training samples of a case before the training, by default none"""
+        return self
 
     @staticmethod
     def positive_profiles(ne: Array, te: Array):

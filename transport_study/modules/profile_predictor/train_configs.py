@@ -259,9 +259,9 @@ _PROFILE_PREDICTOR_TORAX_CONFIG_BASE: dict[str, Any] = {
         "torax_config": TORAX_CONFIG_BASE,
         "prng_seed": 42,
         # Per-sample geometry builder: "circular" or "miller" (shaped,
-        # uses triangularity_upper/triangularity_lower with delta ~ rho_norm**delta_exponent)
+        # uses triangularity_upper/triangularity_lower with delta ~ (r / a)**delta_exponent)
         "geometry_builder": "circular",
-        "delta_exponent": 2.0,
+        "delta_exponent": 1.0,
         # Relaxation length in solver steps of RELAXATION_DT_S, the only window knob.
         # Top-level so wandb sweeps can search it like nn_depth
         "n_solver_steps": DEFAULT_N_SOLVER_STEPS,
@@ -283,7 +283,7 @@ _PROFILE_PREDICTOR_TORAX_CONFIG_BASE: dict[str, Any] = {
 def make_profile_predictor_torax_config(
     transport_model: str,
     geometry_builder: str = "circular",
-    delta_exponent: float = 2.0,
+    delta_exponent: float = 1.0,
 ) -> dict:
     """Train config for the torax profile predictor with the given transport model.
 

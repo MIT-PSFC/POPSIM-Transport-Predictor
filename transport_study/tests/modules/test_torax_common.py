@@ -155,7 +155,6 @@ def build_miller(
     triangularity_lower,
     axis_elongation_fraction=0.7,
     shafranov_shift_norm=0.0,
-    delta_exponent=2.0,
 ):
     face_centers, rho_hires_norm = make_mesh()
     return build_miller_geometry_jax(
@@ -169,7 +168,6 @@ def build_miller(
         shafranov_shift_norm=jnp.asarray(shafranov_shift_norm),
         face_centers=face_centers,
         rho_hires_norm_np=rho_hires_norm,
-        delta_exponent=delta_exponent,
     )
 
 
@@ -282,6 +280,20 @@ def test_miller_extreme_triangularity_finite():
         assert np.all(np.isfinite(np.asarray(getattr(geo, field)))), field
 
 
+@pytest.mark.parametrize(("triangularity_upper", "triangularity_lower"), [(0.9, 0.9), (-0.9, -0.9)])
+def test_miller_surfaces_do_not_cross(triangularity_upper, triangularity_lower):
+    """The volume between neighboring surfaces equals the integral of vpr for a DIII-D plasma at the triangularity clip
+
+    vpr takes the size of the contour Jacobian, so where two surfaces cross it counts volume that is not there.
+    """
+    geo = build_miller(1.67, 0.58, 2.0, 1.75, triangularity_upper, triangularity_lower, shafranov_shift_norm=0.3)
+    rho_face_norm = np.linspace(0.0, 1.0, N_FACES)
+    vpr_face = np.asarray(geo.vpr_face)
+    volume_face = np.asarray(geo.volume_face)
+    volume_shell_from_vpr = 0.5 * np.diff(rho_face_norm) * (vpr_face[1:] + vpr_face[:-1])
+    np.testing.assert_allclose(volume_shell_from_vpr, np.diff(volume_face), rtol=5e-3)
+
+
 def test_miller_updown_swap_invariant():
     # The parameterization is Z-symmetric, so swapping triangularity_upper and
     # triangularity_lower mirrors the contour about the midplane and all
@@ -325,7 +337,7 @@ def test_miller_geometry_differentiable():
             + jnp.sum(geo.trapped_fraction_face)
         )
 
-    args = tuple(jnp.asarray(v) for v in (0.85, 0.6, 0.5, 1.7, 0.4, 0.1, 0.7, 0.15, 2.0))
+    args = tuple(jnp.asarray(v) for v in (0.85, 0.6, 0.5, 1.7, 0.4, 0.1, 0.7, 0.15, 1.0))
     grads = jax.grad(scalar)(args)
     names = (
         "R_major",
@@ -565,7 +577,7 @@ def test_geometry_encloses_reconstruction_volume(geometry_builder):
     )
     _, face_centers, rho_hires_norm = make_step_fn_and_grid(_gyrobohm_config_dict({}), "gyrobohm")
     coeffs = geometry_shape_coefficients(geometry_builder, inputs, inputs.energy_mhd_MJ)
-    geo = build_geometry(geometry_builder, inputs, coeffs, face_centers, rho_hires_norm, delta_exponent=2.0)
+    geo = build_geometry(geometry_builder, inputs, coeffs, face_centers, rho_hires_norm, delta_exponent=1.0)
     volume_expected_m3 = 2.0 * np.pi**2 * 0.68 * 0.22**2 * 1.5
     np.testing.assert_allclose(np.asarray(geo.volume_face)[-1], volume_expected_m3, rtol=1e-6)
     np.testing.assert_allclose(inputs.volume_m3, volume_expected_m3, rtol=1e-6)

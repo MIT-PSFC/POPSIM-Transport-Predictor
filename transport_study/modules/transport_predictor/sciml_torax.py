@@ -130,7 +130,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
     transport_model: str = eqx.field(static=True)
     # Per-sample geometry builder, one of VALID_GEOMETRY_BUILDERS
     geometry_builder: str = eqx.field(static=True)
-    # Radial exponent p in delta(rho_norm) = delta_edge * rho_norm**p, only used by the miller builder
+    # Radial exponent p in delta(r) = delta_edge * (r / a)**p, only used by the miller builder
     delta_exponent: float = eqx.field(static=True)
 
     nn_transport: RtdMLP
@@ -156,13 +156,15 @@ class TransportPredictorSciMLTorax(TransportPredictor):
         # Stored thermal energy [MJ] and ohmic power [MW] TORAX computes for sim_state (inferred_outputs)
         energy_thermal_MJ: Array
         power_ohm_MW: Array
+        # Factor on the TORAX conductivity that power_ohm_MW was computed with, 1 in a model without an ohmic law
+        conductivity_multiplier: Array
 
     @classmethod
     def model_init_defaults(cls, model_type: str) -> dict:
         return {
             **NN_INIT_DEFAULTS,
             "torax_config": make_transport_torax_config(cls.TRANSPORT_MODELS[model_type]),
-            "delta_exponent": 2.0,
+            "delta_exponent": 1.0,
             # One TORAX solver step per dataset timestep
             "sim_dt": UNIFORM_TIMEBASE_DT,
         }
@@ -386,6 +388,7 @@ class TransportPredictorSciMLTorax(TransportPredictor):
             post_processed_initial=post_processed,
             energy_thermal_MJ=inferred["energy_thermal_MJ"],
             power_ohm_MW=inferred["power_ohm_MW"],
+            conductivity_multiplier=jnp.ones_like(inferred["power_ohm_MW"]),
         )
 
     def __call__(self, state: "TransportPredictorSciMLTorax.State", inputs: Inputs) -> tuple:
@@ -418,5 +421,6 @@ class TransportPredictorSciMLTorax(TransportPredictor):
             post_processed_initial=state.post_processed_initial,
             energy_thermal_MJ=inferred_next["energy_thermal_MJ"],
             power_ohm_MW=inferred_next["power_ohm_MW"],
+            conductivity_multiplier=coeffs.get("conductivity_multiplier", state.conductivity_multiplier),
         )
         return state_next, output

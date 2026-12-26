@@ -43,7 +43,7 @@ TORAX_MODEL_LABELS = {
 TAU_REF_S = 0.05
 
 # j_01^2, the lowest cylindrical diffusion eigenvalue (decay time a^2 / (j_01^2 chi))
-_J01_SQUARED = 5.783
+J01_SQUARED = 5.783
 
 # TORAX model_name of the single core transport model each transport model's config holds,
 # at torax_config.transport.core_transport_models[transport_model]
@@ -431,7 +431,7 @@ def build_miller_geometry_jax(
     shafranov_shift_norm: jax.Array,
     face_centers: np.ndarray,
     rho_hires_norm_np: np.ndarray,
-    delta_exponent: ArrayLike = 2.0,
+    delta_exponent: ArrayLike = 1.0,
 ) -> torax_geometry.Geometry:
     """Miller shaped geometry builder using JAX ops for differentiability.
 
@@ -445,6 +445,9 @@ def build_miller_geometry_jax(
 
     where rn = r / a_minor is the midplane half-width, R_major the LCFS center, shift = shafranov_shift_norm*a_minor,
     f = axis_elongation_fraction and p = delta_exponent.
+    The triangularity is linear in r at p = 1, the form of Miller et al.
+    At p = 2 neighboring surfaces cross near the LCFS where its triangularity is near 0.9,
+    and the metrics hide it because they take the size of the Jacobian.
     elongation_lcfs is the one at which the LCFS encloses 2 pi^2 R_major a_minor^2 elongation_volumetric (_miller_lcfs_elongation),
     so both geometry builders hold the plasma volume of the reconstruction.
     The sin(theta) blend gives exactly triangularity_upper at the top, triangularity_lower at the bottom, and their mean at the midplane.
@@ -629,7 +632,7 @@ def bound_transport_coefficients(transport_model: str, nn_transport_out: jax.Arr
         # Measured tau_E puts the effective chi at medians of 0.4 - 2 chi_ref on every device.
         #   chi_i, chi_e, D_e: 0.1 - 10 chi_ref, log-uniform around chi_ref (D ~ chi as in the TORAX defaults)
         #   V_e: density_peaking_rate x D_e / a (signed pinch)
-        chi_ref = minor_radius**2 / (_J01_SQUARED * TAU_REF_S)
+        chi_ref = minor_radius**2 / (J01_SQUARED * TAU_REF_S)
         D_e = chi_ref * jnp.exp(2.3 * jnp.tanh(nn_transport_out[2:3]))
         peaking_rate = density_peaking_rate(nn_transport_out[3:4])
         return {
@@ -681,18 +684,24 @@ def bound_transport_coefficients(transport_model: str, nn_transport_out: jax.Arr
         }
 
 
+# Key of a prescribed TORAX transport model beside the one of transport_model, in the core and in the pedestal domain,
+# which holds the whole particle transport of the transport gyrobohm model (transport_predictor/gyrobohm_density_laws.py)
+DENSITY_TRANSPORT_KEY = "density"
+
+
 def validate_transport_model_name(torax_config: ToraxConfig, transport_model: str) -> None:
     """Check the TORAX transport config holds exactly the core model transport_model expects.
 
     The NN overrides address core_transport_models[transport_model] (see transport_provider_mapping),
-    so exactly that one core model of the expected type must be configured and no pedestal model.
+    so exactly that one core model of the expected type must be configured and no pedestal model,
+    apart from the DENSITY_TRANSPORT_KEY models of a prescribed particle transport.
     Also catches the silent TORAX default,
     a transport dict without core_transport_models gets a single prescribed core model.
     """
     expected = {transport_model: TORAX_TRANSPORT_MODEL_NAMES[transport_model]}
     transport = torax_config.transport
-    core_names = {key: model.model_name for key, model in transport.core_transport_models.items()}
-    pedestal_keys = sorted(transport.pedestal_transport_models)
+    core_names = {key: model.model_name for key, model in transport.core_transport_models.items() if key != DENSITY_TRANSPORT_KEY}
+    pedestal_keys = sorted(set(transport.pedestal_transport_models) - {DENSITY_TRANSPORT_KEY})
     if core_names != expected or pedestal_keys:
         raise ValueError(
             f"transport_model '{transport_model}' requires exactly the core transport models {expected} "
@@ -737,10 +746,10 @@ def transport_provider_mapping(transport_model: str, coeffs: dict) -> dict:
             "chi_i_bohm_multiplier": scalar("chi_bohm_multiplier"),
             "chi_e_gyrobohm_multiplier": scalar("chi_gyrobohm_multiplier"),
             "chi_i_gyrobohm_multiplier": scalar("chi_gyrobohm_multiplier"),
-            "D_face_c1": scalar("D_face_c1"),
-            "D_face_c2": scalar("D_face_c2"),
-            "V_face_coeff": scalar("V_face_coeff"),
         }
+        # Absent where a prescribed model holds the particle transport (DENSITY_TRANSPORT_KEY)
+        particle_names = [name for name in ("D_face_c1", "D_face_c2", "V_face_coeff") if name in coeffs]
+        updates |= {name: scalar(name) for name in particle_names}
     else:  # qlknn
         # Plain float leaves in the provider:
         # replaced with traced scalars directly rather than via TimeVaryingScalarUpdate

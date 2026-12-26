@@ -72,6 +72,9 @@ class DeclaresModelTypes(eqx.Module):
     WIDTH_FLOORS: ClassVar[dict[str, int]] = {}
     # Values of the case axes a model is sized at, so every case of a model type trains one architecture per size
     SIZING_CASE_AXES: ClassVar[dict] = {}
+    # Optimizer config entries the class trains with in place of those of its study (Study.base_optimizer_config).
+    # An entry the sweep of a model type varies is overwritten by the sweep
+    OPTIMIZER_DEFAULTS: ClassVar[dict] = {}
 
     model_type: str = eqx.field(static=True)
 

@@ -1,25 +1,29 @@
-"""Tests of the Bohm-gyroBohm TORAX transport predictor: the laws it starts from, and the stability of its solver step"""
+"""Tests of the Bohm-gyroBohm TORAX transport predictor: the laws an untrained model settles on, and the stability of its solver step"""
+
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-from scipy.constants import eV
 
-from transport_study.modules import plasma_parameters, torax_overrides
+from transport_study.modules import torax_overrides
+from transport_study.modules.transport_predictor.gyrobohm_density_laws import (
+    MEAN_TO_LINE_AVERAGE,
+    _law_values,
+    _settled_log_density,
+)
+from transport_study.modules.transport_predictor.module import energy_mhd_from_profiles
 from transport_study.modules.transport_predictor.sciml_torax_gyrobohm import (
-    CONDUCTED_POWER_RHO_RANGE,
     DENSITY_CONTROL_TIME_S,
-    L_MODE_H98,
-    RHO_MEAN_TO_LINE_AVERAGE,
     density_control_source_1e21_per_s,
-    h_mode_share,
-    iter98_confinement_time_s,
-    unit_conducted_powers_MW,
 )
 from transport_study.modules.transport_predictor.train_configs import (
+    PEDESTAL_TOP_RHO_NORM,
     make_transport_torax_config,
 )
+from transport_study.plot_style import figure_theme
 from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     N_RHO,
     NE0,
@@ -30,42 +34,21 @@ from transport_study.tests.modules.transport_predictor.synthetic_plasma import (
     small_torax,
 )
 
+# Inputs that differ from the C-Mod-like plasma of synthetic_plasma, those of a MAST plasma with a few ms of confinement time
+DEVICE_SCALARS = {
+    "cmod": {},
+    "mast": {
+        "ip_MA": 0.4,
+        "b_geo": 0.4,
+        "n_e_line_average_1e20": 0.15,
+        "geometric_axis_r": 0.85,
+        "minor_radius": 0.6,
+        "elongation_volumetric": 1.8,
+        "power_additional_MW": 5.0,
+    },
+}
 
-def test_h_mode_share_rises_through_threshold_and_vanishes_at_low_density():
-    """Take a quarter at both thresholds, nearly all far above them, and nearly none far below either one"""
-    inputs = make_inputs()
-    ip_MA, b_geo, geometric_axis_r, minor_radius = inputs.ip_MA, inputs.b_geo, inputs.geometric_axis_r, inputs.minor_radius
-    density_minimum = plasma_parameters.lh_minimum_density_1e20(ip_MA, b_geo, geometric_axis_r, minor_radius)
-    nn_access_out = jnp.zeros(2)
-
-    def share(density_ratio: float, power_ratio: float) -> float:
-        density = density_ratio * density_minimum
-        threshold_MW = plasma_parameters.lh_threshold_power_MW(
-            ip_MA, b_geo, geometric_axis_r, minor_radius, inputs.elongation_volumetric, density
-        )
-        inputs_scaled = make_inputs(n_e_line_average_1e20=density)
-        return scalar(h_mode_share(inputs_scaled, power_ratio * threshold_MW, nn_access_out))
-
-    assert share(1.0, 1.0) == pytest.approx(0.25)
-    assert share(4.0, 4.0) > 0.99
-    assert share(4.0, 0.25) < 0.01
-    assert share(0.25, 4.0) < 0.01
-
-
-def test_iter98_confinement_time_of_iter():
-    """Reproduce the 3.7 s of the ITER baseline plasma, within the few percent its published inputs are rounded to"""
-    inputs = make_inputs(
-        ip_MA=15.0,
-        b_geo=5.3,
-        geometric_axis_r=6.2,
-        minor_radius=2.0,
-        elongation_volumetric=1.7,
-        n_e_line_average_1e20=1.03,
-    )
-    confinement_time_s = iter98_confinement_time_s(inputs, 87.0)
-    # Fuel mass 2 in place of 2.5
-    mass_factor = (2.0 / 2.5) ** 0.19
-    assert scalar(confinement_time_s) == pytest.approx(3.7 * mass_factor, rel=0.06)
+OUTPUT_DIR = Path(__file__).parents[2] / "test_outputs" / "modules" / "transport_predictor" / "test_sciml_torax_gyrobohm"
 
 
 def test_density_control_removes_excess_and_spares_empty_edge():
@@ -73,7 +56,7 @@ def test_density_control_removes_excess_and_spares_empty_edge():
     ne_line = inputs.n_e_line_average_1e20
     rho = jnp.asarray(RHO)
     inventory_1e21 = 0.1 * ne_line * inputs.volume_m3
-    ne_at_target = jnp.full(N_RHO, RHO_MEAN_TO_LINE_AVERAGE * ne_line)
+    ne_at_target = jnp.full(N_RHO, MEAN_TO_LINE_AVERAGE * ne_line)
 
     def source_per_inventory(ne) -> float:
         return scalar(density_control_source_1e21_per_s(inputs, ne, rho)) / inventory_1e21
@@ -87,54 +70,67 @@ def test_density_control_removes_excess_and_spares_empty_edge():
     assert source_per_inventory(ne_empty_edge) == 0.0
 
 
-def test_unit_conducted_powers_match_torax_diffusivities():
-    """Compare the closed-form powers with those of the diffusivities TORAX computes for the same state
+@pytest.mark.slow
+@pytest.mark.parametrize(("device", "geometry_builder"), [("cmod", "circular"), ("cmod", "miller"), ("mast", "circular")])
+def test_untrained_model_settles_on_laws(device, geometry_builder):
+    """Hold the inputs for ten confinement times and compare the stored energy, the ohmic power, and the density with the laws"""
+    module = small_torax("gyrobohm", geometry_builder=geometry_builder)
+    inputs = make_inputs(**DEVICE_SCALARS[device])
+    rho = jnp.asarray(RHO)
+    density_scale = inputs.n_e_line_average_1e20 / make_inputs().n_e_line_average_1e20
+    temperature_scale = {"cmod": 1.0, "mast": 0.2}[device]
+    ne_initial = 0.8 * density_scale * NE0
+    te_initial = temperature_scale * TE0
+    state = module.seed_state(inputs, jnp.asarray(ne_initial), jnp.asarray(te_initial))
+    advance = jax.jit(lambda state: module(state, inputs))
+    n_steps = 500
+    energies_MJ, energies_law_MJ, line_ratios = [], [], []
+    for _ in range(n_steps):
+        state, output = advance(state)
+        energy_mhd_MJ = energy_mhd_from_profiles(output.ne, output.te, rho, inputs.volume_m3)
+        coeffs = module.nn_coefficients(inputs, energy_mhd_MJ)
+        energies_MJ.append(scalar(energy_mhd_MJ))
+        energy_law_MJ = coeffs["confinement_time_s"] * coeffs["power_absorbed_MW"]
+        energies_law_MJ.append(scalar(energy_law_MJ))
+        density = np.asarray(output.ne)
+        density_mean = np.trapezoid(density, RHO)
+        line_ratios.append(density_mean / inputs.n_e_line_average_1e20)
+    assert n_steps * module.sim_dt > 10 * scalar(coeffs["confinement_time_s"])
+    values = _law_values(module.density_laws, inputs, coeffs["h_mode_share"])
+    log_density_law = np.asarray(_settled_log_density(rho, values, coeffs["h_mode_share"]))
+    density_law = np.exp(log_density_law) * inputs.n_e_line_average_1e20
 
-    The config takes neither smoothing nor clipping of the diffusivities, which unit_conducted_powers_MW leaves out,
-    and its pedestal top is outside the averaged range, since TORAX sets the turbulent transport beyond the top to zero.
-    """
-    torax_config = make_transport_torax_config("gyrobohm")
-    torax_config["transport"].update({"smoothing_width": 0.0, "chi_min": 0.0, "chi_max": 1e6})
-    torax_config["pedestal"]["structure_model"]["rho_norm_top"] = 0.98
-    module = small_torax("gyrobohm", torax_config=torax_config)
-    inputs = make_inputs()
-    state = module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
+    fig_dir = OUTPUT_DIR / "test_untrained_model_settles_on_laws"
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    time_ms = 1e3 * module.sim_dt * np.arange(1, n_steps + 1)
+    with figure_theme("dark"):
+        fig, (ax_energy, ax_density) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+        ax_energy.plot(time_ms, energies_MJ, label="model")
+        ax_energy.plot(time_ms, energies_law_MJ, linestyle="--", label="confinement time times absorbed power")
+        ax_energy.set_xlabel("Time [ms]")
+        ax_energy.set_ylabel("Stored energy [MJ]")
+        ax_density.plot(RHO, density, label="model")
+        ax_density.plot(RHO, density_law, linestyle="--", label="density laws")
+        ax_density.set_xlabel("rho")
+        ax_density.set_ylabel("n_e [1e20 m^-3]")
+        for ax in (ax_energy, ax_density):
+            ax.legend()
+        fig.savefig(fig_dir / f"settled_plasma_{device}_{geometry_builder}.png", dpi=150)
+        plt.close(fig)
+
+    assert energies_MJ[-1] == pytest.approx(energies_law_MJ[-1], rel=0.1)
+    assert scalar(state.power_ohm_MW) == pytest.approx(scalar(coeffs["power_ohm_MW"]), rel=0.02)
+    assert line_ratios[-1] == pytest.approx(MEAN_TO_LINE_AVERAGE, rel=0.02)
+    np.testing.assert_allclose(density, density_law, rtol=0.03)
+    # TORAX smooths nothing beyond the pedestal top, so the pinch there is that of the laws unless a limit cuts it.
+    # On MAST it passes the 50 m/s TORAX allows by default
     sim_state = state.sim_state
-    coeffs = module.nn_coefficients(inputs, scalar(state.energy_thermal_MJ))
-    powers_unit_MW = unit_conducted_powers_MW(sim_state)
-
-    kinetic = sim_state.core_profiles.kinetic
-    chi_turbulent = sim_state.core_transport.turbulent.total
-    heat_flux_keV = kinetic.n_e.face_value() * (
-        chi_turbulent.chi_face_el * jnp.abs(kinetic.T_e.face_grad()) + chi_turbulent.chi_face_ion * jnp.abs(kinetic.T_i.face_grad())
-    )
-    power_MW = sim_state.geometry.g1_over_vpr_face * heat_flux_keV * eV * 1e3 / 1e6
-    rho_face = sim_state.geometry.rho_face_norm
-    mask_averaged = (rho_face > CONDUCTED_POWER_RHO_RANGE[0]) & (rho_face < CONDUCTED_POWER_RHO_RANGE[1])
-    power_torax_MW = float(jnp.mean(power_MW, where=mask_averaged))
-
-    # The seed hands TORAX the raw shares as its multipliers
-    power_expected_MW = (
-        scalar(coeffs["chi_bohm_multiplier"]) * powers_unit_MW[0] + scalar(coeffs["chi_gyrobohm_multiplier"]) * powers_unit_MW[1]
-    )
-    assert float(power_expected_MW) == pytest.approx(power_torax_MW, rel=5e-3)
-
-
-def test_untrained_transport_conducts_power_of_confinement_law():
-    """Conduct W / (H98 tau_98) with zero network outputs, twice as much in L-mode as in H-mode"""
-    module = small_torax("gyrobohm")
-    inputs = make_inputs()
-    state = module.seed_state(inputs, jnp.asarray(NE0), jnp.asarray(TE0))
-    energy_mhd_MJ = scalar(state.energy_thermal_MJ)
-    coeffs = module.nn_coefficients(inputs, energy_mhd_MJ, state)
-    power_bohm_MW, power_gyrobohm_MW = unit_conducted_powers_MW(state.sim_state)
-    power_conducted_MW = (
-        scalar(coeffs["chi_bohm_multiplier"]) * power_bohm_MW + scalar(coeffs["chi_gyrobohm_multiplier"]) * power_gyrobohm_MW
-    )
-    power_absorbed_MW = inputs.power_additional_MW * scalar(coeffs["absorption_fraction"]) + scalar(state.power_ohm_MW)
-    confinement_time_s = scalar(iter98_confinement_time_s(inputs, power_absorbed_MW))
-    h98 = L_MODE_H98 ** (1.0 - scalar(coeffs["h_mode_share"]))
-    assert float(power_conducted_MW) == pytest.approx(energy_mhd_MJ / (h98 * confinement_time_s), rel=1e-6)
+    mask_edge = np.asarray(sim_state.geometry.rho_face_norm) > PEDESTAL_TOP_RHO_NORM + 1e-3
+    pinch_torax = np.asarray(sim_state.core_transport.turbulent.total.v_face_el)[mask_edge]
+    pinch_law = np.asarray(coeffs["density_V"])[mask_edge]
+    np.testing.assert_allclose(pinch_torax, pinch_law, rtol=0.01)
+    if device == "mast":
+        assert np.abs(pinch_law).max() > 50.0
 
 
 @pytest.mark.slow
